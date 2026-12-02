@@ -97,16 +97,14 @@ class ClaudeAPI {
 
     /// Send a vision request to Claude with streaming.
     /// Calls `onTextChunk` on the main actor each time new text arrives so the UI updates progressively.
-    /// Returns the full accumulated text and total duration when the stream completes.
+    /// Returns the full accumulated text when the stream completes.
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],
         systemPrompt: String,
         conversationHistory: [(userPlaceholder: String, assistantResponse: String)] = [],
         userPrompt: String,
         onTextChunk: @MainActor @Sendable (String) -> Void
-    ) async throws -> (text: String, duration: TimeInterval) {
-        let startTime = Date()
-
+    ) async throws -> String {
         var request = makeAPIRequest()
 
         // Build messages array
@@ -207,7 +205,6 @@ class ClaudeAPI {
             }
         }
 
-        let duration = Date().timeIntervalSince(startTime)
-        return (text: accumulatedResponseText, duration: duration)
+        return accumulatedResponseText
     }
 }
