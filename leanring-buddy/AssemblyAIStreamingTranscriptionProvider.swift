@@ -33,15 +33,29 @@ final class AssemblyAIStreamingTranscriptionProvider: BuddyTranscriptionProvider
     /// a few rapid reconnections to the same host.
     private let sharedWebSocketURLSession = URLSession(configuration: .default)
 
+    /// The worker mints tokens that must be redeemed within 480 seconds
+    /// (`expires_in_seconds`). A prefetched token older than this is discarded,
+    /// leaving a minute of margin before it would be rejected.
+    private static let prefetchedTokenMaxAgeSeconds: TimeInterval = 420
+
+    /// A token requested ahead of time, so pressing push-to-talk can open the
+    /// websocket immediately instead of first waiting on a worker round trip.
+    /// Each token is used for exactly one session.
+    private var prefetchedTemporaryToken: (fetchTask: Task<String, Error>, requestedAt: Date)?
+
+    init() {
+        prefetchNextTemporaryToken()
+    }
+
     func startStreamingSession(
         keyterms: [String],
         onTranscriptUpdate: @escaping (String) -> Void,
         onFinalTranscriptReady: @escaping (String) -> Void,
         onError: @escaping (Error) -> Void
     ) async throws -> any BuddyStreamingTranscriptionSession {
-        // Fetch a fresh temporary token from the proxy before each session
-        let temporaryToken = try await fetchTemporaryToken()
-        print("🎙️ AssemblyAI: fetched temporary token (\(temporaryToken.prefix(20))...)")
+        let temporaryToken = try await takeTemporaryToken()
+        // Fetch the next session's token now, while this session records.
+        prefetchNextTemporaryToken()
 
         let session = AssemblyAIStreamingTranscriptionSession(
             apiKey: nil,
@@ -55,6 +69,28 @@ final class AssemblyAIStreamingTranscriptionProvider: BuddyTranscriptionProvider
 
         try await session.open()
         return session
+    }
+
+    /// Returns the prefetched token if it is still comfortably inside its
+    /// redemption window and fetched successfully; otherwise fetches a fresh one.
+    private func takeTemporaryToken() async throws -> String {
+        if let prefetchedTemporaryToken {
+            self.prefetchedTemporaryToken = nil
+            let prefetchedTokenAgeSeconds = Date().timeIntervalSince(prefetchedTemporaryToken.requestedAt)
+            if prefetchedTokenAgeSeconds < Self.prefetchedTokenMaxAgeSeconds,
+               let prefetchedToken = try? await prefetchedTemporaryToken.fetchTask.value {
+                return prefetchedToken
+            }
+        }
+
+        return try await fetchTemporaryToken()
+    }
+
+    private func prefetchNextTemporaryToken() {
+        prefetchedTemporaryToken = (
+            fetchTask: Task { try await self.fetchTemporaryToken() },
+            requestedAt: Date()
+        )
     }
 
     /// Calls the Cloudflare Worker to get a short-lived AssemblyAI token.
@@ -80,6 +116,7 @@ final class AssemblyAIStreamingTranscriptionProvider: BuddyTranscriptionProvider
             )
         }
 
+        print("🎙️ AssemblyAI: fetched temporary token (\(token.prefix(20))...)")
         return token
     }
 }
