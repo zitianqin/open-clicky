@@ -130,9 +130,7 @@ final class CompanionManager: ObservableObject {
         transientHideTask = nil
 
         if enabled {
-            overlayWindowManager.hasShownOverlayBefore = true
-            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
-            isOverlayVisible = true
+            showCursorOverlay(playWelcomeAnimation: false)
         } else {
             overlayWindowManager.hideOverlay()
             isOverlayVisible = false
@@ -188,9 +186,7 @@ final class CompanionManager: ObservableObject {
         // were revoked (e.g. signing change), don't show the cursor — the
         // panel will show the permissions UI instead.
         if hasCompletedOnboarding && allPermissionsGranted && isClickyCursorEnabled {
-            overlayWindowManager.hasShownOverlayBefore = true
-            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
-            isOverlayVisible = true
+            showCursorOverlay(playWelcomeAnimation: false)
         }
     }
 
@@ -211,10 +207,8 @@ final class CompanionManager: ObservableObject {
         // Play Besaid theme at 60% volume, fade out after 1m 30s
         startOnboardingMusic()
 
-        // Show the overlay for the first time — isFirstAppearance triggers
-        // the welcome animation and onboarding video
-        overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
-        isOverlayVisible = true
+        // Show the overlay with the welcome animation and onboarding video
+        showCursorOverlay(playWelcomeAnimation: true)
     }
 
     /// Replays the onboarding experience from the "Watch Onboarding Again"
@@ -224,9 +218,16 @@ final class CompanionManager: ObservableObject {
         NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
         ClickyAnalytics.trackOnboardingReplayed()
         startOnboardingMusic()
-        // Tear down any existing overlays and recreate with isFirstAppearance = true
-        overlayWindowManager.hasShownOverlayBefore = false
-        overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+        // Tear down any existing overlays and recreate with the welcome animation
+        showCursorOverlay(playWelcomeAnimation: true)
+    }
+
+    private func showCursorOverlay(playWelcomeAnimation: Bool) {
+        overlayWindowManager.showOverlay(
+            onScreens: NSScreen.screens,
+            companionManager: self,
+            playWelcomeAnimation: playWelcomeAnimation
+        )
         isOverlayVisible = true
     }
 
@@ -383,9 +384,7 @@ final class CompanionManager: ObservableObject {
 
                     // If onboarding was already completed, show the cursor overlay now
                     if hasCompletedOnboarding && allPermissionsGranted && !isOverlayVisible && isClickyCursorEnabled {
-                        overlayWindowManager.hasShownOverlayBefore = true
-                        overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
-                        isOverlayVisible = true
+                        showCursorOverlay(playWelcomeAnimation: false)
                     }
                 }
             } catch {
@@ -483,9 +482,7 @@ final class CompanionManager: ObservableObject {
 
             // If the cursor is hidden, bring it back transiently for this interaction
             if !isClickyCursorEnabled && !isOverlayVisible {
-                overlayWindowManager.hasShownOverlayBefore = true
-                overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
-                isOverlayVisible = true
+                showCursorOverlay(playWelcomeAnimation: false)
             }
 
             // Dismiss the menu bar panel so it doesn't cover the screen
