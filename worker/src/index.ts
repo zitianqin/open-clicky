@@ -60,10 +60,6 @@ async function forwardUpstreamError(route: string, upstreamName: string, respons
 }
 
 async function handleChat(request: Request, env: Env): Promise<Response> {
-  // Screenshot payloads are several MB of base64; forward the bytes as-is
-  // rather than decoding to a string and re-encoding.
-  const body = await request.arrayBuffer();
-
   const response = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -71,7 +67,9 @@ async function handleChat(request: Request, env: Env): Promise<Response> {
       "anthropic-version": "2023-06-01",
       "content-type": "application/json",
     },
-    body,
+    // Stream the multi-MB screenshot payload straight through, so the
+    // upstream request starts while the app is still uploading.
+    body: request.body,
   });
 
   if (!response.ok) {
@@ -102,15 +100,13 @@ async function handleTranscribeToken(env: Env): Promise<Response> {
     return forwardUpstreamError("/transcribe-token", "AssemblyAI token error", response);
   }
 
-  const data = await response.text();
-  return new Response(data, {
+  return new Response(response.body, {
     status: 200,
     headers: { "content-type": "application/json" },
   });
 }
 
 async function handleTTS(request: Request, env: Env): Promise<Response> {
-  const body = await request.arrayBuffer();
   const voiceId = env.ELEVENLABS_VOICE_ID;
 
   const response = await fetch(
@@ -122,7 +118,7 @@ async function handleTTS(request: Request, env: Env): Promise<Response> {
         "content-type": "application/json",
         accept: "audio/mpeg",
       },
-      body,
+      body: request.body,
     }
   );
 
