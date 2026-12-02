@@ -8,7 +8,9 @@
 //
 
 import AppKit
+import ImageIO
 import ScreenCaptureKit
+import UniformTypeIdentifiers
 
 struct CompanionScreenCapture {
     let imageData: Data
@@ -67,7 +69,18 @@ enum CompanionScreenCaptureUtility {
             return false
         }
 
-        var capturedScreens: [CompanionScreenCapture] = []
+        // Build each display's capture request on the main actor (NSScreen and
+        // NSEvent are main-thread APIs), then capture and encode all displays
+        // in parallel off the main thread.
+        struct DisplayCaptureRequest {
+            let filter: SCContentFilter
+            let configuration: SCStreamConfiguration
+            let label: String
+            let isCursorScreen: Bool
+            let displayFrame: CGRect
+        }
+
+        var captureRequests: [DisplayCaptureRequest] = []
 
         for (displayIndex, display) in sortedDisplays.enumerated() {
             // Use NSScreen.frame (AppKit coordinates, bottom-left origin) so
@@ -91,16 +104,6 @@ enum CompanionScreenCaptureUtility {
                 configuration.width = Int(CGFloat(maxDimension) * aspectRatio)
             }
 
-            let cgImage = try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: configuration
-            )
-
-            guard let jpegData = NSBitmapImageRep(cgImage: cgImage)
-                    .representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else {
-                continue
-            }
-
             let screenLabel: String
             if sortedDisplays.count == 1 {
                 screenLabel = "user's screen (cursor is here)"
@@ -110,15 +113,46 @@ enum CompanionScreenCaptureUtility {
                 screenLabel = "screen \(displayIndex + 1) of \(sortedDisplays.count) — secondary screen"
             }
 
-            capturedScreens.append(CompanionScreenCapture(
-                imageData: jpegData,
+            captureRequests.append(DisplayCaptureRequest(
+                filter: filter,
+                configuration: configuration,
                 label: screenLabel,
                 isCursorScreen: isCursorScreen,
-                displayWidthInPoints: Int(displayFrame.width),
-                displayHeightInPoints: Int(displayFrame.height),
-                displayFrame: displayFrame,
-                screenshotWidthInPixels: configuration.width,
-                screenshotHeightInPixels: configuration.height
+                displayFrame: displayFrame
+            ))
+        }
+
+        let jpegDataByRequestIndex = try await withThrowingTaskGroup(of: (Int, Data?).self) { group in
+            for (requestIndex, captureRequest) in captureRequests.enumerated() {
+                let filter = captureRequest.filter
+                let configuration = captureRequest.configuration
+                group.addTask {
+                    let jpegData = try await captureDisplayAsJPEG(filter: filter, configuration: configuration)
+                    return (requestIndex, jpegData)
+                }
+            }
+
+            var jpegDataByRequestIndex: [Int: Data] = [:]
+            for try await (requestIndex, jpegData) in group {
+                jpegDataByRequestIndex[requestIndex] = jpegData
+            }
+            return jpegDataByRequestIndex
+        }
+
+        // Keep the cursor-screen-first order; skip any display that failed to encode.
+        var capturedScreens: [CompanionScreenCapture] = []
+        for (requestIndex, captureRequest) in captureRequests.enumerated() {
+            guard let jpegData = jpegDataByRequestIndex[requestIndex] else { continue }
+
+            capturedScreens.append(CompanionScreenCapture(
+                imageData: jpegData,
+                label: captureRequest.label,
+                isCursorScreen: captureRequest.isCursorScreen,
+                displayWidthInPoints: Int(captureRequest.displayFrame.width),
+                displayHeightInPoints: Int(captureRequest.displayFrame.height),
+                displayFrame: captureRequest.displayFrame,
+                screenshotWidthInPixels: captureRequest.configuration.width,
+                screenshotHeightInPixels: captureRequest.configuration.height
             ))
         }
 
@@ -128,5 +162,32 @@ enum CompanionScreenCaptureUtility {
         }
 
         return capturedScreens
+    }
+
+    /// Captures one display and encodes it as JPEG. Runs off the main actor so
+    /// encoding a 1280px frame doesn't stall the overlay's cursor animation.
+    /// Returns nil if encoding fails.
+    @concurrent
+    private nonisolated static func captureDisplayAsJPEG(
+        filter: SCContentFilter,
+        configuration: SCStreamConfiguration
+    ) async throws -> Data? {
+        let cgImage = try await SCScreenshotManager.captureImage(
+            contentFilter: filter,
+            configuration: configuration
+        )
+
+        let jpegData = NSMutableData()
+        guard let imageDestination = CGImageDestinationCreateWithData(
+            jpegData, UTType.jpeg.identifier as CFString, 1, nil
+        ) else {
+            return nil
+        }
+
+        let encodingOptions = [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary
+        CGImageDestinationAddImage(imageDestination, cgImage, encodingOptions)
+        guard CGImageDestinationFinalize(imageDestination) else { return nil }
+
+        return jpegData as Data
     }
 }
