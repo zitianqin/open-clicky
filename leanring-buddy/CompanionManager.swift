@@ -308,8 +308,12 @@ final class CompanionManager: ObservableObject {
         let previouslyHadMicrophone = hasMicrophonePermission
         let previouslyHadAll = allPermissionsGranted
 
+        // Assign only on change: every @Published write re-renders the panel and
+        // every per-screen overlay, and this runs on a 1.5s timer.
         let currentlyHasAccessibility = WindowPositionManager.hasAccessibilityPermission()
-        hasAccessibilityPermission = currentlyHasAccessibility
+        if hasAccessibilityPermission != currentlyHasAccessibility {
+            hasAccessibilityPermission = currentlyHasAccessibility
+        }
 
         if currentlyHasAccessibility {
             globalPushToTalkShortcutMonitor.start()
@@ -317,10 +321,15 @@ final class CompanionManager: ObservableObject {
             globalPushToTalkShortcutMonitor.stop()
         }
 
-        hasScreenRecordingPermission = WindowPositionManager.hasScreenRecordingPermission()
+        let currentlyHasScreenRecording = WindowPositionManager.hasScreenRecordingPermission()
+        if hasScreenRecordingPermission != currentlyHasScreenRecording {
+            hasScreenRecordingPermission = currentlyHasScreenRecording
+        }
 
-        let micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        hasMicrophonePermission = micAuthStatus == .authorized
+        let currentlyHasMicrophone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        if hasMicrophonePermission != currentlyHasMicrophone {
+            hasMicrophonePermission = currentlyHasMicrophone
+        }
 
         // Debug: log permission state on changes
         if previouslyHadAccessibility != hasAccessibilityPermission
@@ -341,8 +350,8 @@ final class CompanionManager: ObservableObject {
         }
         // Screen content permission is persisted — once the user has approved the
         // SCShareableContent picker, we don't need to re-check it.
-        if !hasScreenContentPermission {
-            hasScreenContentPermission = UserDefaults.standard.bool(forKey: "hasScreenContentPermission")
+        if !hasScreenContentPermission && UserDefaults.standard.bool(forKey: "hasScreenContentPermission") {
+            hasScreenContentPermission = true
         }
 
         if !previouslyHadAll && allPermissionsGranted {
