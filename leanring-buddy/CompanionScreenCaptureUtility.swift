@@ -19,6 +19,33 @@ struct CompanionScreenCapture {
     let displayFrame: CGRect
     let screenshotWidthInPixels: Int
     let screenshotHeightInPixels: Int
+
+    /// Converts a point in the screenshot's pixel space (top-left origin, e.g.
+    /// 1280x831, as Claude returns it) to an AppKit global screen point
+    /// (bottom-left origin, in display points, e.g. on a 1512x982 display).
+    func globalAppKitLocation(forScreenshotPixel screenshotPixelCoordinate: CGPoint) -> CGPoint {
+        let screenshotWidth = CGFloat(screenshotWidthInPixels)
+        let screenshotHeight = CGFloat(screenshotHeightInPixels)
+        let displayWidth = CGFloat(displayWidthInPoints)
+        let displayHeight = CGFloat(displayHeightInPoints)
+
+        // Clamp to screenshot coordinate space
+        let clampedX = max(0, min(screenshotPixelCoordinate.x, screenshotWidth))
+        let clampedY = max(0, min(screenshotPixelCoordinate.y, screenshotHeight))
+
+        // Scale from screenshot pixels to display points
+        let displayLocalX = clampedX * (displayWidth / screenshotWidth)
+        let displayLocalY = clampedY * (displayHeight / screenshotHeight)
+
+        // Convert from top-left origin (screenshot) to bottom-left origin (AppKit)
+        let appKitY = displayHeight - displayLocalY
+
+        // Convert display-local coords to global screen coords
+        return CGPoint(
+            x: displayLocalX + displayFrame.origin.x,
+            y: appKitY + displayFrame.origin.y
+        )
+    }
 }
 
 @MainActor
@@ -52,9 +79,7 @@ enum CompanionScreenCaptureUtility {
         // and downstream coordinate conversions.
         var nsScreenByDisplayID: [CGDirectDisplayID: NSScreen] = [:]
         for screen in NSScreen.screens {
-            if let screenNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID {
-                nsScreenByDisplayID[screenNumber] = screen
-            }
+            nsScreenByDisplayID[screen.displayID] = screen
         }
 
         // Sort displays so the cursor screen is always first
