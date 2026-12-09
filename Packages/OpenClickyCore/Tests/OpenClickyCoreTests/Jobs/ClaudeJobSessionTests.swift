@@ -664,9 +664,10 @@ struct ClaudeJobSessionTests {
         }
     }
 
-    // Quitting during start-up: nothing is spawned, and the job can be resumed.
+    // Quitting before the slot grant: nothing is spawned, and the job stays queued with
+    // its turn for the next launch.
     @Test(.timeLimit(.minutes(1)))
-    func quitWhileStartingSpawnsNothing() async throws {
+    func quitBeforeRunLeavesTheJobQueued() async throws {
         let harness = try await Harness.make()
         defer { harness.remove() }
         let fakeCLI = try harness.makeFakeCLI(scriptBody: FakeClaudeJobCLI.logStandardInputUntilClosed)
@@ -676,9 +677,41 @@ struct ClaudeJobSessionTests {
         try await session.run()
 
         let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.lifecycleState == .queued)
+        #expect(finalRecord.pendingTurn == .initialBrief)
+        #expect(try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL).isEmpty)
+    }
+
+    // An approval asked after the quit is denied at once. The quit has closed stdin, so
+    // the deny can't be written, and that ends the CLI's process group without waiting
+    // out the shutdown's grace period.
+    @Test(.timeLimit(.minutes(1)))
+    func approvalAfterQuitIsDeniedAndEndsTheCLIPromptly() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let workingDirectoryPath = harness.reportedWorkingDirectoryPath
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization()),
+            #"read -r interrupt_line; log_line "$interrupt_line""#,
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.canUseToolRequest(requestID: "approval-1", filePath: "\(workingDirectoryPath)/output/hello.txt")),
+            "while :; do sleep 1; done",
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (collector, collection, run) = await startRunning(session)
+        await collector.waitForUpdate(where: Self.isLifecycleState { $0 == .running })
+        let quitStart = ContinuousClock.now
+        await session.stopForAppQuit()
+        try await run.value
+        await collection.value
+        let quitDuration = ContinuousClock.now - quitStart
+
+        #expect(quitDuration < AgentProcess.gracefulExitPeriod)
+        let finalRecord = try await harness.finalRecord()
         #expect(finalRecord.lifecycleState == .finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking)))
         #expect(finalRecord.sessionProcess == nil)
-        #expect(try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL).isEmpty)
+        let updates = await collector.updates
+        #expect(!updates.contains(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } }))
     }
 
     // A CLI that ignores the interrupt, end-of-file and SIGTERM still can't hold up the

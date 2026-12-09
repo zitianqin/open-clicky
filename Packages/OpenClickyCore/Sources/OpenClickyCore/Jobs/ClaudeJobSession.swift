@@ -155,6 +155,9 @@ public actor ClaudeJobSession {
         guard let turn = queuedJobRecord.pendingTurn else {
             throw .noPendingTurn(jobID)
         }
+        // A quit that landed before the slot grant (before `run()`, or while the record
+        // was read) leaves the job queued with its turn, untouched, for the next launch.
+        guard !isQuitRequested else { return }
         let startingJobRecord: JobRecord
         do {
             // Also clears the pending turn: it is this session's now.
@@ -262,7 +265,10 @@ public actor ClaudeJobSession {
         guard case .cancelling(let pendingApprovalRequestIDs, _) = cancellingJobRecord.lifecycleState else { return }
         denyPendingApprovals(withIDs: pendingApprovalRequestIDs, message: Self.cancelledApprovalDenialMessage)
         // Before the spawn there is nothing to interrupt: `run()` sees the cancel and
-        // spawns nothing, or `markSessionStarted` sees it and interrupts.
+        // spawns nothing, or `markSessionStarted` sees it and interrupts. Once spawned,
+        // the interrupt works at any point, even sent before `system/init`: the CLI
+        // acknowledges it, reports init, then ends the turn with no tool use (FINDINGS
+        // §12). So a session not yet established needs no harsher stop.
         interruptTurn()
     }
 
@@ -282,8 +288,9 @@ public actor ClaudeJobSession {
     // approvals are denied, the turn is interrupted, and the process is shut down with
     // `AgentProcess.shutDown()`'s bounded escalation (stdin closed, then SIGTERM, then
     // SIGKILL), so a CLI that ignores all of it can't hold up the quit. A session still
-    // starting spawns nothing. Await `run()` to know the process is gone and the record
-    // holds the outcome.
+    // starting spawns nothing, and one whose `run()` hasn't begun leaves the job queued
+    // with its turn. Await `run()` to know the process is gone and the record holds the
+    // outcome.
     public func stopForAppQuit() {
         isQuitRequested = true
         decideTurnOutcome(.interrupted(reason: .appStoppedWhileAgentWasWorking))
@@ -492,9 +499,13 @@ public actor ClaudeJobSession {
     }
 
     private func requestApproval(_ approvalRequest: JobApprovalRequest) async {
-        // Quitting: stdin is closing and the process is on its way out, so nobody can
-        // answer, and nothing can be sent.
-        guard !isQuitRequested else { return }
+        // Quitting: nobody will answer, so deny at once rather than leave the CLI waiting.
+        // The quit has usually closed stdin already; the failed write then ends the
+        // process group (`handleWriteFailure`) without waiting out the shutdown's grace.
+        guard !isQuitRequested else {
+            send(ClaudeJobControlResponseLine.deny(requestID: approvalRequest.requestID, message: Self.quittingApprovalDenialMessage))
+            return
+        }
         do {
             publish(try await store.applyLifecycleEvent(.approvalRequested(approvalRequest), to: jobID, at: .now))
             pendingApprovalRequestsByID[approvalRequest.requestID] = approvalRequest
@@ -587,18 +598,21 @@ public actor ClaudeJobSession {
 
     // After the process has exited, or when the spawn never happened: frees the session
     // for the next turn, then records the outcome. The outcome decided during the turn
-    // wins over `defaultOutcome`.
+    // wins over `defaultOutcome`; a record that couldn't be saved wins over both.
     private func releaseSessionAndFinishTurn(defaultOutcome: JobOutcome) async {
+        // Read before the release suspends: the turn is over, so a quit landing during
+        // the release must not turn its outcome (a crash, say) into an interruption.
+        var turnOutcome = decidedTurnOutcome ?? defaultOutcome
         do {
             try await store.releaseSession(for: jobID)
         } catch {
             if case .saveFailed(_, let detail) = error {
-                decidedTurnOutcome = .failed(reason: .recordSaveFailed(detail: detail))
+                turnOutcome = .failed(reason: .recordSaveFailed(detail: detail))
             } else {
                 Self.logger.error("Releasing the session of job \(self.jobID.shortID.rawValue, privacy: .public) failed: \(error.description, privacy: .private)")
             }
         }
-        await finishTurn(with: decidedTurnOutcome ?? defaultOutcome)
+        await finishTurn(with: turnOutcome)
     }
 
     private func finishTurn(with turnOutcome: JobOutcome) async {
