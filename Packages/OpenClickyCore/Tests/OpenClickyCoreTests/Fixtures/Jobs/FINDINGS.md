@@ -168,6 +168,40 @@ turn/start. Store "allow for this job" grants in `JobRecord` and answer matching
 respawn (no API re-seeds the cache; never use `acceptWithExecpolicyAmendment`, which persists beyond the job).
 The fileChange card must take its path from the item.
 
+## 10. Stage 2: the exact job argv — WebFetch, WebSearch, Glob and Grep
+Recorded 2026-12-10, Claude Code 2.1.340, `--model haiku`, with the argv `ClaudeJobLaunchArguments` builds
+(`--safe-mode --restricted --strict-mcp-config --disable-slash-commands`, the ten named tools, `--permission-mode acceptEdits`,
+`--permission-prompt-tool stdio`, `--json-schema`, `--append-system-prompt`, `--session-id`) and the minimal environment.
+Fixtures: `claude-job-webfetch-websearch-ask`, `claude-job-webfetch-local-and-private-hosts`, `claude-job-webfetch-file-url`,
+`claude-job-glob-grep-outside-refused`. The probe host allowed every request; the canary never appeared in any transcript.
+- **WebFetch and WebSearch ask every time.** Each call sent a `can_use_tool` request before running, including a second
+  fetch of the same site in the same turn (`https://example.com`, then `https://example.com/?q=again`). Nothing is
+  pre-allowed and an allow-once answer carries no `updatedPermissions`, so no answer covers a later call.
+- **WebFetch rejects `file://`, but not loopback or private addresses.** `file://<canary>` asked first, then failed
+  with `Invalid URL`. `http://127.0.0.1:1/` asked, then failed with `connect ECONNREFUSED`, so it was really attempted;
+  `http://192.168.0.1/` asked, then timed out after 30 s. The approval card (which shows the full URL) is the only
+  guard against fetching the user's local network.
+- **Glob and Grep are confined.** With an absolute `path` outside the job folder, or `path: ".."`, each was refused
+  with no prompt: `<path> is outside <job>; --restricted confines the file tools to the working directory.`, listed in
+  `permission_denials`. Glob with the pattern `../secrets/*` and no path returned `No files found`.
+
+**Design:** nothing to change: keep WebFetch and WebSearch out of any pre-allow list; the card's target for WebFetch is
+the full URL (`JobApprovalTarget.url`). Glob and Grep stay.
+
+## 11. Stage 2: when the CLI saves a new session
+Measured with the job argv and `--session-id <new uuid>`; no fixtures (the probes only kill and resume).
+- **At `system/init` the session is not resumable yet.** Killed (SIGKILL to the group) on its init line, the session
+  file held only bookkeeping entries (`session-owner`, `api-request-route`). `--resume <id>` then printed a `result`
+  with `is_error:true` and `errors:["No conversation found with session ID: <id>"]` and **no `system/init`**, exit 1.
+- **The same id can't be created again:** `--session-id <id>` exited 1 at once with `Error: Session ID <id> is already in
+  use.` on stderr and no stdout.
+- **By the first `assistant` event the conversation is saved:** killed there, the file held the `user` entry, and
+  `--resume` answered from the first turn.
+
+**Design:** `JobRecord.claudeSessionEstablished` is set on a turn's first `assistant` event, or its `result` after a
+verified init (the user entry is written before the model is called). A follow-up to a job whose session was never
+established starts a new session id and resends the brief.
+
 ## Safety notes from running the probes
 - **Codex `notify` recursion.** Each app-server turn ran the user's own `notify` hook from `~/.codex/config.toml`,
   which chained into the Computer Use client's `turn-ended --previous-notify` and back, about 2,000 processes
@@ -178,3 +212,4 @@ The fileChange card must take its path from the item.
 - Session files the probes created (not deleted): `~/.claude/projects/-private-tmp-claude-<uid>-…-jobs-probes-sandboxes-claude-json-schema-job/`
   and `…-claude-stdin-close-job/` (one session JSONL each); Codex rollouts in `~/.codex/sessions/2026/12/10/` for the
   two approvals threads and one persisted profile probe (`rollout-2026-12-10T00-2*`, `T00-34-33`, `T00-45-37`). Claude also updated `~/.claude.json`.
+- Stage-2 probes (§10, §11) added six more session files (one per probe folder) under `~/.claude/projects/-private-tmp-claude-<uid>-…-jobs-probes2-*`.
