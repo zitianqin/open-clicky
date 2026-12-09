@@ -5,7 +5,7 @@ import Foundation
 // approvals, interrupting).
 //
 //   queued → starting → running ⇄ needsYou → finished(completed | failed | cancelled | interrupted)
-//   starting, running, needsYou → cancelling → finished(cancelled)
+//   starting, running, needsYou → cancelling → finished(cancelled | non-resumable failure)
 //   finished(completed | cancelled | interrupted | most failures) → queued
 //       (a follow-up or Resume: next turn, same session; see `JobOutcome.isResumable`)
 //
@@ -168,7 +168,12 @@ extension JobLifecycleState {
             return .finished(outcome: .failed(reason: failureReason))
         case (.running, .turnFinished(let outcome)), (.needsYou, .turnFinished(let outcome)):
             return .finished(outcome: outcome)
-        // Whatever ended the turn (the interrupt, a late completion, the process
+        // A failure that rules out resuming (the folder is gone, the record couldn't be
+        // saved) stays a failure: shown as cancelled, the job would offer a Resume that
+        // can't work.
+        case (.cancelling, .turnFinished(.failed(let failureReason))) where !failureReason.allowsResume:
+            return .finished(outcome: .failed(reason: failureReason))
+        // Whatever else ended the turn (the interrupt, a late completion, the process
         // exiting), the user asked for it to stop, so it reads as cancelled.
         case (.cancelling, .turnFinished):
             return .finished(outcome: .cancelled)
@@ -194,20 +199,25 @@ extension JobLifecycleState {
     // The state to show after OpenClicky launches: no session object survives a quit,
     // so a job that was working can't still be. A job being cancelled counts as
     // cancelled (that is what the user asked for); any other working job becomes
-    // interrupted. `agentProcessMayBeUntracked` is true when the record says a spawn was
-    // in progress but no process was recorded: the job is then interrupted with a reason
-    // that needs the user's confirmation to resume, even if it was being cancelled,
-    // because a cancelled job resumes without asking. Queued and finished jobs are
-    // unchanged.
+    // interrupted. Queued and finished jobs are unchanged.
+    //
+    // `agentProcessMayBeUntracked` is true when the record says a spawn was in progress
+    // but no process was recorded. Whatever the state, the job is then interrupted with a
+    // reason that needs the user's confirmation to resume, since an agent nobody tracks
+    // may be on the session: a cancelled job would resume without asking, and a queued
+    // or finished one with the marker (which `JobStore.claimSession` only sets while
+    // starting) can't be trusted either.
     func recoveredAfterAppLaunch(agentProcessMayBeUntracked: Bool) -> JobLifecycleState {
+        if agentProcessMayBeUntracked {
+            return .finished(outcome: .interrupted(reason: .appStoppedWhileStartingAgent))
+        }
         switch self {
         case .queued, .finished:
             return self
-        case .cancelling where !agentProcessMayBeUntracked:
+        case .cancelling:
             return .finished(outcome: .cancelled)
-        case .starting, .running, .needsYou, .cancelling:
-            let interruptionReason: JobInterruptionReason = agentProcessMayBeUntracked ? .appStoppedWhileStartingAgent : .appStoppedWhileAgentWasWorking
-            return .finished(outcome: .interrupted(reason: interruptionReason))
+        case .starting, .running, .needsYou:
+            return .finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking))
         }
     }
 }

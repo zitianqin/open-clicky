@@ -86,19 +86,16 @@ public enum JobSessionProcess: Codable, Hashable, Sendable {
 // must keep the store folder outside every root a job's CLI may write (Claude's sandbox
 // `denyWrite` and the `--restricted` working folders, Codex's workspace-write roots).
 // The store also never trusts the record with a path: the workspace is rebuilt from
-// the agent folder and the folder name, which must be the job's own (`JobStore`).
-//
-// Format changes: a field added later must be optional (or decode with a default), so
-// records written by older versions still load; see `JobStore.decodeRecord`.
+// the agent folder and the job's id and title, never from a stored path (`JobStore`).
 public struct JobRecord: Codable, Hashable, Sendable {
-    // Bump when a stored field changes meaning, and teach `JobStore.decodeRecord` to
-    // migrate records from older versions. Adding an optional field needs no bump.
+    // The only format so far; `JobStore.decodeRecord` reads no other. Once a version has
+    // shipped, a field added later must decode with a default when it is missing (a
+    // custom `init(from:)` using `decodeIfPresent`), so existing records still load
+    // without a bump. Bump only when a stored field changes meaning, and then teach
+    // `decodeRecord` to convert the older format.
     static let currentSchemaVersion = 1
-    static let firstSchemaVersion = 1
 
-    // The format the record was written in; set to the current one once it has been
-    // read, since it is saved in the current format from then on.
-    var schemaVersion: Int
+    let schemaVersion: Int
     public let id: JobID
     public let title: String
     // The full instructions the chat agent wrote; the card shows all of it.
@@ -106,23 +103,18 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public let agentKind: JobAgentKind
     // The model value passed to the CLI.
     public let modelIdentifier: String
-    // The job's folder name inside the agent folder, always
-    // `JobWorkspaceLayout.folderName(forJobID:title:)`. Use `JobStore.workspace(for:)`,
-    // which checks it, rather than building a path from it.
-    public let workspaceFolderName: String
     public private(set) var lifecycleState: JobLifecycleState
     public let createdAt: Date
     public private(set) var updatedAt: Date
     // What Codex's `thread/resume` needs; nil until `thread/start` returns it. Claude jobs
     // never set it: their session id is derived (`claudeSessionID`).
     public var codexThreadID: String?
-    public private(set) var approvalGrants: [JobApprovalGrant]
     public internal(set) var sessionProcess: JobSessionProcess?
     public var planSteps: [JobPlanStep]
     public var latestFinalMessage: JobFinalMessage?
     public var usage: JobUsage?
-    // Added after the first format, so optional on disk; read through `isDismissed`.
-    private var dismissed: Bool?
+    // Set by Dismiss: the card stack hides the job.
+    public var isDismissed: Bool
 
     public init(
         id: JobID,
@@ -138,17 +130,15 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.brief = brief
         self.agentKind = agentKind
         self.modelIdentifier = modelIdentifier
-        workspaceFolderName = JobWorkspaceLayout.folderName(forJobID: id, title: title)
         lifecycleState = .queued
         self.createdAt = createdAt
         updatedAt = createdAt
         codexThreadID = nil
-        approvalGrants = []
         sessionProcess = nil
         planSteps = []
         latestFinalMessage = nil
         usage = nil
-        dismissed = false
+        isDismissed = false
     }
 
     // A Claude job runs with `--session-id <this>` on its first turn and `--resume <this>`
@@ -158,10 +148,11 @@ public struct JobRecord: Codable, Hashable, Sendable {
         id.uuid.uuidString.lowercased()
     }
 
-    // Set by Dismiss: the card stack hides the job.
-    public var isDismissed: Bool {
-        get { dismissed ?? false }
-        set { dismissed = newValue }
+    // The job's folder name inside the agent folder. Derived, never stored, so an edited
+    // record can't name another folder. Use `JobStore.workspace(for:)`, which checks the
+    // folder, rather than building a path from it.
+    var workspaceFolderName: String {
+        JobWorkspaceLayout.folderName(forJobID: id, title: title)
     }
 
     // The failure reason, when the job ended in failure.
@@ -183,31 +174,5 @@ public struct JobRecord: Codable, Hashable, Sendable {
         guard recoveredLifecycleState != lifecycleState else { return }
         lifecycleState = recoveredLifecycleState
         updatedAt = recoveryDate
-    }
-
-    // The stored grant that answers this request without asking, if any. `workspace` is
-    // this job's (`JobStore.workspace(for:)`).
-    public func approvalGrant(
-        covering approvalRequest: JobApprovalRequest,
-        in workspace: JobWorkspace,
-        pathResolver: any JobFileSystemPathResolving
-    ) -> JobApprovalGrant? {
-        approvalGrants.first { approvalGrant in
-            approvalGrant.covers(approvalRequest, in: workspace, pathResolver: pathResolver)
-        }
-    }
-
-    // "Allow for this job": stores the grant for exactly what `approvalRequest` asks.
-    // Throws when the request isn't eligible (the card shouldn't have offered it).
-    public mutating func addApprovalGrant(
-        coveringExactly approvalRequest: JobApprovalRequest,
-        in workspace: JobWorkspace,
-        pathResolver: any JobFileSystemPathResolving
-    ) throws(JobApprovalGrantError) {
-        guard let approvalGrant = JobApprovalGrant(coveringExactly: approvalRequest, in: workspace, pathResolver: pathResolver) else {
-            throw .notEligibleForJobWideGrant(requestID: approvalRequest.requestID)
-        }
-        guard !approvalGrants.contains(approvalGrant) else { return }
-        approvalGrants.append(approvalGrant)
     }
 }

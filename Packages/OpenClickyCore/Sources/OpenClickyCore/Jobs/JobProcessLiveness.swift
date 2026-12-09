@@ -85,9 +85,10 @@ enum JobLaunchRecovery {
 
     // The record as it should be after launch. A recorded process that is somehow still
     // alive keeps its claim on the session, so the job can't be resumed into a second
-    // process until that one is gone. A spawn that was in progress is forgotten (there is
-    // no process to wait for), and the job is interrupted in a way that needs the user's
-    // confirmation to resume.
+    // process until that one is gone. A spawn that was in progress is never just
+    // forgotten: the marker is replaced by an interruption that needs the user's
+    // confirmation to resume, whatever state the job was in (there is no process to
+    // wait for).
     static func recoveredRecord(
         _ jobRecord: JobRecord,
         processLivenessChecker: any JobProcessLivenessChecking,

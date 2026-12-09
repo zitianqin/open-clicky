@@ -70,18 +70,10 @@ public enum JobWorkspaceLayout {
     // with another job. A failure part-way leaves what was created; the name holds the
     // job's unique short id, so no other job will collide with it.
     public static func createWorkspace(forJobID jobID: JobID, title: String, inAgentFolder agentFolderURL: URL) throws(JobWorkspaceError) -> JobWorkspace {
-        let workspaceFolderName = folderName(forJobID: jobID, title: title)
-        let standardizedAgentFolderURL = agentFolderURL.standardizedFileURL
-        let workspaceFolderURL = standardizedAgentFolderURL.appending(path: workspaceFolderName, directoryHint: .isDirectory).standardizedFileURL
-        guard workspaceFolderURL.deletingLastPathComponent().standardizedFileURL.path == standardizedAgentFolderURL.path,
-              workspaceFolderURL.lastPathComponent == workspaceFolderName else {
-            throw .folderNameEscapesAgentFolder(folderName: workspaceFolderName)
-        }
-
-        let workspace = JobWorkspace(folderURL: workspaceFolderURL)
+        let workspace = JobWorkspace(folderURL: try workspaceFolderURL(named: folderName(forJobID: jobID, title: title), inAgentFolder: agentFolderURL))
         let fileManager = FileManager.default
         do {
-            try fileManager.createDirectory(at: standardizedAgentFolderURL, withIntermediateDirectories: true)
+            try fileManager.createDirectory(at: agentFolderURL, withIntermediateDirectories: true)
             // No intermediate directories: this fails if the job folder already exists.
             try fileManager.createDirectory(at: workspace.folderURL, withIntermediateDirectories: false)
             try fileManager.createDirectory(at: workspace.outputFolderURL, withIntermediateDirectories: false)
@@ -91,6 +83,20 @@ public enum JobWorkspaceLayout {
             throw .couldNotCreate(path: workspace.folderURL.path, detail: error.localizedDescription)
         }
         return workspace
+    }
+
+    // The one place a job folder's path is built: `folderName` directly inside the
+    // (lexically normalised) agent folder. Defence in depth, since the sanitised name
+    // should never be "..", contain a "/", or otherwise lead elsewhere. Links on disk
+    // aren't looked at here; `JobStore` checks the folder itself before using it.
+    static func workspaceFolderURL(named folderName: String, inAgentFolder agentFolderURL: URL) throws(JobWorkspaceError) -> URL {
+        let standardizedAgentFolderURL = agentFolderURL.standardizedFileURL
+        let workspaceFolderURL = standardizedAgentFolderURL.appending(path: folderName, directoryHint: .isDirectory).standardizedFileURL
+        guard workspaceFolderURL.deletingLastPathComponent().standardizedFileURL.path == standardizedAgentFolderURL.path,
+              workspaceFolderURL.lastPathComponent == folderName else {
+            throw .folderNameEscapesAgentFolder(folderName: folderName)
+        }
+        return workspaceFolderURL
     }
 
     static func folderName(forJobID jobID: JobID, title: String) -> String {

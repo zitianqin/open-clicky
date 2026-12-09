@@ -51,6 +51,15 @@ struct JobLifecycleTests {
         #expect(try forceStoppingState.applying(.turnFinished(.failed(reason: .processExitedUnexpectedly(detail: "SIGTERM")))) == .finished(outcome: .cancelled))
     }
 
+    // Regression: a cancel used to hide a failure that rules out resuming, so the card
+    // offered a Resume that couldn't work.
+    @Test func aNonResumableFailureWhileCancellingStaysAFailure() throws {
+        let cancellingState = try state(after: [.slotGranted, .sessionStarted, .cancelRequested])
+        for unresumableReason in [JobFailureReason.workspaceFolderMissing(path: "/jobs/x"), .recordSaveFailed(detail: "disk full")] {
+            #expect(try cancellingState.applying(.turnFinished(.failed(reason: unresumableReason))) == .finished(outcome: .failed(reason: unresumableReason)))
+        }
+    }
+
     @Test func cancellingAQueuedJobNeedsNoInterrupt() throws {
         #expect(try JobLifecycleState.queued.applying(.cancelRequested) == .finished(outcome: .cancelled))
     }
@@ -129,10 +138,14 @@ struct JobLifecycleTests {
         #expect(JobLifecycleState.queued.recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == .queued)
         #expect(JobLifecycleState.finished(outcome: .completed).recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == .finished(outcome: .completed))
 
-        // A spawn was in progress: even a job being cancelled needs confirmation to resume.
+        // A spawn was in progress: whatever the state, resuming needs confirmation, even
+        // for a job being cancelled, or a queued or finished one that shouldn't have the
+        // marker at all.
         let interruptedWhileStarting = JobLifecycleState.finished(outcome: .interrupted(reason: .appStoppedWhileStartingAgent))
-        #expect(JobLifecycleState.starting.recoveredAfterAppLaunch(agentProcessMayBeUntracked: true) == interruptedWhileStarting)
-        #expect(cancellingState.recoveredAfterAppLaunch(agentProcessMayBeUntracked: true) == interruptedWhileStarting)
+        let statesWithASpawnMarker: [JobLifecycleState] = [.queued, .starting, cancellingState, .finished(outcome: .completed)]
+        for stateWithASpawnMarker in statesWithASpawnMarker {
+            #expect(stateWithASpawnMarker.recoveredAfterAppLaunch(agentProcessMayBeUntracked: true) == interruptedWhileStarting, "\(stateWithASpawnMarker)")
+        }
     }
 
     private static func shortName(_ lifecycleState: JobLifecycleState) -> String {

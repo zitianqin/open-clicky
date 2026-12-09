@@ -80,11 +80,7 @@ struct JobStoreTests {
         try await store.applyLifecycleEvent(.sessionStarted, to: jobRecord.id, at: creationDate)
         try await store.applyLifecycleEvent(.approvalRequested(approvalRequest), to: jobRecord.id, at: creationDate)
         jobRecord = try await store.update(jobRecord.id) { jobRecord in
-            do throws(JobApprovalGrantError) {
-                try jobRecord.addApprovalGrant(coveringExactly: approvalRequest, in: workspace, pathResolver: FakeJobFileSystemPathResolver())
-            } catch {
-                Issue.record("A write inside the job folder should be grantable: \(error)")
-            }
+            jobRecord.codexThreadID = "thread-1"
             jobRecord.isDismissed = true
             jobRecord.planSteps = [JobPlanStep(text: "Find hotels", status: .inProgress)]
             jobRecord.usage = JobUsage(inputTokens: 10, outputTokens: 20, cachedInputTokens: 5, estimatedCostUSD: Decimal(string: "0.000320"))
@@ -168,6 +164,7 @@ struct JobStoreTests {
         let jobRecord = try makeRecord(in: temporaryFolderURL)
         let store = makeStore(in: temporaryFolderURL)
         try await store.create(jobRecord)
+        try await store.applyLifecycleEvent(.slotGranted, to: jobRecord.id, at: creationDate)
 
         await #expect(throws: JobStoreError.sessionNotClaimed(jobRecord.id)) {
             try await store.recordSessionProcess(exitedProcess, for: jobRecord.id)
@@ -185,6 +182,53 @@ struct JobStoreTests {
         try await store.releaseSession(for: jobRecord.id)
         #expect(await store.record(for: jobRecord.id)?.sessionProcess == nil)
         try await store.claimSession(for: jobRecord.id)
+    }
+
+    // Stage 2 claims after applying `slotGranted` and before spawning; a job that never
+    // got a slot, or has finished, can't put a process on its session.
+    @Test func aSessionIsClaimedOnlyWhileTheJobIsStarting() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
+        let jobRecord = try makeRecord(in: temporaryFolderURL)
+        let store = makeStore(in: temporaryFolderURL)
+        try await store.create(jobRecord)
+
+        await #expect(throws: JobStoreError.sessionClaimedWhileNotStarting(jobID: jobRecord.id, lifecycleState: .queued)) {
+            try await store.claimSession(for: jobRecord.id)
+        }
+        try await store.applyLifecycleEvent(.slotGranted, to: jobRecord.id, at: creationDate)
+        try await store.claimSession(for: jobRecord.id)
+        try await store.releaseSession(for: jobRecord.id)
+
+        try await store.applyLifecycleEvent(.turnFinished(.failed(reason: .couldNotStart(detail: "missing"))), to: jobRecord.id, at: creationDate)
+        let finishedState = try #require(await store.record(for: jobRecord.id)?.lifecycleState)
+        await #expect(throws: JobStoreError.sessionClaimedWhileNotStarting(jobID: jobRecord.id, lifecycleState: finishedState)) {
+            try await store.claimSession(for: jobRecord.id)
+        }
+        #expect(await store.record(for: jobRecord.id)?.sessionProcess == nil)
+    }
+
+    // A spawn marker on a queued job can't come from `claimSession`, but if one is found
+    // (an edited record), launch recovery asks the user rather than just clearing it.
+    @Test func aSpawnMarkerOnAQueuedJobNeedsConfirmationAfterLaunch() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
+        let jobRecord = try makeRecord(in: temporaryFolderURL)
+        try await makeStore(in: temporaryFolderURL).create(jobRecord)
+
+        let recordFileURL = recordFolderURL(of: jobRecord.id, in: temporaryFolderURL).appending(path: JobStore.recordFileName)
+        var editedRecordObject = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: recordFileURL)) as? [String: Any])
+        editedRecordObject["sessionProcess"] = ["spawnInProgress": [String: Any]()]
+        try JSONSerialization.data(withJSONObject: editedRecordObject).write(to: recordFileURL)
+
+        let relaunchedStore = makeStore(in: temporaryFolderURL)
+        #expect(try await relaunchedStore.loadRecordsFromDisk().isEmpty)
+        #expect(await relaunchedStore.record(for: jobRecord.id)?.lifecycleState == .queued)
+        #expect(await relaunchedStore.record(for: jobRecord.id)?.sessionProcess == .spawnInProgress)
+        #expect(await relaunchedStore.finishLaunchRecovery(at: creationDate).isEmpty)
+        let recoveredRecord = try #require(await relaunchedStore.record(for: jobRecord.id))
+        #expect(recoveredRecord.lifecycleState == .finished(outcome: .interrupted(reason: .appStoppedWhileStartingAgent)))
+        #expect(recoveredRecord.sessionProcess == nil)
     }
 
     @Test func aLiveProcessFromAnEarlierLaunchBlocksTheSessionUntilItIsGone() async throws {
@@ -219,8 +263,13 @@ struct JobStoreTests {
 
         // The exited process no longer counts; the live one still holds its session.
         #expect(recoveredExitedRecord.sessionProcess == nil)
-        try await relaunchedStore.claimSession(for: exitedJobRecord.id)
         #expect(recoveredLeftoverRecord.sessionProcess == .running(liveLeftoverProcess))
+        for jobID in [exitedJobRecord.id, leftoverJobRecord.id] {
+            for event in [JobLifecycleEvent.resumeRequested, .slotGranted] {
+                try await relaunchedStore.applyLifecycleEvent(event, to: jobID, at: recoveryDate)
+            }
+        }
+        try await relaunchedStore.claimSession(for: exitedJobRecord.id)
         await #expect(throws: JobStoreError.sessionInUse(leftoverJobRecord.id)) {
             try await relaunchedStore.claimSession(for: leftoverJobRecord.id)
         }
@@ -304,72 +353,65 @@ struct JobStoreTests {
         #expect(await reloadedStore.recordsMostRecentFirst().isEmpty)
     }
 
-    // A crafted or damaged record must not point the store at anything outside the agent
-    // folder: neither by the name it holds, nor by a link put where its folder was.
-    @Test func aCraftedRecordCannotReachOutsideTheAgentFolder() async throws {
+    // A job folder replaced by a link must not lead the store outside the agent folder:
+    // the workspace is refused, and deleting the job removes the link itself, never what
+    // it points at.
+    @Test func aJobWhoseFolderBecameALinkIsRefusedButCanBeDeleted() async throws {
         let temporaryFolderURL = makeTemporaryFolderURL()
         defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
         let fileManager = FileManager.default
-        let unrelatedFolderURL = temporaryFolderURL.appending(path: "Documents", directoryHint: .isDirectory)
-        let unrelatedFileURL = unrelatedFolderURL.appending(path: "taxes.pdf")
-        try fileManager.createDirectory(at: unrelatedFolderURL, withIntermediateDirectories: true)
-        try Data("keep".utf8).write(to: unrelatedFileURL)
+        let outsideFolderURL = temporaryFolderURL.appending(path: "Documents", directoryHint: .isDirectory)
+        let outsideFileURL = outsideFolderURL.appending(path: "taxes.pdf")
+        try fileManager.createDirectory(at: outsideFolderURL, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: outsideFileURL)
 
-        let craftedNameRecord = try makeRecord(in: temporaryFolderURL, title: "Crafted name")
-        let linkedFolderRecord = try makeRecord(in: temporaryFolderURL, title: "Linked folder")
+        let jobRecord = try makeRecord(in: temporaryFolderURL)
         let store = makeStore(in: temporaryFolderURL)
-        try await store.create(craftedNameRecord)
-        try await store.create(linkedFolderRecord)
+        try await store.create(jobRecord)
+        let workspaceFolderURL = try await store.workspace(for: jobRecord.id).folderURL
+        try fileManager.removeItem(at: workspaceFolderURL)
+        try fileManager.createSymbolicLink(at: workspaceFolderURL, withDestinationURL: outsideFolderURL)
 
-        // Edit job.json on disk to name a folder outside the agent folder.
-        let craftedRecordFileURL = recordFolderURL(of: craftedNameRecord.id, in: temporaryFolderURL).appending(path: JobStore.recordFileName)
-        var craftedRecordObject = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: craftedRecordFileURL)) as? [String: Any])
-        craftedRecordObject["workspaceFolderName"] = "../Documents"
-        try JSONSerialization.data(withJSONObject: craftedRecordObject).write(to: craftedRecordFileURL)
-
-        // Replace the other job's folder with a link to the unrelated folder.
-        let linkedWorkspaceFolderURL = try await store.workspace(for: linkedFolderRecord.id).folderURL
-        try fileManager.removeItem(at: linkedWorkspaceFolderURL)
-        try fileManager.createSymbolicLink(at: linkedWorkspaceFolderURL, withDestinationURL: unrelatedFolderURL)
-
-        let reloadedStore = makeStore(in: temporaryFolderURL)
-        #expect(try await reloadedStore.loadRecordsFromDisk().isEmpty)
-        for jobID in [craftedNameRecord.id, linkedFolderRecord.id] {
-            await #expect(throws: JobStoreError.self) {
-                try await reloadedStore.workspace(for: jobID)
-            }
-            do {
-                try await reloadedStore.deleteJob(jobID)
-                Issue.record("Deleting job \(jobID) should be refused")
-            } catch {
-                guard case .workspaceFolderDoesNotBelongToJob = error else {
-                    Issue.record("Expected workspaceFolderDoesNotBelongToJob, got \(error)")
-                    continue
-                }
-            }
+        await #expect(throws: JobStoreError.workspaceFolderDoesNotBelongToJob(path: workspaceFolderURL.path)) {
+            try await store.workspace(for: jobRecord.id)
         }
-        #expect(try Data(contentsOf: unrelatedFileURL) == Data("keep".utf8))
+        try await store.deleteJob(jobRecord.id)
+        #expect(await store.record(for: jobRecord.id) == nil)
+        #expect((try? fileManager.destinationOfSymbolicLink(atPath: workspaceFolderURL.path)) == nil)
+        #expect(try Data(contentsOf: outsideFileURL) == Data("keep".utf8))
     }
 
-    // Migration rule: a field added after the first format is optional, so a record
-    // written before it existed still loads.
-    @Test func recordsWrittenBeforeAFieldWasAddedStillLoad() async throws {
+    // Anything else in the folder's place isn't the job's to delete.
+    @Test func aJobWhoseFolderBecameAFileIsNotDeleted() async throws {
         let temporaryFolderURL = makeTemporaryFolderURL()
         defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
         let jobRecord = try makeRecord(in: temporaryFolderURL)
         let store = makeStore(in: temporaryFolderURL)
         try await store.create(jobRecord)
+        let workspaceFolderURL = try await store.workspace(for: jobRecord.id).folderURL
+        try FileManager.default.removeItem(at: workspaceFolderURL)
+        try Data("someone else's".utf8).write(to: workspaceFolderURL)
 
-        let recordFileURL = recordFolderURL(of: jobRecord.id, in: temporaryFolderURL).appending(path: JobStore.recordFileName)
-        var olderRecordObject = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: recordFileURL)) as? [String: Any])
-        olderRecordObject["dismissed"] = nil
-        try JSONSerialization.data(withJSONObject: olderRecordObject).write(to: recordFileURL)
+        await #expect(throws: JobStoreError.workspaceFolderDoesNotBelongToJob(path: workspaceFolderURL.path)) {
+            try await store.deleteJob(jobRecord.id)
+        }
+        #expect(try Data(contentsOf: workspaceFolderURL) == Data("someone else's".utf8))
+        #expect(await store.record(for: jobRecord.id) != nil)
+    }
 
-        let reloadedStore = makeStore(in: temporaryFolderURL)
-        #expect(try await reloadedStore.loadRecordsFromDisk().isEmpty)
-        let reloadedRecord = try #require(await reloadedStore.record(for: jobRecord.id))
-        #expect(!reloadedRecord.isDismissed)
-        #expect(reloadedRecord.workspaceFolderName == jobRecord.workspaceFolderName)
+    // A job folder the user deleted doesn't stop the job from being deleted.
+    @Test func aJobWhoseFolderIsGoneCanBeDeleted() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
+        let jobRecord = try makeRecord(in: temporaryFolderURL)
+        let store = makeStore(in: temporaryFolderURL)
+        try await store.create(jobRecord)
+        let workspace = try await store.workspace(for: jobRecord.id)
+        try FileManager.default.removeItem(at: workspace.folderURL)
+
+        #expect(!(try await store.workspace(for: jobRecord.id)).isFolderPresent)
+        try await store.deleteJob(jobRecord.id)
+        #expect(await store.record(for: jobRecord.id) == nil)
     }
 
     @Test func claudeSessionIDsAreDerivedFromTheJobID() throws {
