@@ -24,6 +24,14 @@ enum DS {
         /// The deepest background — used for the panel fill.
         static let background = Color(hex: "#101211")
 
+        /// Fill behind the selected item in a group, like the settings
+        /// window's current tab.
+        static let surfaceSelected = Color.white.opacity(0.08)
+
+        /// Fill behind an item under the pointer, fainter than the selected
+        /// fill so hover never reads as selection.
+        static let surfaceHover = Color.white.opacity(0.04)
+
         // ── Borders ──────────────────────────────────────────────────
 
         /// Subtle border — used for card outlines, dividers, input field borders.

@@ -141,7 +141,12 @@ final class CompanionManager: ObservableObject {
         transientHideTask = nil
 
         if enabled {
-            showCursorOverlay(playWelcomeAnimation: false)
+            // The settings window offers this toggle at any time, but the
+            // cursor only appears once the user has onboarded with every
+            // permission granted, the same rule as at launch.
+            if hasCompletedOnboarding && allPermissionsGranted {
+                showCursorOverlay(playWelcomeAnimation: false)
+            }
         } else {
             // The run's welcome and demo have no cursor to play on once the
             // overlay is gone.
@@ -196,9 +201,9 @@ final class CompanionManager: ObservableObject {
         showCursorOverlay(playWelcomeAnimation: true)
     }
 
-    /// Replays the onboarding experience from the "Watch Onboarding Again"
-    /// footer link. Same flow as triggerOnboarding but the cursor overlay
-    /// is already visible so we just restart the welcome animation.
+    /// Replays the onboarding experience from the settings window's
+    /// onboarding tour row. Same flow as triggerOnboarding, but onboarding is
+    /// already marked complete, so it only restarts the welcome animation.
     func replayOnboarding() {
         NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
         endInFlightVoiceInteraction()

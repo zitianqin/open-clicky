@@ -4,22 +4,17 @@
 //
 //  The panel's Agent section: which agent answers (Claude Code or Codex),
 //  whether its CLI is ready (and what to do if it isn't), how it's signed in,
-//  which model it uses, and which voice speaks its answers. Every list here
-//  comes from the system at runtime.
+//  and which model it uses. Every list here comes from the system at runtime.
+//  The voice that speaks answers is picked in the settings window.
 //
 
-import AVFoundation
 import OpenClickyCore
 import SwiftUI
 
 struct AgentSettingsSection: View {
     @ObservedObject var agentSetupManager: AgentSetupManager
-    @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
     @ObservedObject var buddyDictationManager: BuddyDictationManager
 
-    /// System Settings › Accessibility › Spoken Content, where more and
-    /// better voices are downloaded.
-    private static let spokenContentSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.universalaccess?SpeakableItems")
     /// System Settings › Keyboard, where Dictation and its languages live.
     private static let dictationSettingsURL = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
     /// Names the CLI's own default model while the CLI hasn't listed it
@@ -47,8 +42,6 @@ struct AgentSettingsSection: View {
 
                 modelPickerRow
             }
-
-            voicePickerRow
 
             if !buddyDictationManager.isOnDeviceSpeechRecognitionAvailable {
                 PanelLinkButton(
@@ -240,57 +233,6 @@ struct AgentSettingsSection: View {
             ?? Self.unlistedCommandLineDefaultModelDisplayName
     }
 
-    // MARK: - Voice
-
-    private var voicePickerRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            valueRow(systemImageName: "speaker.wave.2", title: "Voice") {
-                if let selectedVoiceOption = localSpeechSynthesizer.selectedVoiceOption {
-                    PanelMenu(selectedOptionDisplayName: selectedVoiceOption.displayName) {
-                        Picker("Voice", selection: selectedVoiceIdentifierBinding) {
-                            ForEach(voiceOptionGroupsByQuality, id: \.title) { voiceOptionGroup in
-                                Section(voiceOptionGroup.title) {
-                                    ForEach(voiceOptionGroup.voiceOptions) { voiceOption in
-                                        Text(voiceOption.displayName).tag(voiceOption.id)
-                                    }
-                                }
-                            }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    }
-                }
-            }
-
-            PanelLinkButton(title: "Get better voices in Spoken Content", color: DS.Colors.blue400) {
-                openSystemSettings(Self.spokenContentSettingsURL)
-            }
-            .padding(.leading, 24)
-            .padding(.bottom, 4)
-        }
-    }
-
-    private var selectedVoiceIdentifierBinding: Binding<String> {
-        Binding(
-            get: { localSpeechSynthesizer.selectedVoiceOption?.id ?? "" },
-            set: { localSpeechSynthesizer.chooseVoice(identifier: $0) }
-        )
-    }
-
-    /// The installed voices split into Premium, Enhanced and Default, best
-    /// first, skipping qualities with no voices installed.
-    private var voiceOptionGroupsByQuality: [(title: String, voiceOptions: [LocalSpeechSynthesizer.VoiceOption])] {
-        let qualitiesBestFirst: [(quality: AVSpeechSynthesisVoiceQuality, title: String)] = [
-            (.premium, "Premium"),
-            (.enhanced, "Enhanced"),
-            (.default, "Default"),
-        ]
-        return qualitiesBestFirst.compactMap { qualityAndTitle in
-            let voiceOptions = localSpeechSynthesizer.availableVoiceOptions.filter { $0.quality == qualityAndTitle.quality }
-            return voiceOptions.isEmpty ? nil : (title: qualityAndTitle.title, voiceOptions: voiceOptions)
-        }
-    }
-
     // MARK: - Shared row pieces
 
     private func valueRow<ValueContent: View>(
@@ -320,59 +262,5 @@ struct AgentSettingsSection: View {
     private func openSystemSettings(_ systemSettingsURL: URL?) {
         guard let systemSettingsURL else { return }
         NSWorkspace.shared.open(systemSettingsURL)
-    }
-}
-
-/// A menu showing its selected option, shared by the agent, model and voice
-/// rows. The up-down chevron marks it as a menu (the borderless style's own
-/// indicator is hidden so every row draws the same one), and the label
-/// brightens under the pointer so it reads as clickable.
-private struct PanelMenu<MenuContent: View>: View {
-    let selectedOptionDisplayName: String
-    @ViewBuilder let menuContent: () -> MenuContent
-
-    @State private var isHovering = false
-
-    var body: some View {
-        Menu {
-            menuContent()
-        } label: {
-            HStack(spacing: 4) {
-                Text(selectedOptionDisplayName)
-                    .font(.system(size: 12, weight: .medium))
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-            }
-            .foregroundColor(isHovering ? DS.Colors.textPrimary : DS.Colors.textSecondary)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { isHovering = $0 }
-        .pointerCursor()
-    }
-}
-
-/// A one-line text link in the panel: pointer cursor, underlined on hover so
-/// it reads as clickable.
-private struct PanelLinkButton: View {
-    let title: String
-    let color: Color
-    let action: () -> Void
-
-    @State private var isHovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 10))
-                .foregroundColor(color)
-                .underline(isHovering)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .pointerCursor()
     }
 }

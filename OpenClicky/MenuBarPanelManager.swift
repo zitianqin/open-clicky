@@ -31,12 +31,15 @@ final class MenuBarPanelManager: NSObject {
     private var dismissPanelObserver: NSObjectProtocol?
 
     private let companionManager: CompanionManager
-    private let launchAtLoginManager = LaunchAtLoginManager()
+    /// Opens the settings window (owned by the app delegate, which also
+    /// opens it for cmd+,).
+    private let openSettingsWindow: () -> Void
     private let panelWidth: CGFloat = 320
     private let panelHeight: CGFloat = 380
 
-    init(companionManager: CompanionManager) {
+    init(companionManager: CompanionManager, openSettingsWindow: @escaping () -> Void) {
         self.companionManager = companionManager
+        self.openSettingsWindow = openSettingsWindow
         super.init()
         createStatusItem()
 
@@ -131,10 +134,8 @@ final class MenuBarPanelManager: NSObject {
             createPanel()
         }
 
-        // The user may have changed Login Items in System Settings while the
-        // panel was hidden, so re-read it before the panel is shown.
-        launchAtLoginManager.refreshRegistrationStatusWhenPanelOpens()
-        // Likewise the agent's setup and Dictation may have been fixed.
+        // The agent's setup and Dictation may have been fixed while the
+        // panel was hidden, so re-check them before the panel is shown.
         companionManager.refreshWhenPanelOpens()
 
         positionPanelBelowStatusItem(panelContentHeight: panel?.contentView?.fittingSize.height ?? panelHeight)
@@ -149,15 +150,23 @@ final class MenuBarPanelManager: NSObject {
         removeClickOutsideMonitor()
     }
 
+    /// The panel's "Settings…" button: the panel steps aside for the window.
+    private func openSettingsWindowFromPanel() {
+        hidePanel()
+        openSettingsWindow()
+    }
+
     private func createPanel() {
         let companionPanelView = CompanionPanelView(
             companionManager: companionManager,
-            launchAtLoginManager: launchAtLoginManager
+            openSettingsWindow: { [weak self] in
+                self?.openSettingsWindowFromPanel()
+            }
         )
             .frame(width: panelWidth)
             // Report the content's own height, not the panel's current one,
-            // so lines appearing or disappearing (like the launch-at-login
-            // hint) resize the panel while it's open.
+            // so lines appearing or disappearing (like an agent status hint)
+            // resize the panel while it's open.
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { geometry in
                 geometry.size.height

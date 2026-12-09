@@ -2,7 +2,7 @@
 //  LaunchAtLoginManager.swift
 //  OpenClicky
 //
-//  Owns the panel's "Launch at login" state. The system is the only source
+//  Owns the settings window's "Launch at login" state. The system is the only source
 //  of truth: registration status is always read from SMAppService.mainApp,
 //  never stored, so the toggle can't drift from System Settings › Login Items.
 //
@@ -10,17 +10,18 @@
 import Combine
 import ServiceManagement
 
-/// Created once by MenuBarPanelManager and observed by CompanionPanelView.
-/// `SMAppService.mainApp.status` can't be observed, so the panel manager calls
-/// `refreshRegistrationStatusWhenPanelOpens()` every time the panel opens (the
-/// user may have changed Login Items in System Settings meanwhile), and
+/// Created once by SettingsWindowController and observed by SettingsView.
+/// `SMAppService.mainApp.status` can't be observed, so the controller calls
+/// `refreshRegistrationStatusWhenSettingsWindowOpens()` each time it shows the
+/// window and `refreshRegistrationStatus()` each time the window becomes key
+/// (the user may have changed Login Items in System Settings meanwhile), and
 /// `setLaunchAtLoginEnabled(_:)` re-reads it after every register/unregister.
 @MainActor
 final class LaunchAtLoginManager: ObservableObject {
     @Published private(set) var registrationStatus: SMAppService.Status = SMAppService.mainApp.status
 
     /// Message from the last register/unregister attempt that failed, shown
-    /// under the toggle until the user tries again or reopens the panel.
+    /// under the toggle until the user tries again or reopens the window.
     @Published private(set) var lastRegistrationFailureMessage: String?
 
     /// True only when a register attempt in this app session ended in
@@ -51,15 +52,18 @@ final class LaunchAtLoginManager: ObservableObject {
         lastRegistrationFailureMessage != nil
     }
 
-    /// Re-reads the status for a freshly opened panel. A failure message is
-    /// about an attempt from an earlier opening, so it is cleared rather than
-    /// shown against a status that may have changed since.
-    func refreshRegistrationStatusWhenPanelOpens() {
+    /// Re-reads the status for a freshly opened settings window. A failure
+    /// message is about an attempt from an earlier opening, so it is cleared
+    /// rather than shown against a status that may have changed since.
+    func refreshRegistrationStatusWhenSettingsWindowOpens() {
         lastRegistrationFailureMessage = nil
         refreshRegistrationStatus()
     }
 
-    private func refreshRegistrationStatus() {
+    /// Re-reads the status while keeping the last failure message, for when
+    /// the user comes back to the open settings window (for example from
+    /// approving OpenClicky in Login Items, which clears the approval hint).
+    func refreshRegistrationStatus() {
         registrationStatus = SMAppService.mainApp.status
         if registrationStatus != .requiresApproval {
             isAwaitingApprovalAfterRegisterAttempt = false
