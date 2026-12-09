@@ -1,0 +1,214 @@
+import Foundation
+import Testing
+@testable import OpenClickyCore
+
+struct CodexAppServerProtocolTests {
+    private func notifications(in fixtureFileName: String) throws -> [CodexServerNotification] {
+        try CodexFixtures.receivedMessages(in: fixtureFileName).compactMap { message in
+            guard case .notification(let notification) = message else { return nil }
+            return notification
+        }
+    }
+
+    private func successfulResult<Result: Decodable>(_ resultType: Result.Type, answering method: CodexClientMethod, in fixtureFileName: String) throws -> Result {
+        let requestObject = try CodexFixtures.jsonObject(try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: method).first))
+        let requestID = CodexRequestID.number(try #require(requestObject["id"] as? Int))
+        for case .response(let response) in try CodexFixtures.receivedMessages(in: fixtureFileName) where response.id == requestID {
+            guard case .success(let resultLine) = response.outcome else { break }
+            return try CodexResponse.decodeResult(resultType, fromResultLine: resultLine)
+        }
+        throw CocoaError(.coderValueNotFound)
+    }
+
+    // Every recorded line decodes, and none of the lines OpenClicky reads comes out
+    // unreadable (which would mean the types drifted from 0.167.0's protocol).
+    @Test(arguments: CodexFixtures.allTranscriptFileNames)
+    func everyRecordedLineDecodes(fixtureFileName: String) throws {
+        for notification in try notifications(in: fixtureFileName) {
+            switch notification {
+            case .unreadableItemNotification(let method), .unreadableNotification(let method):
+                Issue.record("\(method) didn't decode in \(fixtureFileName)")
+            default:
+                break
+            }
+        }
+    }
+
+    @Test func imageTurnStreamsItsAnswerAndOnlyAllowedItems() throws {
+        let fixtureNotifications = try notifications(in: "codex-image-turn.transcript")
+        let streamedText = fixtureNotifications.compactMap { notification -> String? in
+            guard case .agentMessageDelta(_, let delta) = notification else { return nil }
+            return delta
+        }.joined()
+        #expect(streamedText.lowercased().contains("red") && streamedText.lowercased().contains("blue"))
+
+        let itemTypes = fixtureNotifications.compactMap { notification -> CodexThreadItemType? in
+            guard case .itemLifecycle(_, let itemType) = notification else { return nil }
+            return itemType
+        }
+        #expect(Set(itemTypes) == [.userMessage, .agentMessage])
+
+        let completedTurns = fixtureNotifications.compactMap { notification -> CodexTurn? in
+            guard case .turnCompleted(let turn) = notification else { return nil }
+            return turn
+        }
+        #expect(completedTurns.map(\.status) == [.completed])
+        #expect(fixtureNotifications.contains(.rateLimitsUpdated(CodexRateLimitSnapshot(rateLimitReachedType: nil))))
+
+        let threadStartResult = try successfulResult(CodexThreadStartResult.self, answering: .threadStart, in: "codex-image-turn.transcript")
+        #expect(!threadStartResult.thread.id.isEmpty)
+        #expect(!threadStartResult.model.isEmpty)
+        // Codex adds the user's global AGENTS.md on its own and says so.
+        #expect(threadStartResult.instructionSources.contains { $0.hasSuffix("/.codex/AGENTS.md") })
+    }
+
+    // With the lockdown flags no MCP server starts, so the token-heavy tool
+    // descriptions are gone (the guard, not this, is the safety check).
+    @Test func lockdownFlagsKeepMCPServersFromStarting() throws {
+        for fixtureFileName in ["codex-image-turn.transcript", "codex-shell-request-with-lockdown.transcript"] {
+            #expect(!(try notifications(in: fixtureFileName)).contains(.unknown(method: "mcpServer/startupStatus/updated")))
+        }
+        #expect(try notifications(in: "codex-shell-request-without-lockdown.transcript").contains(.unknown(method: "mcpServer/startupStatus/updated")))
+    }
+
+    @Test func modelListOffersVisibleModelsFirstAndHidesTheInternalReviewer() throws {
+        let modelList = try successfulResult(CodexModelListResult.self, answering: .modelList, in: "codex-model-list.transcript")
+        #expect(modelList.nextCursor == nil)
+        #expect(modelList.data.filter(\.isDefault).count == 1)
+        #expect(modelList.data.contains { $0.model == "codex-auto-review" })
+
+        let pickerSections = CodexModelPickerSections(availableModels: modelList.data)
+        let offeredModels = pickerSections.primaryModels + pickerSections.moreModels
+        #expect(!offeredModels.contains { $0.model == "codex-auto-review" })
+        #expect(pickerSections.primaryModels.allSatisfy { !$0.isHidden })
+        #expect(pickerSections.moreModels.allSatisfy { $0.isHidden })
+        #expect(pickerSections.primaryModels.contains { $0.isDefault })
+        // The user wants both the Luna and the Terra models; Terra is hidden in 0.167.0.
+        #expect(pickerSections.primaryModels.contains { $0.displayName.contains("Luna") })
+        #expect(pickerSections.moreModels.contains { $0.displayName.contains("Terra") })
+    }
+
+    @Test func modelsThatCantSeeScreenshotsAreNotOffered() throws {
+        let textOnlyModel = CodexModelOption(model: "text-only", displayName: "Text only", description: "", isHidden: false, isDefault: false, acceptsImageInput: false)
+        #expect(CodexModelPickerSections(availableModels: [textOnlyModel]).primaryModels.isEmpty)
+    }
+
+    // Guards against drift between what we send and what Codex was recorded accepting.
+    @Test func encodedRequestsMatchTheRecordedOnes() throws {
+        let fixtureFileName = "codex-image-turn.transcript"
+        let recordedInitialize = try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .initialize).first)
+        #expect(try CodexFixtures.jsonObject(CodexClientLine.initializeRequest(requestID: .number(1), clientIdentity: CodexClientIdentity(version: "0.1.0")))
+            == CodexFixtures.jsonObject(recordedInitialize))
+
+        let recordedInitialized = try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .initialized).first)
+        #expect(try CodexFixtures.jsonObject(CodexClientLine.initializedNotification()) == CodexFixtures.jsonObject(recordedInitialized))
+
+        let recordedThreadStart = try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .threadStart).first)
+        let encodedThreadStart = CodexClientLine.threadStartRequest(requestID: .number(2), threadConfiguration: CodexThreadConfiguration(
+            workingDirectoryPath: "/private/tmp/openclicky-fixture-workspace",
+            baseInstructions: "You are a concise assistant. Plain text only. Answer in one short sentence.",
+            model: nil,
+            reasoningEffort: CodexHarness.reasoningEffort
+        ))
+        #expect(try CodexFixtures.jsonObject(encodedThreadStart) == CodexFixtures.jsonObject(recordedThreadStart))
+
+        let recordedTurnStartObject = try CodexFixtures.jsonObject(try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .turnStart).first))
+        let recordedThreadID = try #require((recordedTurnStartObject["params"] as? NSDictionary)?["threadId"] as? String)
+        let testImageData = try Data(contentsOf: FixtureTranscript.fixtureURL("red-and-blue-test-image.jpg"))
+        let encodedTurnStart = CodexClientLine.turnStartRequest(requestID: .number(3), threadID: recordedThreadID, turnInput: AgentTurnInput(
+            userText: "What two colours are in this image? One short sentence.",
+            images: [AgentTurnImage(label: "Screen 1 (test image):", base64EncodedJPEG: testImageData.base64EncodedString())]
+        ))
+        #expect(!encodedTurnStart.contains("\n"))
+        #expect(try CodexFixtures.jsonObject(encodedTurnStart) == recordedTurnStartObject)
+
+        let recordedInterrupt = try #require(try CodexFixtures.sentLines(in: "codex-interrupt-mid-stream.transcript", method: .turnInterrupt).first)
+        let recordedInterruptParameters = try #require(try CodexFixtures.jsonObject(recordedInterrupt)["params"] as? NSDictionary)
+        let encodedInterrupt = CodexClientLine.turnInterruptRequest(
+            requestID: .number(4),
+            threadID: try #require(recordedInterruptParameters["threadId"] as? String),
+            codexTurnID: try #require(recordedInterruptParameters["turnId"] as? String)
+        )
+        #expect(try CodexFixtures.jsonObject(encodedInterrupt) == CodexFixtures.jsonObject(recordedInterrupt))
+    }
+
+    // Measured: Codex asks for approval with a numeric id, accepts a JSON-RPC error as
+    // the refusal ("serverRequest/resolved"), and the command never runs.
+    @Test func serverRequestDecodesAndOurDeclineHasTheRecordedShape() throws {
+        let fixtureFileName = "codex-approval-request-declined.transcript"
+        let serverRequests = try CodexFixtures.receivedMessages(in: fixtureFileName).compactMap { message -> (CodexRequestID, String, String?)? in
+            guard case .serverRequest(let requestID, let method, let codexTurnID) = message else { return nil }
+            return (requestID, method, codexTurnID)
+        }
+        let serverRequest = try #require(serverRequests.first)
+        #expect(serverRequests.count == 1)
+        #expect(serverRequest.0 == .number(0))
+        #expect(serverRequest.1 == "item/commandExecution/requestApproval")
+        #expect(serverRequest.2 != nil)
+        #expect(try notifications(in: fixtureFileName).contains(.unknown(method: "serverRequest/resolved")))
+
+        let recordedDecline = try #require(try FixtureTranscript.load(fixtureFileName).compactMap { entry -> String? in
+            guard case .sent(let line) = entry, line.contains("\"error\"") else { return nil }
+            return line
+        }.first)
+        let recordedDeclineObject = try CodexFixtures.jsonObject(recordedDecline)
+        let encodedDeclineObject = try CodexFixtures.jsonObject(CodexClientLine.declineServerRequest(requestID: serverRequest.0))
+        #expect(encodedDeclineObject["id"] as? Int == recordedDeclineObject["id"] as? Int)
+        #expect((encodedDeclineObject["error"] as? NSDictionary)?["code"] as? Int == (recordedDeclineObject["error"] as? NSDictionary)?["code"] as? Int)
+        #expect(encodedDeclineObject["method"] == nil)
+    }
+
+    @Test func errorInfoDecodesBothWireShapes() throws {
+        let decoder = JSONDecoder()
+        #expect(try decoder.decode(CodexErrorInfo.self, from: Data(#""usageLimitExceeded""#.utf8)) == .usageLimitExceeded)
+        #expect(try decoder.decode(CodexErrorInfo.self, from: Data(#"{"responseStreamDisconnected":{"httpStatusCode":502}}"#.utf8)) == .other("responseStreamDisconnected"))
+    }
+
+    // MARK: - Lockdown flags
+
+    @Test func lockdownArgumentsDisableTheListedMCPServersWithBareKeys() throws {
+        let mcpServerNames = try CodexLockdownArguments.decodeMCPServerNames(Data(contentsOf: FixtureTranscript.fixtureURL("codex-mcp-list.json")))
+        #expect(mcpServerNames == ["board", "computer-use"])
+
+        let lockdownArguments = CodexLockdownArguments.arguments(disablingMCPServersNamed: mcpServerNames + ["team.tools"])
+        let configOverrides = stride(from: 1, to: lockdownArguments.count, by: 2).map { lockdownArguments[$0] }
+        // Every value is a `-c` override; `--disable` would stop start-up on an unknown name.
+        #expect(stride(from: 0, to: lockdownArguments.count, by: 2).allSatisfy { lockdownArguments[$0] == "-c" })
+        #expect(configOverrides.contains("mcp_servers.board.enabled=false"))
+        // Hyphens are fine bare; quoting the name would break start-up (measured).
+        #expect(configOverrides.contains("mcp_servers.computer-use.enabled=false"))
+        #expect(!configOverrides.contains { $0.contains("team") })
+        #expect(configOverrides.contains("features.shell_tool=false"))
+        #expect(configOverrides.contains("web_search=\"disabled\""))
+        #expect(configOverrides.count == CodexLockdownArguments.disabledFeatureNames.count + 2 + CodexLockdownArguments.instructionTrimOverrides.count)
+    }
+
+    @Test func mcpServerNamesWithDotsCantBeAddressed() {
+        #expect(CodexLockdownArguments.configOverrideDisablingMCPServer(named: "node_repl") == "mcp_servers.node_repl.enabled=false")
+        #expect(CodexLockdownArguments.configOverrideDisablingMCPServer(named: "team.tools") == nil)
+        #expect(CodexLockdownArguments.configOverrideDisablingMCPServer(named: "") == nil)
+    }
+
+    // MARK: - Version and login
+
+    @Test func versionParsingAndMinimum() {
+        let installedVersion = CodexVersion.parse(versionOutput: "codex-cli 0.167.0\n")
+        #expect(installedVersion == CodexVersion.minimumTestedVersion)
+        #expect(installedVersion?.isAtLeastMinimumTestedVersion == true)
+        #expect(CodexVersion.parse(versionOutput: "codex-cli 0.166.9")?.isAtLeastMinimumTestedVersion == false)
+        #expect(CodexVersion.parse(versionOutput: "codex-cli 0.1000.0")?.isAtLeastMinimumTestedVersion == true)
+        #expect(CodexVersion.parse(versionOutput: "codex-cli 1.0")?.isAtLeastMinimumTestedVersion == true)
+        #expect(CodexVersion.parse(versionOutput: "command not found") == nil)
+    }
+
+    // Outputs as measured on 0.167.0 (both printed on stderr).
+    @Test func loginStatusFollowsTheExitStatus() throws {
+        #expect(try CodexLoginStatusQuery.parse(exitStatus: .exited(exitCode: 0), outputText: "Logged in using ChatGPT\n") == .loggedIn(.chatGPT))
+        #expect(try CodexLoginStatusQuery.parse(exitStatus: .exited(exitCode: 1), outputText: "Not logged in\n") == .notLoggedIn)
+        #expect(try CodexLoginStatusQuery.parse(exitStatus: .exited(exitCode: 0), outputText: "Logged in using an API key - sk-proj-***ABCDE\n")
+            == .loggedIn(.other(description: "an API key")))
+        #expect(throws: CodexLoginStatusError.self) {
+            try CodexLoginStatusQuery.parse(exitStatus: .killedBySignal(signalNumber: SIGKILL), outputText: "")
+        }
+    }
+}

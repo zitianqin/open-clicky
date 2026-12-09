@@ -79,6 +79,12 @@ public enum AgentTurnError: Error, Sendable, Equatable, CustomStringConvertible 
     case stalled
     // The agent ended the turn with an error (for example an unknown model or a usage limit).
     case agentReportedError(message: String)
+    // The agent's account ran into its plan's usage or rate limit, so the app can say so
+    // instead of showing a generic failure.
+    case usageLimitReached(message: String)
+    // The agent tried to act on the machine (run a command, call a tool, ask for an
+    // approval). OpenClicky only allows answers, so the turn was stopped.
+    case forbiddenAgentActivity(description: String)
     // The agent process exited (or its stdin broke) while the turn was running.
     case processExited(AgentProcessExitReport)
     // The agent process couldn't be started.
@@ -94,6 +100,10 @@ public enum AgentTurnError: Error, Sendable, Equatable, CustomStringConvertible 
             return "The agent stopped responding"
         case .agentReportedError(let message):
             return message
+        case .usageLimitReached(let message):
+            return "Usage limit reached: \(message)"
+        case .forbiddenAgentActivity(let description):
+            return description
         case .processExited(let exitReport):
             return exitReport.description
         case .harnessUnavailable(let failure):
