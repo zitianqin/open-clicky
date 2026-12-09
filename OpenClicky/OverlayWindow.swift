@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 class OverlayWindow: NSWindow {
@@ -804,6 +805,24 @@ private struct BlueCursorSpinnerView: View {
 @MainActor
 class OverlayWindowManager {
     private var overlayWindows: [OverlayWindow] = []
+    private var screenRecordingVisibilityCancellable: AnyCancellable?
+
+    /// The settings window can change "Show in screen recordings" while
+    /// overlays are on screen, so they follow every change, the same way the
+    /// menu bar panel does. `@Published` emits before the property changes,
+    /// hence the emitted value is used. Overlays created later read the
+    /// current value when they're made.
+    init(isShownInScreenRecordingsPublisher: Published<Bool>.Publisher) {
+        screenRecordingVisibilityCancellable = isShownInScreenRecordingsPublisher
+            .sink { [weak self] isShownInScreenRecordings in
+                let windowSharingType = CompanionManager.windowSharingType(
+                    isShownInScreenRecordings: isShownInScreenRecordings
+                )
+                for window in self?.overlayWindows ?? [] {
+                    window.sharingType = windowSharingType
+                }
+            }
+    }
 
     /// Replaces any existing overlays with one per screen. Pass an
     /// `onboardingSequenceIdentifier` to play the onboarding welcome sequence
@@ -815,6 +834,9 @@ class OverlayWindowManager {
         // Create one overlay window per screen
         for screen in screens {
             let window = OverlayWindow(screen: screen)
+            window.sharingType = CompanionManager.windowSharingType(
+                isShownInScreenRecordings: companionManager.isShownInScreenRecordings
+            )
 
             let contentView = BlueCursorView(
                 screenFrame: screen.frame,

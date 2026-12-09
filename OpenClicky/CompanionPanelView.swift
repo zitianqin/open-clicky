@@ -3,8 +3,9 @@
 //  OpenClicky
 //
 //  The SwiftUI content hosted inside the menu bar panel. Shows the companion
-//  voice status, push-to-talk shortcut, and quick settings. Designed to feel
-//  like Loom's recording panel — dark, rounded, minimal, and special.
+//  voice status, push-to-talk shortcut, permissions, the agent and its
+//  model, and the way into the settings window. Designed to feel like
+//  Loom's recording panel — dark, rounded, minimal, and special.
 //
 
 import AVFoundation
@@ -13,10 +14,8 @@ import SwiftUI
 
 struct CompanionPanelView: View {
     @ObservedObject var companionManager: CompanionManager
-    /// Refreshed by MenuBarPanelManager every time the panel opens. This view
-    /// is created once and only hidden between openings, so `.onAppear` would
-    /// not re-run.
-    @ObservedObject var launchAtLoginManager: LaunchAtLoginManager
+    /// Hides the panel and opens the settings window.
+    let openSettingsWindow: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -42,7 +41,6 @@ struct CompanionPanelView: View {
 
             AgentSettingsSection(
                 agentSetupManager: companionManager.agentSetupManager,
-                localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
                 buddyDictationManager: companionManager.buddyDictationManager
             )
             .padding(.horizontal, 16)
@@ -52,17 +50,6 @@ struct CompanionPanelView: View {
                     .frame(height: 16)
 
                 startButton
-                    .padding(.horizontal, 16)
-            }
-
-            if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-                Spacer()
-                    .frame(height: 8)
-
-                cursorOverlayToggleRow
-                    .padding(.horizontal, 16)
-
-                launchAtLoginToggleRow
                     .padding(.horizontal, 16)
             }
 
@@ -401,78 +388,6 @@ struct CompanionPanelView: View {
         .padding(.vertical, 6)
     }
 
-    // MARK: - Cursor Overlay Toggle
-
-    private var cursorOverlayToggleRow: some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "cursorarrow")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .frame(width: 16)
-
-                Text("Show OpenClicky")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(DS.Colors.textSecondary)
-            }
-
-            Spacer()
-
-            Toggle("", isOn: Binding(
-                get: { companionManager.isCursorOverlayEnabled },
-                set: { companionManager.setCursorOverlayEnabled($0) }
-            ))
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .tint(DS.Colors.accent)
-            .scaleEffect(0.8)
-            .pointerCursor()
-        }
-        .padding(.vertical, 4)
-    }
-
-    // MARK: - Launch At Login Toggle
-
-    /// The toggle always shows the real system status; when the last change
-    /// needs approval or failed, one line under it says why.
-    private var launchAtLoginToggleRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                HStack(spacing: 8) {
-                    Image(systemName: "power.circle")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(DS.Colors.textTertiary)
-                        .frame(width: 16)
-
-                    Text("Launch at login")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(DS.Colors.textSecondary)
-                }
-
-                Spacer()
-
-                Toggle("", isOn: Binding(
-                    get: { launchAtLoginManager.isLaunchAtLoginEnabled },
-                    set: { launchAtLoginManager.setLaunchAtLoginEnabled($0) }
-                ))
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .tint(DS.Colors.accent)
-                .scaleEffect(0.8)
-                .pointerCursor()
-            }
-
-            if let launchAtLoginHintText = launchAtLoginManager.launchAtLoginHintText {
-                Text(launchAtLoginHintText)
-                    .font(.system(size: 10))
-                    .foregroundColor(launchAtLoginManager.isLaunchAtLoginHintAFailure ? DS.Colors.warning : DS.Colors.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 24)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
     // MARK: - Permission Row Controls
 
     private var grantedBadge: some View {
@@ -506,36 +421,14 @@ struct CompanionPanelView: View {
 
     private var footerSection: some View {
         HStack {
-            Button(action: {
+            PanelFooterButton(systemImageName: "power", title: "Quit OpenClicky") {
                 NSApp.terminate(nil)
-            }) {
-                HStack(spacing: 6) {
-                    Image(systemName: "power")
-                        .font(.system(size: 11, weight: .medium))
-                    Text("Quit OpenClicky")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundColor(DS.Colors.textTertiary)
             }
-            .buttonStyle(.plain)
-            .pointerCursor()
 
-            if companionManager.hasCompletedOnboarding {
-                Spacer()
+            Spacer()
 
-                Button(action: {
-                    companionManager.replayOnboarding()
-                }) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.circle")
-                            .font(.system(size: 11, weight: .medium))
-                        Text("Watch Onboarding Again")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundColor(DS.Colors.textTertiary)
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
+            PanelFooterButton(systemImageName: "gearshape", title: "Settings…") {
+                openSettingsWindow()
             }
         }
     }
@@ -582,4 +475,29 @@ struct CompanionPanelView: View {
         }
     }
 
+}
+
+/// A quiet icon-and-label button in the panel's footer that brightens under
+/// the pointer, so it reads as clickable without competing with the content.
+private struct PanelFooterButton: View {
+    let systemImageName: String
+    let title: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImageName)
+                    .font(.system(size: 11, weight: .medium))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundColor(isHovering ? DS.Colors.textSecondary : DS.Colors.textTertiary)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .pointerCursor()
+    }
 }

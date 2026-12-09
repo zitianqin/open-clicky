@@ -11,6 +11,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 extension Notification.Name {
@@ -29,14 +30,18 @@ final class MenuBarPanelManager: NSObject {
     private var panel: NSPanel?
     private var clickOutsideMonitor: Any?
     private var dismissPanelObserver: NSObjectProtocol?
+    private var screenRecordingVisibilityCancellable: AnyCancellable?
 
     private let companionManager: CompanionManager
-    private let launchAtLoginManager = LaunchAtLoginManager()
+    /// Opens the settings window (owned by the app delegate, which also
+    /// opens it for cmd+,). Opening it also dismisses this panel.
+    private let openSettingsWindow: () -> Void
     private let panelWidth: CGFloat = 320
     private let panelHeight: CGFloat = 380
 
-    init(companionManager: CompanionManager) {
+    init(companionManager: CompanionManager, openSettingsWindow: @escaping () -> Void) {
         self.companionManager = companionManager
+        self.openSettingsWindow = openSettingsWindow
         super.init()
         createStatusItem()
 
@@ -47,6 +52,16 @@ final class MenuBarPanelManager: NSObject {
         ) { [weak self] _ in
             self?.hidePanel()
         }
+
+        // The settings window can change this while the panel exists (even
+        // while it's open), so the panel follows every change. `@Published`
+        // emits before the property changes, hence the emitted value is used.
+        screenRecordingVisibilityCancellable = companionManager.$isShownInScreenRecordings
+            .sink { [weak self] isShownInScreenRecordings in
+                self?.panel?.sharingType = CompanionManager.windowSharingType(
+                    isShownInScreenRecordings: isShownInScreenRecordings
+                )
+            }
     }
 
     deinit {
@@ -131,10 +146,8 @@ final class MenuBarPanelManager: NSObject {
             createPanel()
         }
 
-        // The user may have changed Login Items in System Settings while the
-        // panel was hidden, so re-read it before the panel is shown.
-        launchAtLoginManager.refreshRegistrationStatusWhenPanelOpens()
-        // Likewise the agent's setup and Dictation may have been fixed.
+        // The agent's setup and Dictation may have been fixed while the
+        // panel was hidden, so re-check them before the panel is shown.
         companionManager.refreshWhenPanelOpens()
 
         positionPanelBelowStatusItem(panelContentHeight: panel?.contentView?.fittingSize.height ?? panelHeight)
@@ -152,12 +165,12 @@ final class MenuBarPanelManager: NSObject {
     private func createPanel() {
         let companionPanelView = CompanionPanelView(
             companionManager: companionManager,
-            launchAtLoginManager: launchAtLoginManager
+            openSettingsWindow: openSettingsWindow
         )
             .frame(width: panelWidth)
             // Report the content's own height, not the panel's current one,
-            // so lines appearing or disappearing (like the launch-at-login
-            // hint) resize the panel while it's open.
+            // so lines appearing or disappearing (like an agent status hint)
+            // resize the panel while it's open.
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { geometry in
                 geometry.size.height
@@ -188,6 +201,9 @@ final class MenuBarPanelManager: NSObject {
         menuBarPanel.isMovableByWindowBackground = false
         menuBarPanel.titleVisibility = .hidden
         menuBarPanel.titlebarAppearsTransparent = true
+        menuBarPanel.sharingType = CompanionManager.windowSharingType(
+            isShownInScreenRecordings: companionManager.isShownInScreenRecordings
+        )
 
         menuBarPanel.contentView = hostingView
         panel = menuBarPanel

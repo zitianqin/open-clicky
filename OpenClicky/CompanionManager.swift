@@ -82,7 +82,11 @@ final class CompanionManager: ObservableObject {
 
     let buddyDictationManager = BuddyDictationManager()
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
-    let overlayWindowManager = OverlayWindowManager()
+    /// Lazy so it can subscribe to `isShownInScreenRecordings`, which isn't
+    /// available to a stored property's initial value.
+    private(set) lazy var overlayWindowManager = OverlayWindowManager(
+        isShownInScreenRecordingsPublisher: $isShownInScreenRecordings
+    )
     let localSpeechSynthesizer = LocalSpeechSynthesizer()
     /// The local agent CLI that answers. It keeps the conversation's memory
     /// itself, so nothing here stores earlier exchanges.
@@ -141,7 +145,12 @@ final class CompanionManager: ObservableObject {
         transientHideTask = nil
 
         if enabled {
-            showCursorOverlay(playWelcomeAnimation: false)
+            // The settings window offers this toggle at any time, but the
+            // cursor only appears once the user has onboarded with every
+            // permission granted, the same rule as at launch.
+            if hasCompletedOnboarding && allPermissionsGranted {
+                showCursorOverlay(playWelcomeAnimation: false)
+            }
         } else {
             // The run's welcome and demo have no cursor to play on once the
             // overlay is gone.
@@ -149,6 +158,31 @@ final class CompanionManager: ObservableObject {
             overlayWindowManager.hideOverlay()
             isOverlayVisible = false
         }
+    }
+
+    /// User preference for whether OpenClicky's cursor overlay and menu bar
+    /// panel appear in screenshots, screen recordings and screen sharing.
+    /// Turned off, their windows get `sharingType = .none`, which macOS
+    /// leaves out of ScreenCaptureKit captures and streams and of
+    /// `screencapture` (measured on macOS 27.2). The settings window itself
+    /// stays capturable. Persisted to UserDefaults; on by default.
+    ///
+    /// Each window that can show user content subscribes to this (the
+    /// overlay manager and the menu bar panel manager); the setter only
+    /// stores, so there's one route from the setting to the windows.
+    @Published private(set) var isShownInScreenRecordings: Bool = UserDefaults.standard.object(forKey: "isShownInScreenRecordings") == nil
+        ? true
+        : UserDefaults.standard.bool(forKey: "isShownInScreenRecordings")
+
+    func setShownInScreenRecordings(_ isShownInScreenRecordings: Bool) {
+        self.isShownInScreenRecordings = isShownInScreenRecordings
+        UserDefaults.standard.set(isShownInScreenRecordings, forKey: "isShownInScreenRecordings")
+    }
+
+    /// The `sharingType` for OpenClicky's floating windows: `.readOnly` is
+    /// AppKit's default (capturable), `.none` hides them from captures.
+    static func windowSharingType(isShownInScreenRecordings: Bool) -> NSWindow.SharingType {
+        isShownInScreenRecordings ? .readOnly : .none
     }
 
     /// Whether the user has completed onboarding at least once. Persisted
@@ -196,9 +230,9 @@ final class CompanionManager: ObservableObject {
         showCursorOverlay(playWelcomeAnimation: true)
     }
 
-    /// Replays the onboarding experience from the "Watch Onboarding Again"
-    /// footer link. Same flow as triggerOnboarding but the cursor overlay
-    /// is already visible so we just restart the welcome animation.
+    /// Replays the onboarding experience from the settings window's
+    /// onboarding tour row. Same flow as triggerOnboarding, but onboarding is
+    /// already marked complete, so it only restarts the welcome animation.
     func replayOnboarding() {
         NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
         endInFlightVoiceInteraction()
@@ -751,7 +785,7 @@ final class CompanionManager: ObservableObject {
         scheduleTransientHideIfNeeded()
     }
 
-    /// If the cursor is in transient mode (user toggled "Show OpenClicky" off),
+    /// If the cursor is in transient mode (user toggled "Always show cursor" off),
     /// fades out the overlay once the interaction is completely over: nothing
     /// being recorded, no agent response in flight, nothing queued or being
     /// spoken, no pointing flight and no onboarding run. Speech is checked

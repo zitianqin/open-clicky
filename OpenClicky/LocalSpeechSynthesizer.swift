@@ -35,6 +35,11 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     }
 
     private static let chosenVoiceIdentifierUserDefaultsKey = "selectedSpeechVoiceIdentifier"
+    private static let chosenSpeechRateUserDefaultsKey = "selectedSpeechRate"
+
+    /// The speech speeds the user can choose from: AVSpeechUtterance's whole
+    /// supported range.
+    static let selectableSpeechRateRange = AVSpeechUtteranceMinimumSpeechRate...AVSpeechUtteranceMaximumSpeechRate
 
     @Published private(set) var isSpeaking = false
 
@@ -51,6 +56,16 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// installed, otherwise the highest-quality installed voice.
     var selectedVoiceOption: VoiceOption? {
         availableVoiceOptions.first { $0.id == userChosenVoiceIdentifier } ?? availableVoiceOptions.first
+    }
+
+    /// The speech speed the user picked in Settings, or nil for the system
+    /// default. Persisted to UserDefaults.
+    @Published private(set) var userChosenSpeechRate: Float? = (UserDefaults.standard.object(forKey: chosenSpeechRateUserDefaultsKey) as? NSNumber)?.floatValue
+
+    /// The speed answers are spoken at: the user's choice, otherwise the
+    /// system default.
+    var speechRate: Float {
+        userChosenSpeechRate ?? AVSpeechUtteranceDefaultSpeechRate
     }
 
     private let speechSynthesizer = AVSpeechSynthesizer()
@@ -96,8 +111,21 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
         UserDefaults.standard.set(voiceIdentifier, forKey: Self.chosenVoiceIdentifierUserDefaultsKey)
     }
 
+    /// Takes effect from the next sentence queued; sentences already queued
+    /// keep the speed they were queued with.
+    func chooseSpeechRate(_ speechRate: Float) {
+        userChosenSpeechRate = speechRate
+        UserDefaults.standard.set(speechRate, forKey: Self.chosenSpeechRateUserDefaultsKey)
+    }
+
+    /// Goes back to the system default speed, and keeps following it.
+    func resetSpeechRateToSystemDefault() {
+        userChosenSpeechRate = nil
+        UserDefaults.standard.removeObject(forKey: Self.chosenSpeechRateUserDefaultsKey)
+    }
+
     /// Queues `text` after anything already queued and returns straight away.
-    /// The rate is left at the system default.
+    /// Spoken with the selected voice at `speechRate`.
     func speak(_ text: String) {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty else { return }
@@ -106,6 +134,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
         if let selectedVoiceOption {
             utterance.voice = AVSpeechSynthesisVoice(identifier: selectedVoiceOption.id)
         }
+        utterance.rate = speechRate
         queuedUtterances.append(utterance)
         speechSynthesizer.speak(utterance)
     }

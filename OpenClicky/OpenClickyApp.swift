@@ -14,21 +14,38 @@ struct OpenClickyApp: App {
     @NSApplicationDelegateAdaptor(CompanionAppDelegate.self) var appDelegate
 
     var body: some Scene {
-        // The app lives entirely in the menu bar panel managed by the AppDelegate.
-        // This empty Settings scene satisfies SwiftUI's requirement for at least
-        // one scene but is never shown (LSUIElement=true removes the app menu).
+        // The app lives in the menu bar panel and the settings window, both
+        // owned by the AppDelegate. This empty Settings scene satisfies
+        // SwiftUI's requirement for at least one scene and is never shown.
+        //
+        // LSUIElement hides the menu bar, but SwiftUI still installs its
+        // standard main menu, and its key equivalents reach whichever
+        // OpenClicky window is key (measured on macOS 27.2 with a key
+        // non-activating panel). So text fields already get the Edit menu's
+        // Undo, Redo, Cut, Copy, Paste and Select All, and no menu of our own
+        // is installed. Only Settings… (cmd+,) is replaced, to open
+        // OpenClicky's settings window instead of this empty scene.
         Settings {
             EmptyView()
+        }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    appDelegate.showSettingsWindow()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
         }
     }
 }
 
 /// Manages the companion lifecycle: creates the menu bar panel and starts
-/// the companion voice pipeline on launch.
+/// the companion voice pipeline on launch, and owns the settings window.
 @MainActor
 final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarPanelManager: MenuBarPanelManager?
     private let companionManager = CompanionManager()
+    private lazy var settingsWindowController = SettingsWindowController(companionManager: companionManager)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         print("🎯 OpenClicky: Starting...")
@@ -36,13 +53,23 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
 
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 0])
 
-        menuBarPanelManager = MenuBarPanelManager(companionManager: companionManager)
+        menuBarPanelManager = MenuBarPanelManager(
+            companionManager: companionManager,
+            openSettingsWindow: { [weak self] in
+                self?.showSettingsWindow()
+            }
+        )
         companionManager.start()
         // Auto-open the panel if the user still needs to do something:
         // either they haven't onboarded yet, or permissions were revoked.
         if !companionManager.hasCompletedOnboarding || !companionManager.allPermissionsGranted {
             menuBarPanelManager?.showPanelOnLaunch()
         }
+    }
+
+    /// Opens the settings window, from the panel's button or cmd+,.
+    func showSettingsWindow() {
+        settingsWindowController.showSettingsWindow()
     }
 
     /// Quitting waits for the agent CLI's process to exit, so it is never
