@@ -1,12 +1,13 @@
 /**
  * Clicky Proxy Worker
  *
- * Proxies requests to Claude and ElevenLabs APIs so the app never
+ * Proxies requests to Claude, ElevenLabs and AssemblyAI so the app never
  * ships with raw API keys. Keys are stored as Cloudflare secrets.
  *
  * Routes:
- *   POST /chat  → Anthropic Messages API (streaming)
- *   POST /tts   → ElevenLabs TTS API
+ *   POST /chat              → Anthropic Messages API (streaming)
+ *   POST /tts               → ElevenLabs TTS API
+ *   POST /transcribe-token  → AssemblyAI short-lived streaming token
  */
 
 interface Env {
@@ -48,9 +49,17 @@ export default {
   },
 };
 
-async function handleChat(request: Request, env: Env): Promise<Response> {
-  const body = await request.text();
+// Logs a failed upstream response and passes its status and body back to the app.
+async function forwardUpstreamError(route: string, upstreamName: string, response: Response) {
+  const errorBody = await response.text();
+  console.error(`[${route}] ${upstreamName} ${response.status}: ${errorBody}`);
+  return new Response(errorBody, {
+    status: response.status,
+    headers: { "content-type": "application/json" },
+  });
+}
 
+async function handleChat(request: Request, env: Env): Promise<Response> {
   const response = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -58,16 +67,13 @@ async function handleChat(request: Request, env: Env): Promise<Response> {
       "anthropic-version": "2023-06-01",
       "content-type": "application/json",
     },
-    body,
+    // Stream the multi-MB screenshot payload straight through, so the
+    // upstream request starts while the app is still uploading.
+    body: request.body,
   });
 
   if (!response.ok) {
-    const errorBody = await response.text();
-    console.error(`[/chat] Anthropic API error ${response.status}: ${errorBody}`);
-    return new Response(errorBody, {
-      status: response.status,
-      headers: { "content-type": "application/json" },
-    });
+    return forwardUpstreamError("/chat", "Anthropic API error", response);
   }
 
   return new Response(response.body, {
@@ -91,23 +97,16 @@ async function handleTranscribeToken(env: Env): Promise<Response> {
   );
 
   if (!response.ok) {
-    const errorBody = await response.text();
-    console.error(`[/transcribe-token] AssemblyAI token error ${response.status}: ${errorBody}`);
-    return new Response(errorBody, {
-      status: response.status,
-      headers: { "content-type": "application/json" },
-    });
+    return forwardUpstreamError("/transcribe-token", "AssemblyAI token error", response);
   }
 
-  const data = await response.text();
-  return new Response(data, {
+  return new Response(response.body, {
     status: 200,
     headers: { "content-type": "application/json" },
   });
 }
 
 async function handleTTS(request: Request, env: Env): Promise<Response> {
-  const body = await request.text();
   const voiceId = env.ELEVENLABS_VOICE_ID;
 
   const response = await fetch(
@@ -119,17 +118,12 @@ async function handleTTS(request: Request, env: Env): Promise<Response> {
         "content-type": "application/json",
         accept: "audio/mpeg",
       },
-      body,
+      body: request.body,
     }
   );
 
   if (!response.ok) {
-    const errorBody = await response.text();
-    console.error(`[/tts] ElevenLabs API error ${response.status}: ${errorBody}`);
-    return new Response(errorBody, {
-      status: response.status,
-      headers: { "content-type": "application/json" },
-    });
+    return forwardUpstreamError("/tts", "ElevenLabs API error", response);
   }
 
   return new Response(response.body, {
