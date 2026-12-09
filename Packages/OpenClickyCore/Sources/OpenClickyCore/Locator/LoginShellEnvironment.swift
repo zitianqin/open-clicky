@@ -1,11 +1,11 @@
 import Darwin
 import Foundation
 
-public enum LoginShellEnvironmentError: Error, Sendable, Equatable, CustomStringConvertible {
+enum LoginShellEnvironmentError: Error, Sendable, Equatable, CustomStringConvertible {
     case loginShellUnknown
     case markerMissingFromShellOutput(exitStatus: ChildProcessExitStatus, standardError: String)
 
-    public var description: String {
+    var description: String {
         switch self {
         case .loginShellUnknown:
             return "The user database has no login shell for this user"

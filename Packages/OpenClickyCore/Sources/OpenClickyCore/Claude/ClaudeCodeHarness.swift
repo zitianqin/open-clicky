@@ -23,9 +23,10 @@ public struct ClaudeCodeHarnessStatus: Sendable, Equatable {
 // Handshake and interrupt. `control_request` (`initialize`, `interrupt`) is how the
 // official SDKs drive the CLI, but it isn't publicly documented, so both are used only
 // when the process proves it speaks it: a successful `initialize` answer. That answer
-// also lists the models; without it `availableModels` stays empty and the app offers
-// only its default alias. The documented alternative, SIGINT, was measured on 2.1.340
-// (claude-sigint-mid-stream.transcript): it ends the turn with one `result`
+// also lists the models; without it `availableModels` stays empty and the CLI runs the
+// configured model, or its own default when none is configured. An answer that arrives
+// after `handshakeTimeout` is still used. The documented alternative, SIGINT, was
+// measured on 2.1.340 (claude-sigint-mid-stream.transcript): it ends the turn with one `result`
 // (`error_during_execution`) but then the whole process exits, losing the session. So
 // SIGINT is only the fallback, followed by a fresh process. The `capabilities` in
 // `system/init` can't make this choice because that event first arrives once a turn
@@ -37,11 +38,12 @@ public actor ClaudeCodeHarness {
         // An empty directory: the agent has no tools, but this keeps it from picking up
         // any project context from wherever the app happened to start.
         public var workingDirectoryURL: URL
-        // A `value` from `ClaudeCodeModelOption`, passed to `--model`.
-        public var modelValue: String
+        // A `value` from `ClaudeCodeModelOption`, passed to `--model`; nil passes no
+        // `--model`, so the CLI uses its own default.
+        public var modelValue: String?
         public var baseSystemPrompt: String
 
-        public init(executableURL: URL, environment: [String: String], workingDirectoryURL: URL, modelValue: String, baseSystemPrompt: String) {
+        public init(executableURL: URL, environment: [String: String], workingDirectoryURL: URL, modelValue: String?, baseSystemPrompt: String) {
             self.executableURL = executableURL
             self.environment = environment
             self.workingDirectoryURL = workingDirectoryURL
@@ -69,7 +71,7 @@ public actor ClaudeCodeHarness {
 
     private enum ProcessPhase {
         case notRunning
-        case launching(initializeRequestID: String)
+        case launching
         case ready
         case failed(AgentHarnessFailure)
     }
@@ -103,6 +105,10 @@ public actor ClaudeCodeHarness {
     private var handshakeTimeoutTask: Task<Void, Never>?
     // Whether the current process answered `initialize`, and so accepts `control_request`.
     private var doesCurrentProcessAcceptControlRequests = false
+    // The id of the `initialize` request sent to the current process, until its answer
+    // arrives. Kept past the handshake timeout: a slow answer still turns on control
+    // requests and fills in the models, it just no longer gates the first turn.
+    private var unansweredInitializeRequestID: String?
     private var isShutDown = false
     private var lastPublishedStatus: ClaudeCodeHarnessStatus?
 
@@ -169,9 +175,10 @@ public actor ClaudeCodeHarness {
         }
     }
 
-    // Uses `modelValue` from now on. The process is replaced straight away when idle,
-    // or after the running turn otherwise; the conversation carries over.
-    public func changeModel(to modelValue: String) {
+    // Uses `modelValue` (nil: the CLI's default) from now on. The process is replaced
+    // straight away when idle, or after the running turn otherwise; the conversation
+    // carries over.
+    public func changeModel(to modelValue: String?) {
         guard modelValue != configuration.modelValue else { return }
         configuration.modelValue = modelValue
         switch processPhase {
@@ -232,7 +239,7 @@ public actor ClaudeCodeHarness {
             try FileManager.default.createDirectory(at: configuration.workingDirectoryURL, withIntermediateDirectories: true)
             process = try AgentProcess.launch(
                 executableURL: configuration.executableURL,
-                arguments: commandLineArguments(),
+                arguments: try commandLineArguments(),
                 environment: configuration.environment,
                 workingDirectoryURL: configuration.workingDirectoryURL,
                 generation: generation
@@ -245,7 +252,8 @@ public actor ClaudeCodeHarness {
         currentProcess = process
         doesCurrentProcessAcceptControlRequests = false
         let initializeRequestID = "openclicky-initialize-\(generation)"
-        processPhase = .launching(initializeRequestID: initializeRequestID)
+        unansweredInitializeRequestID = initializeRequestID
+        processPhase = .launching
         startHandshakeTimeout(generation: generation)
         Task { [weak self] in
             for await processEvent in process.events {
@@ -256,8 +264,9 @@ public actor ClaudeCodeHarness {
         send(ClaudeStreamInputLine.controlRequest(requestID: initializeRequestID, subtype: .initialize), to: process)
     }
 
-    private func commandLineArguments() -> [String] {
-        [
+    private func commandLineArguments() throws -> [String] {
+        let modelArguments = configuration.modelValue.map { modelValue in ["--model", modelValue] } ?? []
+        return [
             "-p",
             "--input-format", "stream-json",
             "--output-format", "stream-json",
@@ -271,12 +280,11 @@ public actor ClaudeCodeHarness {
             "--tools", "",
             // Nothing about the conversation (or the screenshots) is written to disk.
             "--no-session-persistence",
-            "--model", configuration.modelValue,
-            "--system-prompt", AgentSessionSystemPrompt.compose(
+            "--system-prompt", try AgentSessionSystemPrompt.compose(
                 baseSystemPrompt: configuration.baseSystemPrompt,
                 recentExchanges: recentExchanges
             ),
-        ]
+        ] + modelArguments
     }
 
     // Retires the current process (it finishes exiting in the background) and starts
@@ -289,7 +297,8 @@ public actor ClaudeCodeHarness {
     }
 
     private func enterFailedState(_ failure: AgentHarnessFailure) {
-        Self.logger.error("Claude Code harness failed: \(failure.description, privacy: .public)")
+        // stderr can echo the user's own words or paths, so only the summary is public.
+        Self.logger.error("Claude Code harness failed: \(failure.summary, privacy: .public); stderr: \(failure.recentStandardError, privacy: .private)")
         processPhase = .failed(failure)
         stopAllTimers()
         currentProcess?.shutDown()
@@ -347,14 +356,17 @@ public actor ClaudeCodeHarness {
         }
     }
 
+    // Handles the `initialize` answer, whether it arrives during launch or after the
+    // handshake timeout already let turns start; only the former finishes launching.
     private func handleControlResponse(_ controlResponse: ClaudeControlResponse) {
-        guard case .launching(let initializeRequestID) = processPhase, controlResponse.requestID == initializeRequestID else {
+        guard let initializeRequestID = unansweredInitializeRequestID, controlResponse.requestID == initializeRequestID else {
             // Interrupt acknowledgements need no action; the turn's `result` follows.
             if case .failure(let message) = controlResponse.outcome {
                 Self.logger.error("Claude Code rejected control request \(controlResponse.requestID, privacy: .public): \(message, privacy: .public)")
             }
             return
         }
+        unansweredInitializeRequestID = nil
         switch controlResponse.outcome {
         case .success(let payload):
             doesCurrentProcessAcceptControlRequests = true
@@ -366,7 +378,9 @@ public actor ClaudeCodeHarness {
         case .failure(let message):
             Self.logger.error("Claude Code rejected the handshake, continuing without control requests: \(message, privacy: .public)")
         }
-        finishLaunching()
+        if case .launching = processPhase {
+            finishLaunching()
+        }
     }
 
     private func finishLaunching() {
@@ -465,7 +479,7 @@ public actor ClaudeCodeHarness {
                 recentStandardError: exitReport.recentStandardError
             ))
         } else {
-            Self.logger.error("Claude Code exited unexpectedly, restarting it: \(exitReport.description, privacy: .public)")
+            Self.logger.error("Claude Code \(exitReport.exitStatus.description, privacy: .public) unexpectedly, restarting it; stderr: \(exitReport.recentStandardError, privacy: .private)")
             processPhase = .notRunning
             launchNewProcess()
         }

@@ -25,11 +25,11 @@ public struct AgentTurnInput: Sendable, Equatable {
 
 // A finished question and answer, kept as text so a fresh session can be told what
 // was said earlier without resending screenshots.
-public struct AgentConversationExchange: Sendable, Equatable {
-    public let userText: String
-    public let assistantText: String
+struct AgentConversationExchange: Sendable, Equatable {
+    let userText: String
+    let assistantText: String
 
-    public init(userText: String, assistantText: String) {
+    init(userText: String, assistantText: String) {
         self.userText = userText
         self.assistantText = assistantText
     }
@@ -40,7 +40,7 @@ public struct AgentHarnessFailure: Error, Sendable, Equatable, CustomStringConve
     public let summary: String
     public let recentStandardError: String
 
-    public init(summary: String, recentStandardError: String) {
+    init(summary: String, recentStandardError: String) {
         self.summary = summary
         self.recentStandardError = recentStandardError
     }
@@ -99,10 +99,10 @@ public enum AgentTurnError: Error, Sendable, Equatable, CustomStringConvertible 
     }
 }
 
-public struct AgentTurnID: Sendable, Hashable, CustomStringConvertible {
+struct AgentTurnID: Sendable, Hashable, CustomStringConvertible {
     let rawValue: UInt64
 
-    public var description: String {
+    var description: String {
         "turn-\(rawValue)"
     }
 }

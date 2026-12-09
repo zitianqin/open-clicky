@@ -34,11 +34,15 @@ public struct AgentExecutableLocator: Sendable {
 
     public func resolve(_ commandLineTool: AgentCommandLineTool) async -> AgentExecutableResolution {
         let environment: [String: String]
+        // Without the login shell we still have the app's own environment and the
+        // well-known directories below, which find most installs.
         do {
             environment = try await LoginShellEnvironment.capture()
+        } catch LoginShellEnvironmentError.markerMissingFromShellOutput(let exitStatus, let standardError) {
+            // The shell's stderr is whatever the user's rc files print, so it is logged privately.
+            Self.logger.error("The login shell \(exitStatus.description, privacy: .public) without printing its environment, using the app's own; stderr: \(standardError, privacy: .private)")
+            environment = ProcessInfo.processInfo.environment
         } catch {
-            // Without the login shell we still have the app's own environment and the
-            // well-known directories below, which find most installs.
             Self.logger.error("Couldn't capture the login shell environment, using the app's own: \(String(describing: error), privacy: .public)")
             environment = ProcessInfo.processInfo.environment
         }

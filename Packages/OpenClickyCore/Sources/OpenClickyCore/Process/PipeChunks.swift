@@ -2,7 +2,7 @@ import Darwin
 import Dispatch
 import Foundation
 
-public enum PipeReadError: Error, Sendable, Equatable {
+enum PipeReadError: Error, Sendable, Equatable {
     case readFailed(errorNumber: Int32)
 }
 

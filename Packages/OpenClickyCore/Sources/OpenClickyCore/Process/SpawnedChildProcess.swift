@@ -30,11 +30,11 @@ public enum ChildProcessExitStatus: Sendable, Equatable, CustomStringConvertible
     }
 }
 
-public enum ChildProcessSpawnError: Error, Sendable, Equatable, CustomStringConvertible {
+enum ChildProcessSpawnError: Error, Sendable, Equatable, CustomStringConvertible {
     case pipeCreationFailed(errorNumber: Int32)
     case spawnFailed(executablePath: String, errorNumber: Int32)
 
-    public var description: String {
+    var description: String {
         switch self {
         case .pipeCreationFailed(let errorNumber):
             return "Couldn't create a pipe: \(String(cString: strerror(errorNumber)))"

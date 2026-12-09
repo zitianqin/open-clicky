@@ -35,6 +35,8 @@ struct ClaudeStreamProtocolTests {
         #expect(initializeResponse.requestID == "req_init")
         #expect(models.contains { $0.value == "haiku" && !$0.isOverflowModel })
         #expect(models.contains { $0.isOverflowModel })
+        // Exactly one entry is the CLI's own default, which the app shows when no model was picked.
+        #expect(models.filter(\.isCommandLineDefault).count == 1)
 
         let streamedText = events.compactMap { event -> String? in
             guard case .textDelta(let textDelta) = event else { return nil }

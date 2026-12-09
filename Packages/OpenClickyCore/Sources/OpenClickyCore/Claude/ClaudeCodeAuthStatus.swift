@@ -35,10 +35,10 @@ public enum ClaudeCodeAuthenticationMethod: Sendable, Equatable {
     }
 }
 
-public enum ClaudeCodeAuthStatusError: Error, Sendable, Equatable, CustomStringConvertible {
+enum ClaudeCodeAuthStatusError: Error, Sendable, Equatable, CustomStringConvertible {
     case unreadableOutput(exitStatus: ChildProcessExitStatus, decodingError: String, standardError: String)
 
-    public var description: String {
+    var description: String {
         switch self {
         case .unreadableOutput(let exitStatus, let decodingError, let standardError):
             return "`claude auth status` \(exitStatus) without readable output (\(decodingError)): \(standardError)"

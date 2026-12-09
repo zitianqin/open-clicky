@@ -1,9 +1,9 @@
 import Foundation
 
-public enum ClaudeCodeVersionError: Error, Sendable, Equatable, CustomStringConvertible {
+enum ClaudeCodeVersionError: Error, Sendable, Equatable, CustomStringConvertible {
     case unreadableOutput(exitStatus: ChildProcessExitStatus, standardOutput: String, standardError: String)
 
-    public var description: String {
+    var description: String {
         switch self {
         case .unreadableOutput(let exitStatus, let standardOutput, let standardError):
             return "`claude --version` \(exitStatus) with unrecognised output \"\(standardOutput)\": \(standardError)"
