@@ -469,17 +469,14 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
     private func buildTranscriptionKeyterms() -> [String] {
         let baseKeyterms = [
-            "makesomething",
-            "Learning Buddy",
-            "Codex",
+            "OpenClicky",
             "Claude",
+            "Claude Code",
+            "Codex",
             "Anthropic",
             "OpenAI",
-            "SwiftUI",
             "Xcode",
-            "Vercel",
-            "Next.js",
-            "localhost"
+            "SwiftUI"
         ]
 
         let combinedKeyterms = baseKeyterms
