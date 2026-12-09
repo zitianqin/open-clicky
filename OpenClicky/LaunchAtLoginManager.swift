@@ -12,29 +12,36 @@ import ServiceManagement
 
 /// Created once by MenuBarPanelManager and observed by CompanionPanelView.
 /// `SMAppService.mainApp.status` can't be observed, so the panel manager calls
-/// `refreshRegistrationStatus()` every time the panel opens (the user may have
-/// changed Login Items in System Settings meanwhile), and
+/// `refreshRegistrationStatusWhenPanelOpens()` every time the panel opens (the
+/// user may have changed Login Items in System Settings meanwhile), and
 /// `setLaunchAtLoginEnabled(_:)` re-reads it after every register/unregister.
 @MainActor
 final class LaunchAtLoginManager: ObservableObject {
     @Published private(set) var registrationStatus: SMAppService.Status = SMAppService.mainApp.status
 
     /// Message from the last register/unregister attempt that failed, shown
-    /// under the toggle until the user tries again.
+    /// under the toggle until the user tries again or reopens the panel.
     @Published private(set) var lastRegistrationFailureMessage: String?
+
+    /// True only when a register attempt in this app session ended in
+    /// `.requiresApproval`, so the approval hint answers that attempt. A user
+    /// who switched the login item off in System Settings also reads as
+    /// `.requiresApproval`, and must not get a permanent hint for it. Cleared
+    /// by the next status read that isn't `.requiresApproval`, and by unregister.
+    @Published private(set) var isAwaitingApprovalAfterRegisterAttempt = false
 
     var isLaunchAtLoginEnabled: Bool {
         registrationStatus == .enabled
     }
 
     /// One line to show under the toggle, or nil when everything is as the
-    /// user asked. Approval is derived from the live status so the hint goes
-    /// away on its own once the user allows OpenClicky in System Settings.
+    /// user asked. The approval hint goes away on its own once a status read
+    /// shows the user allowed OpenClicky in System Settings.
     var launchAtLoginHintText: String? {
         if let lastRegistrationFailureMessage {
             return lastRegistrationFailureMessage
         }
-        if registrationStatus == .requiresApproval {
+        if isAwaitingApprovalAfterRegisterAttempt {
             return "Allow OpenClicky in System Settings › Login Items"
         }
         return nil
@@ -44,15 +51,26 @@ final class LaunchAtLoginManager: ObservableObject {
         lastRegistrationFailureMessage != nil
     }
 
-    func refreshRegistrationStatus() {
+    /// Re-reads the status for a freshly opened panel. A failure message is
+    /// about an attempt from an earlier opening, so it is cleared rather than
+    /// shown against a status that may have changed since.
+    func refreshRegistrationStatusWhenPanelOpens() {
+        lastRegistrationFailureMessage = nil
+        refreshRegistrationStatus()
+    }
+
+    private func refreshRegistrationStatus() {
         registrationStatus = SMAppService.mainApp.status
+        if registrationStatus != .requiresApproval {
+            isAwaitingApprovalAfterRegisterAttempt = false
+        }
     }
 
     /// Registers or unregisters OpenClicky as a login item, then re-reads the
     /// real status. If macOS needs the user's approval, opens Login Items in
     /// System Settings so they can allow it right away.
     func setLaunchAtLoginEnabled(_ shouldLaunchAtLogin: Bool) {
-        lastRegistrationFailureMessage = nil
+        var registrationFailureMessage: String?
 
         do {
             if shouldLaunchAtLogin {
@@ -61,24 +79,35 @@ final class LaunchAtLoginManager: ObservableObject {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            lastRegistrationFailureMessage = error.localizedDescription
+            registrationFailureMessage = error.localizedDescription
+        }
+
+        if !shouldLaunchAtLogin {
+            isAwaitingApprovalAfterRegisterAttempt = false
         }
 
         refreshRegistrationStatus()
 
         switch registrationStatus {
         case .requiresApproval:
-            SMAppService.openSystemSettingsLoginItems()
+            if shouldLaunchAtLogin {
+                isAwaitingApprovalAfterRegisterAttempt = true
+                SMAppService.openSystemSettingsLoginItems()
+            }
         case .notFound:
             // Registration didn't throw but macOS still can't find the login
             // item, so the toggle would silently stay off without this.
-            if lastRegistrationFailureMessage == nil {
-                lastRegistrationFailureMessage = "macOS couldn't find OpenClicky's login item"
+            if registrationFailureMessage == nil {
+                registrationFailureMessage = "macOS couldn't find OpenClicky's login item"
             }
         case .enabled, .notRegistered:
             break
         @unknown default:
             break
         }
+
+        // Set after the status is re-read, so this attempt's failure (or its
+        // absence) is what shows under the toggle.
+        lastRegistrationFailureMessage = registrationFailureMessage
     }
 }

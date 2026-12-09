@@ -362,11 +362,6 @@ struct BlueCursorView: View {
             timer?.invalidate()
             welcomeTypingTimer?.invalidate()
             navigationAnimationTimer?.invalidate()
-            // Stop the onboarding run this overlay was driving so its pending
-            // welcome completion and demo don't continue without a cursor.
-            if let onboardingSequenceIdentifier {
-                companionManager.onboardingOverlayDidDisappear(onboardingSequenceIdentifier: onboardingSequenceIdentifier)
-            }
         }
         .onChange(of: companionManager.detectedElementScreenLocation) { newLocation in
             // When a UI element location is detected, navigate the buddy to
@@ -461,8 +456,13 @@ struct BlueCursorView: View {
 
     /// Starts animating the buddy toward a detected UI element location.
     private func startNavigatingToElement(screenLocation: CGPoint) {
-        // Don't interrupt welcome animation
-        guard !showWelcome || welcomeText.isEmpty else { return }
+        // Don't interrupt the welcome animation. The target is dropped, so
+        // clear it: while it stays set, every screen hides the buddy waiting
+        // for a flight that will never happen.
+        guard !showWelcome || welcomeText.isEmpty else {
+            companionManager.clearDetectedElementLocation()
+            return
+        }
 
         // Convert the AppKit screen location to SwiftUI coordinates for this screen
         let targetInSwiftUI = convertScreenPointToSwiftUICoordinates(screenLocation)

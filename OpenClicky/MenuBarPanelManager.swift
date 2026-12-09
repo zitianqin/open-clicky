@@ -4,8 +4,7 @@
 //
 //  Manages the NSStatusItem (menu bar icon) and a custom borderless NSPanel
 //  that drops down below it when clicked. The panel hosts a SwiftUI view
-//  (CompanionPanelView) via NSHostingView, the same non-activating NSPanel
-//  pattern the cursor overlay uses.
+//  (CompanionPanelView) via NSHostingView.
 //
 //  The panel is non-activating so it does not steal focus from the user's
 //  current app, and auto-dismisses when the user clicks outside.
@@ -134,9 +133,9 @@ final class MenuBarPanelManager: NSObject {
 
         // The user may have changed Login Items in System Settings while the
         // panel was hidden, so re-read it before the panel is shown.
-        launchAtLoginManager.refreshRegistrationStatus()
+        launchAtLoginManager.refreshRegistrationStatusWhenPanelOpens()
 
-        positionPanelBelowStatusItem()
+        positionPanelBelowStatusItem(panelContentHeight: panel?.contentView?.fittingSize.height ?? panelHeight)
 
         panel?.makeKeyAndOrderFront(nil)
         panel?.orderFrontRegardless()
@@ -154,6 +153,15 @@ final class MenuBarPanelManager: NSObject {
             launchAtLoginManager: launchAtLoginManager
         )
             .frame(width: panelWidth)
+            // Report the content's own height, not the panel's current one,
+            // so lines appearing or disappearing (like the launch-at-login
+            // hint) resize the panel while it's open.
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.size.height
+            } action: { [weak self] newPanelContentHeight in
+                self?.panelContentHeightDidChange(newPanelContentHeight)
+            }
 
         let hostingView = NSHostingView(rootView: companionPanelView)
         hostingView.frame = NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight)
@@ -183,24 +191,30 @@ final class MenuBarPanelManager: NSObject {
         panel = menuBarPanel
     }
 
-    private func positionPanelBelowStatusItem() {
+    /// Called by the hosted SwiftUI view whenever its content height changes.
+    /// While the panel is open it re-fits so it keeps wrapping the content,
+    /// with its top edge still under the menu bar icon. A hidden panel is
+    /// sized when it is next shown.
+    private func panelContentHeightDidChange(_ newPanelContentHeight: CGFloat) {
+        guard let panel, panel.isVisible else { return }
+        positionPanelBelowStatusItem(panelContentHeight: newPanelContentHeight)
+    }
+
+    /// Sizes the panel to `panelContentHeight` so it snugly wraps the SwiftUI
+    /// content, and places its top edge just below the status item icon.
+    private func positionPanelBelowStatusItem(panelContentHeight: CGFloat) {
         guard let panel else { return }
         guard let buttonWindow = statusItem?.button?.window else { return }
 
         let statusItemFrame = buttonWindow.frame
         let gapBelowMenuBar: CGFloat = 4
 
-        // Calculate the panel's content height from the hosting view's fitting size
-        // so the panel snugly wraps the SwiftUI content instead of using a fixed height.
-        let fittingSize = panel.contentView?.fittingSize ?? CGSize(width: panelWidth, height: panelHeight)
-        let actualPanelHeight = fittingSize.height
-
         // Horizontally center the panel beneath the status item icon
         let panelOriginX = statusItemFrame.midX - (panelWidth / 2)
-        let panelOriginY = statusItemFrame.minY - actualPanelHeight - gapBelowMenuBar
+        let panelOriginY = statusItemFrame.minY - panelContentHeight - gapBelowMenuBar
 
         panel.setFrame(
-            NSRect(x: panelOriginX, y: panelOriginY, width: panelWidth, height: actualPanelHeight),
+            NSRect(x: panelOriginX, y: panelOriginY, width: panelWidth, height: panelContentHeight),
             display: true
         )
     }

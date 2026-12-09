@@ -45,8 +45,8 @@ final class CompanionManager: ObservableObject {
     /// Identifies the onboarding run that may still advance: welcome bubble,
     /// then demo pointing, then the "press control + option" prompt. A new
     /// run (Start, replay, overlay rebuild) replaces it, and the hotkey or
-    /// overlay teardown clears it, so callbacks from an older run's views
-    /// carry a stale identifier and are ignored.
+    /// hiding the overlay clears it, so a late welcome completion from an
+    /// older run's view carries a stale identifier and is ignored.
     private var activeOnboardingSequenceIdentifier: UUID?
 
     /// The onboarding demo's screenshot + Claude request. Cancelled when the
@@ -65,9 +65,6 @@ final class CompanionManager: ObservableObject {
     @Published var onboardingPromptOpacity: Double = 0.0
     @Published var showOnboardingPrompt: Bool = false
 
-    /// Identifies the prompt currently on screen, so a fade-out that finishes
-    /// after a newer prompt started doesn't clear the newer one.
-    private var onboardingPromptDisplayIdentifier: UUID?
     /// Types the prompt one character at a time.
     private var onboardingPromptTypingTimer: Timer?
     private var onboardingPromptAutoDismissTask: Task<Void, Never>?
@@ -149,6 +146,9 @@ final class CompanionManager: ObservableObject {
         if enabled {
             showCursorOverlay(playWelcomeAnimation: false)
         } else {
+            // The run's welcome and demo have no cursor to play on once the
+            // overlay is gone.
+            cancelOnboardingSequence()
             overlayWindowManager.hideOverlay()
             isOverlayVisible = false
         }
@@ -187,6 +187,8 @@ final class CompanionManager: ObservableObject {
         // Post notification so the panel manager can dismiss the panel
         NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
 
+        endInFlightVoiceInteraction()
+
         // Mark onboarding as completed so the Start button won't appear
         // again on future launches — the cursor will auto-show instead
         hasCompletedOnboarding = true
@@ -201,6 +203,7 @@ final class CompanionManager: ObservableObject {
     /// is already visible so we just restart the welcome animation.
     func replayOnboarding() {
         NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
+        endInFlightVoiceInteraction()
         // Tear down any existing overlays and recreate with the welcome animation
         showCursorOverlay(playWelcomeAnimation: true)
     }
@@ -224,6 +227,19 @@ final class CompanionManager: ObservableObject {
         isOverlayVisible = true
     }
 
+    /// Ends the current voice response so something else can take over the
+    /// cursor: cancels the Claude request, stops speech, returns to idle and
+    /// drops any pointing target. Used when the user presses the hotkey again
+    /// and when onboarding starts or replays; otherwise a response finishing
+    /// later would set a pointing target the new welcome overlay ignores,
+    /// leaving the cursor hidden while it waits for that target.
+    private func endInFlightVoiceInteraction() {
+        currentResponseTask?.cancel()
+        elevenLabsTTSClient.stopPlayback()
+        voiceState = .idle
+        clearDetectedElementLocation()
+    }
+
     func clearDetectedElementLocation() {
         detectedElementScreenLocation = nil
         detectedElementDisplayFrame = nil
@@ -245,6 +261,7 @@ final class CompanionManager: ObservableObject {
     func stop() {
         globalPushToTalkShortcutMonitor.stop()
         buddyDictationManager.cancelCurrentDictation()
+        cancelOnboardingSequence()
         overlayWindowManager.hideOverlay()
         transientHideTask?.cancel()
 
@@ -423,13 +440,11 @@ final class CompanionManager: ObservableObject {
             NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
 
             // Cancel any in-progress response and TTS from a previous utterance
-            currentResponseTask?.cancel()
-            elevenLabsTTSClient.stopPlayback()
+            endInFlightVoiceInteraction()
             // The user is already talking, so the rest of onboarding (demo
             // request, pointing follow-up and "press control + option"
             // prompt) is no longer needed.
             cancelOnboardingSequence()
-            clearDetectedElementLocation()
 
             pendingKeyboardShortcutStartTask?.cancel()
             pendingKeyboardShortcutStartTask = Task {
@@ -639,6 +654,7 @@ final class CompanionManager: ObservableObject {
             // Pause 1s after everything finishes, then fade out
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
+            cancelOnboardingSequence()
             overlayWindowManager.fadeOutAndHideOverlay()
             isOverlayVisible = false
         }
@@ -730,16 +746,10 @@ final class CompanionManager: ObservableObject {
         startOnboardingDemoInteraction()
     }
 
-    /// Called when a BlueCursorView built for an onboarding run disappears,
-    /// so a run whose overlay was torn down (for example "Show OpenClicky"
-    /// switched off) doesn't carry on invisibly. Ignored for older runs.
-    func onboardingOverlayDidDisappear(onboardingSequenceIdentifier: UUID) {
-        guard onboardingSequenceIdentifier == activeOnboardingSequenceIdentifier else { return }
-        cancelOnboardingSequence()
-    }
-
     /// Stops the prompt's typing and auto-dismiss, then fades it out and
-    /// clears it once the fade finishes.
+    /// clears it once the fade finishes. If a newer prompt started during the
+    /// fade, it has already set the opacity back to 1, so the completion
+    /// leaves it alone.
     private func dismissOnboardingPrompt() {
         onboardingPromptTypingTimer?.invalidate()
         onboardingPromptTypingTimer = nil
@@ -748,12 +758,10 @@ final class CompanionManager: ObservableObject {
 
         guard showOnboardingPrompt else { return }
 
-        let dismissedPromptDisplayIdentifier = onboardingPromptDisplayIdentifier
         withAnimation(.easeOut(duration: 0.3)) {
             onboardingPromptOpacity = 0.0
         } completion: {
-            guard self.onboardingPromptDisplayIdentifier == dismissedPromptDisplayIdentifier else { return }
-            self.onboardingPromptDisplayIdentifier = nil
+            guard self.onboardingPromptOpacity == 0 else { return }
             self.showOnboardingPrompt = false
             self.onboardingPromptText = ""
         }
@@ -768,7 +776,6 @@ final class CompanionManager: ObservableObject {
         onboardingPromptAutoDismissTask?.cancel()
         onboardingPromptAutoDismissTask = nil
 
-        onboardingPromptDisplayIdentifier = UUID()
         onboardingPromptText = ""
         showOnboardingPrompt = true
         onboardingPromptOpacity = 0.0
