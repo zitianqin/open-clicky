@@ -24,6 +24,22 @@ enum DictationStartFailure: Equatable {
     case audioCaptureFailed
 }
 
+/// Why the microphone's input format can't be tapped. Dictation reports it as
+/// `audioCaptureFailed`; the level meter shows the description.
+private enum MicrophoneInputFormatError: LocalizedError {
+    case noUsableInput
+    case sampleRateMismatch(hardwareSampleRate: Double, tapSampleRate: Double)
+
+    var errorDescription: String? {
+        switch self {
+        case .noUsableInput:
+            return "it reports no audio input"
+        case .sampleRateMismatch(let hardwareSampleRate, let tapSampleRate):
+            return "its sample rate changed while it was being set up (\(Int(hardwareSampleRate)) Hz, expected \(Int(tapSampleRate)) Hz)"
+        }
+    }
+}
+
 private struct BuddyDictationDraftCallbacks {
     let updateDraftText: (String) -> Void
     let submitDraftText: (String) -> Void
@@ -81,6 +97,18 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     /// for a responsive waveform and meter.
     private static let microphoneTapBufferSize: AVAudioFrameCount = 1024
 
+    /// A speaking voice's root mean square is a small fraction of full scale,
+    /// so it's multiplied up to fill most of the 0 to 1 range. Clicky's
+    /// original tuning for the cursor waveform, kept so the waveform and the
+    /// Settings meter read alike.
+    private nonisolated static let audioLevelBoostFactor: Float = 10.2
+
+    /// The share of the previous level kept for each new buffer when the
+    /// level falls. With a buffer every ~21 ms, a peak fades below 5% in ten
+    /// buffers (0.72^10 ≈ 0.04), about 0.2 s: smooth, but still following
+    /// speech.
+    private static let audioLevelDecayPerBuffer: CGFloat = 0.72
+
     private let audioDeviceCatalog: AudioDeviceCatalog
 
     /// The engine push-to-talk records with, bound to the microphone in
@@ -118,13 +146,13 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         self.audioDeviceCatalog = audioDeviceCatalog
         super.init()
         // The sink receives the new value before the catalog's property holds
-        // it, so the meter restarts on the next main-queue turn, when it does.
+        // it, so the value is passed along rather than read back (as the
+        // speech synthesizer does for the speaker).
         microphoneResolutionCancellable = audioDeviceCatalog.$microphoneResolution
             .removeDuplicates()
             .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.restartMicrophoneLevelMeterOnTheChosenMicrophone()
+            .sink { [weak self] newMicrophoneResolution in
+                self?.restartMicrophoneLevelMeter(on: newMicrophoneResolution.deviceToUse)
             }
     }
 
@@ -322,8 +350,14 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
         let audioEngine = try dictationAudioEngineBoundToChosenMicrophone()
         let inputNode = audioEngine.inputNode
-        // Read after the device was bound: the format is the device's own.
-        let inputFormat = inputNode.outputFormat(forBus: 0)
+        let inputFormat: AVAudioFormat
+        do {
+            inputFormat = try Self.validatedMicrophoneTapFormat(of: inputNode)
+        } catch {
+            // Its formats can't be trusted, so the next press starts afresh.
+            discardDictationAudioEngine()
+            throw error
+        }
 
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: Self.microphoneTapBufferSize, format: inputFormat) { [weak self] buffer, _ in
@@ -410,6 +444,30 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         return audioEngine
     }
 
+    /// The format to tap `inputNode` with, read after the device was bound.
+    /// `installTap` raises an Objective-C exception, which Swift can't catch,
+    /// when the tap format's sample rate differs from the input hardware's;
+    /// and a node with no usable input reports 0 Hz. Both are thrown instead,
+    /// so dictation speaks its capture failure and the meter explains it.
+    /// On this Mac every microphone ran at 48 kHz, so a mismatch was never
+    /// seen; reading the formats on a reused engine is the known way to get
+    /// one, which is why each microphone change builds a fresh engine.
+    private static func validatedMicrophoneTapFormat(of inputNode: AVAudioInputNode) throws -> AVAudioFormat {
+        let hardwareInputFormat = inputNode.inputFormat(forBus: 0)
+        let tapFormat = inputNode.outputFormat(forBus: 0)
+        guard hardwareInputFormat.sampleRate > 0, hardwareInputFormat.channelCount > 0,
+              tapFormat.sampleRate > 0, tapFormat.channelCount > 0 else {
+            throw MicrophoneInputFormatError.noUsableInput
+        }
+        guard tapFormat.sampleRate == hardwareInputFormat.sampleRate else {
+            throw MicrophoneInputFormatError.sampleRateMismatch(
+                hardwareSampleRate: hardwareInputFormat.sampleRate,
+                tapSampleRate: tapFormat.sampleRate
+            )
+        }
+        return tapFormat
+    }
+
     // MARK: - Microphone level meter
 
     /// Called while the Voice tab of Settings is on screen. The meter runs on
@@ -424,31 +482,33 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         updateMicrophoneLevelMeterEngine()
     }
 
-    /// Whether the meter should run: wanted, microphone access already granted
-    /// (the meter never shows the permission prompt; the panel does), and
-    /// push-to-talk isn't using the microphone. The rule is simply that the two
-    /// never hold the microphone together: a press stops the meter before
-    /// dictation starts its own engine, and the meter comes back once the
-    /// dictation session is over.
+    /// Whether the meter should run: wanted, and push-to-talk isn't using the
+    /// microphone. It is only wanted while microphone access is granted
+    /// (SettingsWindowController's one gate), so it never shows the permission
+    /// prompt; the panel does. The two never hold the microphone together: a
+    /// press stops the meter before dictation starts its own engine, and the
+    /// meter comes back once the dictation session is over.
     private var shouldMicrophoneLevelMeterRun: Bool {
         isMicrophoneLevelMeterWanted
             && !isPreparingToRecord
             && !hasActiveDictationSession
-            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
 
     private func updateMicrophoneLevelMeterEngine() {
+        updateMicrophoneLevelMeterEngine(on: audioDeviceCatalog.microphoneResolution.deviceToUse)
+    }
+
+    private func updateMicrophoneLevelMeterEngine(on microphoneToUse: AudioDevice?) {
         guard shouldMicrophoneLevelMeterRun else {
             stopMicrophoneLevelMeterEngine()
             return
         }
         guard microphoneLevelMeterAudioEngine == nil else { return }
 
-        let microphoneToUse = audioDeviceCatalog.microphoneResolution.deviceToUse
         do {
             let audioEngine = try Self.makeInputAudioEngine(boundTo: microphoneToUse)
             let inputNode = audioEngine.inputNode
-            let inputFormat = inputNode.outputFormat(forBus: 0)
+            let inputFormat = try Self.validatedMicrophoneTapFormat(of: inputNode)
             inputNode.installTap(onBus: 0, bufferSize: Self.microphoneTapBufferSize, format: inputFormat) { [weak self] buffer, _ in
                 let audioPowerLevel = Self.audioPowerLevel(of: buffer)
                 DispatchQueue.main.async { [weak self] in
@@ -474,15 +534,16 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                     // microphone really changed. It's rebuilt on whatever
                     // microphone is chosen now.
                     guard !audioEngine.isRunning else { return }
-                    self.restartMicrophoneLevelMeterOnTheChosenMicrophone()
+                    self.restartMicrophoneLevelMeter(on: self.audioDeviceCatalog.microphoneResolution.deviceToUse)
                 }
             }
             if microphoneLevelMeterFailureExplanation != nil {
                 microphoneLevelMeterFailureExplanation = nil
             }
         } catch {
+            // The device name stays out of the log; the Microphone row shows it.
             let microphoneName = microphoneToUse?.name ?? "the microphone"
-            print("❌ BuddyDictationManager: couldn't start the level meter on \(microphoneName): \(error.localizedDescription)")
+            print("❌ BuddyDictationManager: couldn't start the level meter on the chosen microphone: \(error.localizedDescription)")
             microphoneLevelMeterFailureExplanation = "Couldn't listen to \(microphoneName): \(error.localizedDescription)"
         }
     }
@@ -502,9 +563,9 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
     }
 
-    private func restartMicrophoneLevelMeterOnTheChosenMicrophone() {
+    private func restartMicrophoneLevelMeter(on microphoneToUse: AudioDevice?) {
         stopMicrophoneLevelMeterEngine()
-        updateMicrophoneLevelMeterEngine()
+        updateMicrophoneLevelMeterEngine(on: microphoneToUse)
     }
 
     private func handleRecognitionError(_ error: Error) {
@@ -613,13 +674,13 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
 
         let rootMeanSquare = sqrt(summedSquares / Float(frameCount))
-        return CGFloat(min(max(rootMeanSquare * 10.2, 0), 1))
+        return CGFloat(min(max(rootMeanSquare * audioLevelBoostFactor, 0), 1))
     }
 
     /// Rises at once and falls off gradually, so the level reads as a smooth
     /// meter rather than flickering with every buffer.
     private static func smoothedAudioPowerLevel(newLevel: CGFloat, previousLevel: CGFloat) -> CGFloat {
-        max(newLevel, previousLevel * 0.72)
+        max(newLevel, previousLevel * audioLevelDecayPerBuffer)
     }
 
     private func requestMicrophoneAndSpeechPermissionsIfNeeded() async -> Bool {
