@@ -55,6 +55,13 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
 
     @Published private(set) var isSpeaking = false
 
+    /// The sentence the listener is hearing right now, for captions. Set when
+    /// its audio starts playing (not when it renders, which runs ahead), and
+    /// cleared when the queue empties or speech is stopped. Between two
+    /// sentences it keeps the earlier one until the next is heard, so a
+    /// caption doesn't flicker off for the gap.
+    @Published private(set) var sentenceBeingSpoken: String?
+
     /// Why speech last couldn't play on the chosen speaker, shown under the
     /// Speaker row; cleared once speech plays again.
     @Published private(set) var speechPlaybackFailureExplanation: String?
@@ -222,9 +229,14 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
                 if !isSpeaking {
                     isSpeaking = true
                 }
+            case .utterancePlaybackStarted(let utterance):
+                sentenceBeingSpoken = utterance.speechString
             case .queueEmptied:
                 if isSpeaking {
                     isSpeaking = false
+                }
+                if sentenceBeingSpoken != nil {
+                    sentenceBeingSpoken = nil
                 }
                 // Stopped rather than left running, so the speaker (and
                 // Bluetooth headphones) can idle between answers. Starting it
