@@ -61,13 +61,12 @@ Its tests use recorded, scrubbed CLI fixtures. See Build & Run for how to run th
 
 Background jobs: the chat agent hands work to a separate Claude Code or Codex process that runs in its own folder. Stage 1 is the pure model in `OpenClickyCore/Jobs/`; no spawning or UI yet.
 
-- **Types:** `JobID`/`JobShortID`, `JobRecord` (versioned job.json), `JobLifecycleState` (the state machine), `JobStore` (actor: records, session claims, launch recovery, delete), `JobWorkspaceLayout`, `AgentReplyStreamParser` (POINT then JOB directives), `JobRecallBlock` (the fenced "your jobs" text) and the approval model (`JobApprovalRequest`, `JobApprovalDecision`, `JobApprovalGrant`).
+- **Types:** `JobID`/`JobShortID`, `JobRecord` (job.json, one schema version), `JobLifecycleState` (the state machine), `JobStore` (actor: records, session claims, launch recovery, delete), `JobWorkspaceLayout`, `AgentReplyStreamParser` (POINT then JOB directives), `JobRecallBlock` (the fenced "your jobs" text) and the approval model (`JobApprovalRequest`, `JobApprovalDecision`: allow once, deny or cancel).
 - **Invariants:**
   - The Jobs store folder (Application Support) stays outside every root a job's CLI may write: Claude's sandbox `denyWrite` and `--restricted` working folders, Codex's workspace-write roots. Nothing else keeps the agent from editing its own record.
-  - A record holds only its job folder's name; the store rebuilds the path from the agent folder and refuses any name or link that leads elsewhere.
-  - "Allow for this job" grants are exact and non-transitive: same tool, same command and folder, or already-approved files. Never for tools with no target, paths with links, or commands that run in (or run a program from) the job folder. Each grant is re-checked on every request.
-  - One process per CLI session (two lose turns): `JobStore.claimSession` saves a spawn marker before spawning, and the process (pid, start time, group) right after.
-
+  - A record holds no path: the store derives the job folder from the agent folder and the job's id and title, and refuses a link or file in its place (deleting a job whose folder became a link removes only the link).
+  - No job-wide approval grants: every approval request is asked, every time. Stored grants can't yet be kept from covering more than the user saw.
+  - One process per CLI session (two lose turns): `JobStore.claimSession` is allowed only while the job is starting (after `slotGranted`, before spawning). It saves a spawn marker before the spawn and the process (pid, start time, group) right after. Launch recovery turns a leftover marker, in any state, into an interruption that needs the user's confirmation to resume.
 
 ## Key Files
 
@@ -91,15 +90,15 @@ Background jobs: the chat agent hands work to a separate Claude Code or Codex pr
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Claude/ClaudeCodeHarness.swift` | ~611 | The Claude Code stream-json harness actor. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Process/AgentProcess.swift` | ~262 | Agent child-process I/O. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Speech/SpokenSentenceChunker.swift` | ~200 | Splits streamed text into speakable sentences and holds back `[POINT:]` tags. |
-| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobRecord.swift` | ~210 | `JobRecord` (job.json) and its parts: plan, usage, final message, session process. |
-| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobLifecycle.swift` | ~215 | The job state machine, outcomes and failure reasons. |
-| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobStore.swift` | ~385 | Actor owning job records on disk: atomic saves, session claims, launch recovery, checked workspaces, delete. |
-| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobApproval.swift` | ~250 | Approval requests from both CLIs, decisions, and exact "allow for this job" grants. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobIdentity.swift` | ~75 | `JobID` and the derived eight-character `JobShortID`. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobRecord.swift` | ~180 | `JobRecord` (job.json) and its parts: plan, usage, final message, session process. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobLifecycle.swift` | ~225 | The job state machine, outcomes and failure reasons. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobStore.swift` | ~435 | Actor owning job records on disk: atomic saves, session claims, launch recovery, checked workspaces, delete. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobApproval.swift` | ~115 | Approval requests from both CLIs (raw input kept exactly) and the user's decision. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/AgentReplyParser.swift` | ~200 | Reads POINT and JOB directives at the end of a streamed chat reply; the brief is never spoken. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobRecallBlock.swift` | ~120 | The fenced, tag-stripped "your jobs" block added to chat turns. |
-| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobWorkspaceLayout.swift` | ~150 | Job folders: sanitised `<slug>-<shortID>` names, output/, tmp/, memory.md. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobWorkspaceLayout.swift` | ~155 | Job folders: sanitised `<slug>-<shortID>` names, the one path builder, output/, tmp/, memory.md. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobProcessLiveness.swift` | ~110 | Process identity from the kernel and the launch-recovery decisions. |
-| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobPathResolution.swift` | ~100 | Injectable symbolic-link resolution and the path rules grants and the store use. |
 
 ## Build & Run
 
