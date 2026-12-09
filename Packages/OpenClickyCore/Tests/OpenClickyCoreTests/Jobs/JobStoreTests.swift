@@ -133,6 +133,43 @@ struct JobStoreTests {
         #expect(await store.record(for: jobRecord.id)?.lifecycleState == .starting)
     }
 
+    // Regression: a claim whose spawn marker couldn't be saved left the marker in memory,
+    // so the job looked busy (no delete, no new claim) until the app relaunched.
+    @Test func aClaimThatCantBeSavedLeavesTheSessionFree() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        let jobRecord = try makeRecord(in: temporaryFolderURL)
+        let store = makeStore(in: temporaryFolderURL)
+        try await store.create(jobRecord)
+        try await store.applyLifecycleEvent(.slotGranted, to: jobRecord.id, at: creationDate)
+        let recordFolderURL = recordFolderURL(of: jobRecord.id, in: temporaryFolderURL)
+        let readAndListOnlyPermissions: Int16 = 0o500
+        let fullOwnerPermissions: Int16 = 0o700
+        try FileManager.default.setAttributes([.posixPermissions: readAndListOnlyPermissions], ofItemAtPath: recordFolderURL.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: fullOwnerPermissions], ofItemAtPath: recordFolderURL.path)
+            try? FileManager.default.removeItem(at: temporaryFolderURL)
+        }
+
+        do {
+            try await store.claimSession(for: jobRecord.id)
+            Issue.record("Saving into a read-only folder should fail")
+        } catch {
+            guard case .saveFailed(let failedJobID, _) = error else {
+                Issue.record("Expected saveFailed, got \(error)")
+                return
+            }
+            #expect(failedJobID == jobRecord.id)
+        }
+        #expect(await store.record(for: jobRecord.id)?.sessionProcess == nil)
+        await #expect(throws: JobStoreError.sessionNotClaimed(jobRecord.id)) {
+            try await store.releaseSession(for: jobRecord.id)
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: fullOwnerPermissions], ofItemAtPath: recordFolderURL.path)
+        try await store.claimSession(for: jobRecord.id)
+        #expect(await store.record(for: jobRecord.id)?.sessionProcess == .spawnInProgress)
+    }
+
     @Test func unreadableRecordsAreReportedNotDropped() async throws {
         let temporaryFolderURL = makeTemporaryFolderURL()
         defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }

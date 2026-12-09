@@ -241,8 +241,9 @@ public actor JobStore {
     //
     // Saves a spawn-in-progress marker before returning, so a crash between the spawn and
     // `recordSessionProcess` can't leave an agent nobody knows about. If that save fails
-    // (a thrown `.saveFailed`), nothing may be spawned: the caller fails the job. A claim
-    // that throws, for any reason, holds nothing, so there is nothing to release.
+    // (a thrown `.saveFailed`), nothing may be spawned: the caller fails the job. The
+    // record in memory is put back as it was, so the job doesn't look busy. A claim that
+    // throws, for any reason, holds nothing, so there is nothing to release.
     public func claimSession(for jobID: JobID) throws(JobStoreError) {
         guard let jobRecord = recordsByJobID[jobID] else {
             throw .unknownJob(jobID)
@@ -253,8 +254,13 @@ public actor JobStore {
         guard !isSessionInUse(jobRecord) else {
             throw .sessionInUse(jobID)
         }
-        try update(jobID) { jobRecord in
-            jobRecord.sessionProcess = .spawnInProgress
+        do throws(JobStoreError) {
+            try update(jobID) { jobRecord in
+                jobRecord.sessionProcess = .spawnInProgress
+            }
+        } catch {
+            recordsByJobID[jobID] = jobRecord
+            throw error
         }
         claimedJobIDs.insert(jobID)
     }
@@ -346,8 +352,7 @@ public actor JobStore {
         switch jobRecord.sessionProcess {
         case nil:
             return false
-        // Only seen before launch recovery (or after a failed claim): an unrecorded
-        // process may be on the session.
+        // Only seen before launch recovery: an unrecorded process may be on the session.
         case .spawnInProgress:
             return true
         case .running(let processIdentity):
