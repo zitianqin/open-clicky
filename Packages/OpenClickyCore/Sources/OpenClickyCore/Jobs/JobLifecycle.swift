@@ -202,13 +202,18 @@ extension JobLifecycleState {
     // interrupted. Queued and finished jobs are unchanged.
     //
     // `agentProcessMayBeUntracked` is true when the record says a spawn was in progress
-    // but no process was recorded. Whatever the state, the job is then interrupted with a
-    // reason that needs the user's confirmation to resume, since an agent nobody tracks
-    // may be on the session: a cancelled job would resume without asking, and a queued
-    // or finished one with the marker (which `JobStore.claimSession` only sets while
-    // starting) can't be trusted either.
+    // but no process was recorded. The job is then interrupted with a reason that needs
+    // the user's confirmation to resume, since an agent nobody tracks may be on the
+    // session: a cancelled job would resume without asking, and a queued or finished one
+    // with the marker (which `JobStore.claimSession` only sets while starting) can't be
+    // trusted either. The one exception is a failure that rules out resuming (the folder
+    // is gone, the record couldn't be saved): it stays as it is, since such a job can
+    // never start another process.
     func recoveredAfterAppLaunch(agentProcessMayBeUntracked: Bool) -> JobLifecycleState {
         if agentProcessMayBeUntracked {
+            if case .finished(.failed(let failureReason)) = self, !failureReason.allowsResume {
+                return self
+            }
             return .finished(outcome: .interrupted(reason: .appStoppedWhileStartingAgent))
         }
         switch self {

@@ -73,7 +73,7 @@ public enum JobWorkspaceLayout {
         let workspace = JobWorkspace(folderURL: try workspaceFolderURL(named: folderName(forJobID: jobID, title: title), inAgentFolder: agentFolderURL))
         let fileManager = FileManager.default
         do {
-            try fileManager.createDirectory(at: agentFolderURL, withIntermediateDirectories: true)
+            try fileManager.createDirectory(at: workspace.folderURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             // No intermediate directories: this fails if the job folder already exists.
             try fileManager.createDirectory(at: workspace.folderURL, withIntermediateDirectories: false)
             try fileManager.createDirectory(at: workspace.outputFolderURL, withIntermediateDirectories: false)

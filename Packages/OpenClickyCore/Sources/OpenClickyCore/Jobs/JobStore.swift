@@ -10,7 +10,7 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
     // Another process is (or may still be) working on this job's CLI session. Two
     // processes on one session silently lose turns (measured in stage 0).
     case sessionInUse(JobID)
-    // `recordSessionProcess` without a claim from `claimSession`.
+    // `recordSessionProcess` or `releaseSession` without a claim from `claimSession`.
     case sessionNotClaimed(JobID)
     // `claimSession` on a job that isn't starting: only a job given a slot may spawn.
     case sessionClaimedWhileNotStarting(jobID: JobID, lifecycleState: JobLifecycleState)
@@ -241,8 +241,8 @@ public actor JobStore {
     //
     // Saves a spawn-in-progress marker before returning, so a crash between the spawn and
     // `recordSessionProcess` can't leave an agent nobody knows about. If that save fails
-    // (a thrown `.saveFailed`), nothing may be spawned: the caller fails the job and calls
-    // `releaseSession`.
+    // (a thrown `.saveFailed`), nothing may be spawned: the caller fails the job. A claim
+    // that throws, for any reason, holds nothing, so there is nothing to release.
     public func claimSession(for jobID: JobID) throws(JobStoreError) {
         guard let jobRecord = recordsByJobID[jobID] else {
             throw .unknownJob(jobID)
@@ -269,8 +269,13 @@ public actor JobStore {
         }
     }
 
-    // Call once the job's process has exited, or when it was never spawned.
+    // Call once the job's process has exited, or when a successful claim's spawn never
+    // happened. Refused without this app's claim, so a caller whose claim was refused
+    // (another process owns the session) can't wipe the record of that live process.
     public func releaseSession(for jobID: JobID) throws(JobStoreError) {
+        guard claimedJobIDs.contains(jobID) else {
+            throw .sessionNotClaimed(jobID)
+        }
         claimedJobIDs.remove(jobID)
         try update(jobID) { jobRecord in
             jobRecord.sessionProcess = nil

@@ -184,6 +184,29 @@ struct JobStoreTests {
         try await store.claimSession(for: jobRecord.id)
     }
 
+    // Regression: releasing after a refused claim used to clear the record of the
+    // process that still owns the session, letting the next claim spawn a second one.
+    @Test func aRefusedClaimCantReleaseAnotherProcessesSession() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
+        let jobRecord = try makeRecord(in: temporaryFolderURL)
+        let earlierLaunchStore = makeStore(in: temporaryFolderURL)
+        try await earlierLaunchStore.create(jobRecord)
+        try await earlierLaunchStore.applyLifecycleEvent(.slotGranted, to: jobRecord.id, at: creationDate)
+        try await earlierLaunchStore.claimSession(for: jobRecord.id)
+        try await earlierLaunchStore.recordSessionProcess(liveLeftoverProcess, for: jobRecord.id)
+
+        let store = makeStore(in: temporaryFolderURL, runningProcessIdentities: [liveLeftoverProcess])
+        #expect(try await store.loadRecordsFromDisk().isEmpty)
+        await #expect(throws: JobStoreError.sessionInUse(jobRecord.id)) {
+            try await store.claimSession(for: jobRecord.id)
+        }
+        await #expect(throws: JobStoreError.sessionNotClaimed(jobRecord.id)) {
+            try await store.releaseSession(for: jobRecord.id)
+        }
+        #expect(await store.record(for: jobRecord.id)?.sessionProcess == .running(liveLeftoverProcess))
+    }
+
     // Stage 2 claims after applying `slotGranted` and before spawning; a job that never
     // got a slot, or has finished, can't put a process on its session.
     @Test func aSessionIsClaimedOnlyWhileTheJobIsStarting() async throws {

@@ -66,7 +66,7 @@ Background jobs: the chat agent hands work to a separate Claude Code or Codex pr
   - The Jobs store folder (Application Support) stays outside every root a job's CLI may write: Claude's sandbox `denyWrite` and `--restricted` working folders, Codex's workspace-write roots. Nothing else keeps the agent from editing its own record.
   - A record holds no path: the store derives the job folder from the agent folder and the job's id and title, and refuses a link or file in its place (deleting a job whose folder became a link removes only the link).
   - No job-wide approval grants: every approval request is asked, every time. Stored grants can't yet be kept from covering more than the user saw.
-  - One process per CLI session (two lose turns): `JobStore.claimSession` is allowed only while the job is starting (after `slotGranted`, before spawning). It saves a spawn marker before the spawn and the process (pid, start time, group) right after. Launch recovery turns a leftover marker, in any state, into an interruption that needs the user's confirmation to resume.
+  - One process per CLI session (two lose turns): `JobStore.claimSession` is allowed only while the job is starting (after `slotGranted`, before spawning). It saves a spawn marker before the spawn and the process (pid, start time, group) right after. Launch recovery turns a leftover marker, in any state but a non-resumable failure, into an interruption that needs the user's confirmation to resume. `releaseSession` is refused without the app's own claim, so a refused claim can't wipe another process's record.
 
 ## Key Files
 

@@ -146,6 +146,9 @@ struct JobLifecycleTests {
         for stateWithASpawnMarker in statesWithASpawnMarker {
             #expect(stateWithASpawnMarker.recoveredAfterAppLaunch(agentProcessMayBeUntracked: true) == interruptedWhileStarting, "\(stateWithASpawnMarker)")
         }
+        // Except a failure that rules out resuming: it can never start another process.
+        let nonResumableFailure = JobLifecycleState.finished(outcome: .failed(reason: .recordSaveFailed(detail: "disk full")))
+        #expect(nonResumableFailure.recoveredAfterAppLaunch(agentProcessMayBeUntracked: true) == nonResumableFailure)
     }
 
     private static func shortName(_ lifecycleState: JobLifecycleState) -> String {

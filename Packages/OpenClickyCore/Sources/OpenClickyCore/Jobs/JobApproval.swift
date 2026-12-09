@@ -8,9 +8,11 @@ import Foundation
 // - Codex `item/commandExecution/requestApproval`: the JSON-RPC id → requestID,
 //   toolName "commandExecution", `reason` → inputSummary, `params` → toolInput, target
 //   `.command(command, cwd)`.
-// - Codex `item/fileChange/requestApproval`: toolName "fileChange", `params` → toolInput.
-//   The request carries no path (measured in stage 0), so the target comes from the
-//   `fileChange` item's `changes[].path`.
+// - Codex `item/fileChange/requestApproval`: toolName "fileChange", `reason` →
+//   inputSummary, `params` → toolInput. The request carries no path (measured in stage
+//   0), so the target comes from the `fileChange` item's `changes[].path`.
+// A Codex request whose `reason` is null (as in fileChange requests) becomes an empty
+// inputSummary.
 public struct JobApprovalRequest: Codable, Hashable, Sendable {
     // The CLI's own id for this request; the answer must echo it.
     public let requestID: String
