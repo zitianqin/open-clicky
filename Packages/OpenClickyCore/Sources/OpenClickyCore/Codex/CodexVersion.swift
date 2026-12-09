@@ -17,7 +17,7 @@ public enum CodexVersionError: Error, Sendable, Equatable, CustomStringConvertib
 // methods can be removed. The panel asks the user to update when the installed CLI is
 // older than `minimumTestedVersion`, the version this package's fixtures were
 // recorded with and its protocol types were checked against.
-public struct CodexVersion: Sendable, Equatable, Comparable, CustomStringConvertible {
+public struct CodexVersion: AgentCLIVersion {
     public static let minimumTestedVersion = CodexVersion(numericComponents: [0, 167, 0])
 
     // `codex` is a Node script; a cold Node start on a busy machine takes a few seconds.
@@ -27,14 +27,6 @@ public struct CodexVersion: Sendable, Equatable, Comparable, CustomStringConvert
 
     public init(numericComponents: [Int]) {
         self.numericComponents = numericComponents
-    }
-
-    public var description: String {
-        numericComponents.map(String.init).joined(separator: ".")
-    }
-
-    public var isAtLeastMinimumTestedVersion: Bool {
-        self >= Self.minimumTestedVersion
     }
 
     // Takes the first whitespace-separated token that is a dotted number, so the
@@ -65,22 +57,5 @@ public struct CodexVersion: Sendable, Equatable, Comparable, CustomStringConvert
             )
         }
         return version
-    }
-
-    // Missing trailing components count as zero, so "0.167" equals "0.167.0".
-    public static func == (lhs: CodexVersion, rhs: CodexVersion) -> Bool {
-        !(lhs < rhs) && !(rhs < lhs)
-    }
-
-    public static func < (lhs: CodexVersion, rhs: CodexVersion) -> Bool {
-        let componentCount = max(lhs.numericComponents.count, rhs.numericComponents.count)
-        for componentIndex in 0..<componentCount {
-            let lhsComponent = componentIndex < lhs.numericComponents.count ? lhs.numericComponents[componentIndex] : 0
-            let rhsComponent = componentIndex < rhs.numericComponents.count ? rhs.numericComponents[componentIndex] : 0
-            if lhsComponent != rhsComponent {
-                return lhsComponent < rhsComponent
-            }
-        }
-        return false
     }
 }

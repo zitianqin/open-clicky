@@ -199,6 +199,8 @@ struct CodexAppServerProtocolTests {
         #expect(CodexVersion.parse(versionOutput: "codex-cli 0.1000.0")?.isAtLeastMinimumTestedVersion == true)
         #expect(CodexVersion.parse(versionOutput: "codex-cli 1.0")?.isAtLeastMinimumTestedVersion == true)
         #expect(CodexVersion.parse(versionOutput: "command not found") == nil)
+        // Equality is the shared component comparison, not a synthesized array compare.
+        #expect(CodexVersion(numericComponents: [0, 167]) == CodexVersion.minimumTestedVersion)
     }
 
     // Outputs as measured on 0.167.0 (both printed on stderr).

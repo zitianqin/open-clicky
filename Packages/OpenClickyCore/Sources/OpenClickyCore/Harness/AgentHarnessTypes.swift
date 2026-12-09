@@ -38,6 +38,18 @@ struct AgentConversationExchange: Sendable, Equatable {
 // Why a harness can't currently run turns. `description` (summary plus detail) is
 // what the user sees in the panel.
 public struct AgentHarnessFailure: Error, Sendable, Equatable, CustomStringConvertible {
+    // What kind of failure this is, so the app can tell the user what to do about it.
+    public enum Reason: Sendable, Equatable {
+        // The agent couldn't be started or didn't finish starting (missing executable,
+        // handshake rejected or timed out, unreadable answers). `summary` says which.
+        case startupFailed
+        // Codex exited during start-up while running with OpenClicky's lockdown flags,
+        // which is how it reacts to a config value it no longer accepts. OpenClicky
+        // never runs Codex without those flags, so the user has to update Codex.
+        case lockdownFlagsRejected
+    }
+
+    public let reason: Reason
     // What went wrong, with nothing about the user in it, so it's safe to log publicly.
     let summary: String
     // The specifics: the launch error or the end of the CLI's stderr. Either can hold
@@ -45,7 +57,8 @@ public struct AgentHarnessFailure: Error, Sendable, Equatable, CustomStringConve
     // ever logged privately.
     let privateDetail: String
 
-    init(summary: String, privateDetail: String) {
+    init(reason: Reason, summary: String, privateDetail: String) {
+        self.reason = reason
         self.summary = summary
         self.privateDetail = privateDetail
     }

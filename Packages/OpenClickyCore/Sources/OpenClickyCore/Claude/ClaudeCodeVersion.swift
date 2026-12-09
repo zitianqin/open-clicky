@@ -15,23 +15,15 @@ enum ClaudeCodeVersionError: Error, Sendable, Equatable, CustomStringConvertible
 // The panel asks the user to update when it is older than `minimumTestedVersion`, the
 // oldest version whose stream-json behaviour (handshake, interrupt, flags) was recorded
 // in this package's fixtures.
-public struct ClaudeCodeVersion: Sendable, Equatable, Comparable, CustomStringConvertible {
+public struct ClaudeCodeVersion: AgentCLIVersion {
     public static let minimumTestedVersion = ClaudeCodeVersion(numericComponents: [2, 1, 340])
 
     static let commandTimeout: Duration = .seconds(10)
 
-    let numericComponents: [Int]
+    public let numericComponents: [Int]
 
     init(numericComponents: [Int]) {
         self.numericComponents = numericComponents
-    }
-
-    public var description: String {
-        numericComponents.map(String.init).joined(separator: ".")
-    }
-
-    public var isAtLeastMinimumTestedVersion: Bool {
-        self >= Self.minimumTestedVersion
     }
 
     // Parses the leading dotted number, for example "2.1.340" from "2.1.340 (Claude Code)".
@@ -58,22 +50,5 @@ public struct ClaudeCodeVersion: Sendable, Equatable, Comparable, CustomStringCo
             )
         }
         return version
-    }
-
-    // Missing trailing components count as zero, so "2.1" equals "2.1.0".
-    public static func == (lhs: ClaudeCodeVersion, rhs: ClaudeCodeVersion) -> Bool {
-        !(lhs < rhs) && !(rhs < lhs)
-    }
-
-    public static func < (lhs: ClaudeCodeVersion, rhs: ClaudeCodeVersion) -> Bool {
-        let componentCount = max(lhs.numericComponents.count, rhs.numericComponents.count)
-        for componentIndex in 0..<componentCount {
-            let lhsComponent = componentIndex < lhs.numericComponents.count ? lhs.numericComponents[componentIndex] : 0
-            let rhsComponent = componentIndex < rhs.numericComponents.count ? rhs.numericComponents[componentIndex] : 0
-            if lhsComponent != rhsComponent {
-                return lhsComponent < rhsComponent
-            }
-        }
-        return false
     }
 }

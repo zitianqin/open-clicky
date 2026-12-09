@@ -247,7 +247,7 @@ public actor ClaudeCodeHarness {
         } catch {
             // The error names the executable's path, which contains the user's account
             // name, so it goes in the private detail.
-            enterFailedState(AgentHarnessFailure(summary: "Couldn't start Claude Code", privateDetail: String(describing: error)))
+            enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Couldn't start Claude Code", privateDetail: String(describing: error)))
             return
         }
 
@@ -477,6 +477,7 @@ public actor ClaudeCodeHarness {
             // Exiting before the handshake means the CLI can't run as configured (bad
             // flags, broken install); retrying straight away would only repeat that.
             enterFailedState(AgentHarnessFailure(
+                reason: .startupFailed,
                 summary: "Claude Code \(exitReport.exitStatus) while starting",
                 privateDetail: exitReport.recentStandardError
             ))

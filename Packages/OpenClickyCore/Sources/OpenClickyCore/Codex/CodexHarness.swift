@@ -14,11 +14,6 @@ public struct CodexHarnessStatus: Sendable, Equatable {
     // ~/.codex/AGENTS.md, which can contradict OpenClicky's instructions. There is no
     // flag to leave them out short of a separate CODEX_HOME (and a second login).
     public let instructionSourcePaths: [String]
-    // True when Codex wouldn't start with OpenClicky's lockdown flags and runs without
-    // them. Turns are still stopped the moment Codex acts (see `CodexTurnTracker`),
-    // but a command can run before that: measured on 0.167.0 without the flags, the
-    // first command finished before the interrupt landed (read-only sandbox).
-    public let isRunningWithoutLockdownFlags: Bool
 }
 
 // Talks to one long-running `codex app-server` process over newline-delimited
@@ -33,8 +28,11 @@ public struct CodexHarnessStatus: Sendable, Equatable {
 // - The process is replaced only when it crashes, ignores an interrupt, has run
 //   `maximumTurnsPerSession` turns (every screenshot stays in the thread's context), or
 //   the model changes. The new thread is told the recent conversation.
-// - If Codex exits before answering `initialize` (a renamed or retyped config value
-//   in the lockdown flags stops start-up), it is started once more without them.
+// - Codex only ever runs with the lockdown flags (see `CodexLockdownArguments`). If they
+//   can't be built, or Codex exits before answering `initialize` (how it reacts to a
+//   config value it no longer accepts), the harness fails instead of starting Codex
+//   without them: measured on 0.167.0 without the flags, a command finished before the
+//   turn tracker's interrupt landed. The app asks the user to update Codex.
 public actor CodexHarness {
     public struct Configuration: Sendable {
         public var executableURL: URL
@@ -111,7 +109,6 @@ public actor CodexHarness {
     private var currentProcess: AgentProcess?
     // Bumped for every process; events from older processes are ignored.
     private var currentGeneration = 0
-    private var isCurrentProcessRunningWithoutLockdownFlags = false
     private var hasCurrentProcessAnsweredInitialize = false
     private var lastIssuedRequestNumber = 0
     private var outstandingRequestPurposes: [CodexRequestID: RequestPurpose] = [:]
@@ -142,8 +139,7 @@ public actor CodexHarness {
             state: .idle,
             availableModels: [],
             activeModel: nil,
-            instructionSourcePaths: [],
-            isRunningWithoutLockdownFlags: false
+            instructionSourcePaths: []
         ))
     }
 
@@ -247,7 +243,7 @@ public actor CodexHarness {
 
     // MARK: - Process lifecycle
 
-    private func launchNewProcess(withoutLockdownFlags: Bool = false) {
+    private func launchNewProcess() {
         currentGeneration += 1
         let generation = currentGeneration
         turnsSentToCurrentProcess = 0
@@ -258,10 +254,6 @@ public actor CodexHarness {
         processPhase = .launching
         startStartupTimeout(generation: generation)
 
-        if withoutLockdownFlags {
-            spawnProcess(generation: generation, flagArguments: [], isRunningWithoutLockdownFlags: true)
-            return
-        }
         Task { [weak self, configuration] in
             let lockdownArgumentsResult: Result<[String], any Error>
             do {
@@ -280,34 +272,39 @@ public actor CodexHarness {
         guard generation == currentGeneration, !isShutDown, case .launching = processPhase else { return }
         switch lockdownArgumentsResult {
         case .success(let lockdownArguments):
-            spawnProcess(generation: generation, flagArguments: lockdownArguments, isRunningWithoutLockdownFlags: false)
+            spawnProcess(generation: generation, lockdownArguments: lockdownArguments)
         case .failure(let error):
-            // Without the server list the MCP flags can't be built, and a CLI that can't
-            // list its servers likely can't parse the rest of the flags either.
-            Self.logger.error("Couldn't build Codex's lockdown flags, starting it without them: \(String(describing: error), privacy: .public)")
-            spawnProcess(generation: generation, flagArguments: [], isRunningWithoutLockdownFlags: true)
+            // Without the server list the user's MCP servers can't be turned off, and
+            // Codex never runs without the full lockdown flag set.
+            // The error can quote Codex's stderr, which can hold the user's paths.
+            enterFailedState(AgentHarnessFailure(
+                reason: .startupFailed,
+                summary: "Couldn't list Codex's MCP servers to turn them off, so Codex wasn't started",
+                privateDetail: String(describing: error)
+            ))
         }
         publishStatus()
     }
 
-    private func spawnProcess(generation: Int, flagArguments: [String], isRunningWithoutLockdownFlags: Bool) {
+    private func spawnProcess(generation: Int, lockdownArguments: [String]) {
         let process: AgentProcess
         do {
             try FileManager.default.createDirectory(at: configuration.workingDirectoryURL, withIntermediateDirectories: true)
             process = try AgentProcess.launch(
                 executableURL: configuration.executableURL,
-                arguments: ["app-server"] + flagArguments,
+                arguments: ["app-server"] + lockdownArguments,
                 environment: configuration.environment,
                 workingDirectoryURL: configuration.workingDirectoryURL,
                 generation: generation
             )
         } catch {
-            enterFailedState(AgentHarnessFailure(summary: "Couldn't start Codex: \(error)", recentStandardError: ""))
+            // The error names the executable's path, which contains the user's account
+            // name, so it goes in the private detail.
+            enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Couldn't start Codex", privateDetail: String(describing: error)))
             return
         }
 
         currentProcess = process
-        isCurrentProcessRunningWithoutLockdownFlags = isRunningWithoutLockdownFlags
         Task { [weak self] in
             for await processEvent in process.events {
                 await self?.handleProcessEvent(processEvent, generation: generation)
@@ -335,7 +332,7 @@ public actor CodexHarness {
     }
 
     private func enterFailedState(_ failure: AgentHarnessFailure) {
-        Self.logger.error("Codex harness failed: \(failure.description, privacy: .public)")
+        Self.logger.error("Codex harness failed: \(failure.summary, privacy: .public); detail: \(failure.privateDetail, privacy: .private)")
         processPhase = .failed(failure)
         stopTurnTimers()
         stopStartupTimeout()
@@ -373,8 +370,9 @@ public actor CodexHarness {
     private func failLaunchThatTimedOut(generation: Int) {
         guard generation == currentGeneration, case .launching = processPhase else { return }
         enterFailedState(AgentHarnessFailure(
+            reason: .startupFailed,
             summary: "Codex didn't start a thread within \(Self.startupTimeout)",
-            recentStandardError: currentProcess?.recentStandardError ?? ""
+            privateDetail: currentProcess?.recentStandardError ?? ""
         ))
         publishStatus()
     }
@@ -418,8 +416,9 @@ public actor CodexHarness {
                 incomingMessage = try CodexIncomingMessage.decode(line: line)
             } catch {
                 // Not JSON-RPC at all, so it can't be a request or an item event. The line
-                // itself may contain the user's words, so only the error is logged.
-                Self.logger.error("Skipping unreadable Codex output: \(String(describing: error), privacy: .public)")
+                // may contain the user's words, and Foundation's decoding errors can quote
+                // characters from it, so the error is private too.
+                Self.logger.error("Skipping unreadable Codex output: \(String(describing: error), privacy: .private)")
                 return
             }
             handleIncomingMessage(incomingMessage)
@@ -445,7 +444,8 @@ public actor CodexHarness {
     private func logNotableNotification(_ notification: CodexServerNotification) {
         switch notification {
         case .error(let errorNotification):
-            Self.logger.error("Codex reported an error (will retry: \(errorNotification.willRetry, privacy: .public)): \(errorNotification.error.message, privacy: .public)")
+            // The message can quote the request, so it is private.
+            Self.logger.error("Codex reported an error (will retry: \(errorNotification.willRetry, privacy: .public)): \(errorNotification.error.message, privacy: .private)")
         case .itemLifecycle(_, let itemType) where !itemType.isAllowedInOpenClickyTurns:
             Self.logger.error("Codex started a forbidden \(itemType, privacy: .public) item; stopping the turn")
         case .itemActivity(_, let itemType) where !itemType.isAllowedInOpenClickyTurns:
@@ -469,9 +469,16 @@ public actor CodexHarness {
             hasCurrentProcessAnsweredInitialize = true
             guard let process = currentProcess else { return }
             send(CodexClientLine.initializedNotification(), to: process)
+            let baseInstructions: String
+            do {
+                baseInstructions = try AgentSessionSystemPrompt.compose(baseSystemPrompt: configuration.baseSystemPrompt, recentExchanges: recentExchanges)
+            } catch {
+                enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Couldn't write the earlier conversation into Codex's instructions", privateDetail: String(describing: error)))
+                return
+            }
             let threadConfiguration = CodexThreadConfiguration(
                 workingDirectoryPath: configuration.workingDirectoryURL.path,
-                baseInstructions: AgentSessionSystemPrompt.compose(baseSystemPrompt: configuration.baseSystemPrompt, recentExchanges: recentExchanges),
+                baseInstructions: baseInstructions,
                 model: configuration.model,
                 reasoningEffort: Self.reasoningEffort
             )
@@ -482,16 +489,17 @@ public actor CodexHarness {
                 CodexClientLine.modelListRequest(requestID: requestID, cursor: nil)
             }
         case (.initialize, .failure(let error)):
-            enterFailedState(AgentHarnessFailure(summary: "Codex rejected initialize: \(error.message)", recentStandardError: currentProcess?.recentStandardError ?? ""))
+            enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Codex rejected initialize", privateDetail: "\(error.message)\n\(currentProcess?.recentStandardError ?? "")"))
 
         case (.threadStart, .success(let resultLine)):
             do {
                 finishLaunching(threadStartResult: try CodexResponse.decodeResult(CodexThreadStartResult.self, fromResultLine: resultLine))
             } catch {
-                enterFailedState(AgentHarnessFailure(summary: "Codex's thread/start answer was unreadable: \(error)", recentStandardError: ""))
+                // Decoding errors can quote the answer, which holds the user's paths.
+                enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Codex's thread/start answer was unreadable", privateDetail: String(describing: error)))
             }
         case (.threadStart, .failure(let error)):
-            enterFailedState(AgentHarnessFailure(summary: "Codex couldn't start a thread: \(error.message)", recentStandardError: currentProcess?.recentStandardError ?? ""))
+            enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Codex couldn't start a thread", privateDetail: "\(error.message)\n\(currentProcess?.recentStandardError ?? "")"))
 
         case (.modelList(let modelsFromEarlierPages), .success(let resultLine)):
             handleModelListPage(resultLine: resultLine, modelsFromEarlierPages: modelsFromEarlierPages)
@@ -505,7 +513,7 @@ public actor CodexHarness {
             } catch {
                 // Without the turn's id its events can't be matched; the turn can't be
                 // interrupted either, so the process goes with it.
-                Self.logger.error("Codex's turn/start answer was unreadable: \(String(describing: error), privacy: .public)")
+                Self.logger.error("Codex's turn/start answer was unreadable: \(String(describing: error), privacy: .private)")
                 perform(turnTracker.processStopped(failingRunningTurnWith: .agentReportedError(message: "Codex's answer to the request was unreadable")))
                 replaceProcess()
             }
@@ -526,7 +534,7 @@ public actor CodexHarness {
         do {
             modelListPage = try CodexResponse.decodeResult(CodexModelListResult.self, fromResultLine: resultLine)
         } catch {
-            Self.logger.error("Codex's model list was unreadable: \(String(describing: error), privacy: .public)")
+            Self.logger.error("Codex's model list was unreadable: \(String(describing: error), privacy: .private)")
             return
         }
         let modelsSoFar = modelsFromEarlierPages + modelListPage.data
@@ -551,19 +559,25 @@ public actor CodexHarness {
         }
         perform(turnTracker.processStopped(failingRunningTurnWith: .processExited(exitReport)))
 
-        if wasLaunching && !hasCurrentProcessAnsweredInitialize && !isCurrentProcessRunningWithoutLockdownFlags {
-            // Codex refuses to start on a config value it can't parse; a later version
-            // may have renamed or retyped one of the lockdown flags.
-            Self.logger.error("Codex exited before initialize with the lockdown flags, starting it without them: \(exitReport.description, privacy: .public)")
-            launchNewProcess(withoutLockdownFlags: true)
+        if wasLaunching && !hasCurrentProcessAnsweredInitialize {
+            // Codex refuses to start on a config value it can't parse, so a version that
+            // renamed or retyped one of the lockdown flags exits here. Starting it without
+            // them would let it act before the turn tracker can stop it, so this fails
+            // closed; `start()` and the next turn try again with the flags.
+            enterFailedState(AgentHarnessFailure(
+                reason: .lockdownFlagsRejected,
+                summary: "Codex \(exitReport.exitStatus) on start-up with the settings OpenClicky needs to keep it from running commands. Update Codex (OpenClicky is tested with \(CodexVersion.minimumTestedVersion) or later) and try again",
+                privateDetail: exitReport.recentStandardError
+            ))
         } else if wasLaunching {
             // Retrying straight away would only repeat this.
             enterFailedState(AgentHarnessFailure(
+                reason: .startupFailed,
                 summary: "Codex \(exitReport.exitStatus) while starting",
-                recentStandardError: exitReport.recentStandardError
+                privateDetail: exitReport.recentStandardError
             ))
         } else {
-            Self.logger.error("Codex exited unexpectedly, restarting it: \(exitReport.description, privacy: .public)")
+            Self.logger.error("Codex \(exitReport.exitStatus.description, privacy: .public) unexpectedly, restarting it; stderr: \(exitReport.recentStandardError, privacy: .private)")
             processPhase = .notRunning
             launchNewProcess()
         }
@@ -729,8 +743,7 @@ public actor CodexHarness {
             state: state,
             availableModels: availableModels,
             activeModel: activeModel,
-            instructionSourcePaths: instructionSourcePaths,
-            isRunningWithoutLockdownFlags: isCurrentProcessRunningWithoutLockdownFlags
+            instructionSourcePaths: instructionSourcePaths
         )
         guard status != lastPublishedStatus else { return }
         lastPublishedStatus = status

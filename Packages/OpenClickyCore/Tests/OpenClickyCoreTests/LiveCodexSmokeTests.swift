@@ -72,7 +72,6 @@ struct LiveCodexSmokeTests {
         #expect(followUpAnswer.lowercased().contains("red") && followUpAnswer.lowercased().contains("blue"))
 
         let latestStatus = try #require(statusCollector.latest)
-        #expect(!latestStatus.isRunningWithoutLockdownFlags)
         #expect(latestStatus.activeModel != nil)
         #expect(latestStatus.availableModels.contains { $0.isDefault })
 

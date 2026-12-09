@@ -20,8 +20,12 @@ public enum CodexLockdownArgumentsError: Error, Sendable, Equatable, CustomStrin
 // them. Measured on 0.167.0, these cut a turn's input from about 22k tokens to 6.5k.
 //
 // These flags are not the safety guarantee: `CodexTurnTracker` stops any turn in which
-// Codex acts anyway. If Codex refuses to start with them, the harness retries once
-// without them and says so in its status.
+// Codex acts anyway. They are still required: if they can't be built or Codex refuses
+// to start with them, `CodexHarness` fails rather than run Codex without them.
+//
+// An MCP server whose name contains "." can't be turned off here (see
+// `configOverrideDisablingMCPServer`). It is logged and left running; any tool call it
+// makes is stopped by the turn tracker's fail-closed item check.
 enum CodexLockdownArguments {
     // The features that give the model tools, or describe them in its instructions,
     // measured on 0.167.0. Passed as `-c features.<name>=false` rather than
@@ -86,7 +90,7 @@ enum CodexLockdownArguments {
     static func arguments(disablingMCPServersNamed mcpServerNames: [String]) -> [String] {
         let mcpServerOverrideArguments = mcpServerNames.flatMap { mcpServerName -> [String] in
             guard let configOverride = configOverrideDisablingMCPServer(named: mcpServerName) else {
-                logger.error("Can't turn off MCP server \(mcpServerName, privacy: .public) with -c (its name contains \".\"); it stays on")
+                logger.error("Can't turn off MCP server \(mcpServerName, privacy: .public) with -c (its name contains \".\"); it stays on, and the turn tracker stops any tool call it makes")
                 return []
             }
             return [configOverrideFlag, configOverride]
