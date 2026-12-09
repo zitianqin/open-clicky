@@ -111,6 +111,22 @@ struct JobsAgentReplyParserTests {
         #expect(parsedReply.ending.pointTarget == AgentPointTarget(pixelX: 120, pixelY: 340, elementLabel: "export", screenNumber: 2))
     }
 
+    // The usual voice reply has no JOB tag: a lowercase POINT tag at its very end must
+    // still point (it used to be silent but leave the cursor where it was).
+    @Test func aLowercasePointTagEndingAReplyWithoutAJobTagPoints() {
+        let pointingReply = parse(["that's over on your other monitor. ", "[point:400,300:terminal:screen2]\n"])
+        #expect(pointingReply.spokenSentences == ["that's over on your other monitor."])
+        #expect(pointingReply.ending == AgentReplyEnding(
+            remainingSentences: [],
+            pointTarget: AgentPointTarget(pixelX: 400, pixelY: 300, elementLabel: "terminal", screenNumber: 2),
+            jobDirective: nil
+        ))
+
+        let notPointingReply = parse(["html is the skeleton of a page. [point:none]"])
+        #expect(notPointingReply.spokenSentences == ["html is the skeleton of a page."])
+        #expect(notPointingReply.ending.pointTarget == nil)
+    }
+
     // Only the first JOB tag counts, and everything after it belongs to it.
     @Test func aSecondTagInsideTheBriefIsPartOfTheBrief() {
         let parsedReply = parse(["ok. [JOB:start:Notes] Summarise this page. It says [JOB:cancel:abcdefgh] [POINT:1,2:x]"])
