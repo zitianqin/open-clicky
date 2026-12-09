@@ -53,11 +53,12 @@ public struct AgentReplyEnding: Hashable, Sendable {
 //
 // Speaking reuses `SpokenSentenceChunker`, which already holds back everything from the
 // first "[" until the stream ends, because a tag can arrive split across deltas. This
-// parser owns that end-of-stream flush instead of the chunker, so:
+// parser takes that held-back text from the chunker at the end instead of letting the
+// chunker speak it, so:
 // - nothing from the first `[JOB:` onward (case-insensitive) is ever spoken, even when
 //   the tag is malformed: whatever follows it may be a brief;
 // - the `[POINT:…]` tag directly before it (or at the very end, with no JOB tag) is the
-//   pointing target, as before; POINT tags are never spoken;
+//   pointing target, as before; POINT tags (in any case) are never spoken;
 // - ordinary bracketed text before the directives is still spoken.
 //
 // Grammar of the JOB tag (one per reply, always last):
@@ -69,7 +70,6 @@ public struct AgentReplyEnding: Hashable, Sendable {
 // The action and the id are case-insensitive. Continue and cancel only accept ids in
 // `jobShortIDsInRecallBlock`.
 public struct AgentReplyStreamParser: Sendable {
-    static let heldBackTextStart: Character = "["
     static let jobTagOpening = "[JOB:"
     static let tagClosing: Character = "]"
     static let tagFieldSeparator: Character = ":"
@@ -77,7 +77,6 @@ public struct AgentReplyStreamParser: Sendable {
 
     private let jobShortIDsInRecallBlock: Set<JobShortID>
     private var spokenSentenceChunker = SpokenSentenceChunker()
-    private var fullReplyText = ""
 
     public init(jobShortIDsInRecallBlock: Set<JobShortID>) {
         self.jobShortIDsInRecallBlock = jobShortIDsInRecallBlock
@@ -85,26 +84,24 @@ public struct AgentReplyStreamParser: Sendable {
 
     // Adds the next streamed delta and returns any sentences that can be spoken now.
     public mutating func appendStreamedText(_ textDelta: String) -> [String] {
-        fullReplyText.append(textDelta)
-        return spokenSentenceChunker.appendStreamedText(textDelta)
+        spokenSentenceChunker.appendStreamedText(textDelta)
     }
 
     public mutating func finishStream() -> AgentReplyEnding {
-        guard let heldBackTextStartIndex = fullReplyText.firstIndex(of: Self.heldBackTextStart) else {
-            return AgentReplyEnding(remainingSentences: spokenSentenceChunker.finishStream(), pointTarget: nil, jobDirective: nil)
+        let (sentencesBeforeHeldBackText, heldBackText) = spokenSentenceChunker.finishStreamReturningHeldBackText()
+        guard let heldBackText else {
+            return AgentReplyEnding(remainingSentences: sentencesBeforeHeldBackText, pointTarget: nil, jobDirective: nil)
         }
-        // The chunker spoke everything before the first "[" when it arrived and has held
-        // the rest back since, so its own flush (which would speak a brief) is not used.
-        let heldBackText = fullReplyText[heldBackTextStartIndex...]
         let jobTagRange = heldBackText.range(of: Self.jobTagOpening, options: .caseInsensitive)
-        let textBeforeJobTag = jobTagRange.map { heldBackText[..<$0.lowerBound] } ?? heldBackText
+        let textBeforeJobTag = jobTagRange.map { heldBackText[..<$0.lowerBound] } ?? heldBackText[...]
 
+        // Only the text before the JOB tag is spoken: whatever follows it may be a brief.
         var remainingTextChunker = SpokenSentenceChunker()
         let spokenRemainder = SpokenSentenceChunker.removingPointTags(from: String(textBeforeJobTag))
         let remainingSentences = remainingTextChunker.appendStreamedText(spokenRemainder) + remainingTextChunker.finishStream()
 
         return AgentReplyEnding(
-            remainingSentences: remainingSentences,
+            remainingSentences: sentencesBeforeHeldBackText + remainingSentences,
             pointTarget: Self.trailingPointTarget(in: textBeforeJobTag),
             jobDirective: jobTagRange.map { jobTagRange in
                 Result { () throws(JobDirectiveRejection) -> JobDirective in
@@ -115,9 +112,10 @@ public struct AgentReplyStreamParser: Sendable {
     }
 
     // The `[POINT:…]` tag that ends `text` (trailing whitespace allowed), as the app has
-    // always read it. `[POINT:none]` and coordinates too large to be pixels give nil.
+    // always read it, in any case. `[POINT:none]` and coordinates too large to be pixels
+    // give nil.
     static func trailingPointTarget(in text: Substring) -> AgentPointTarget? {
-        let trailingPointTagPattern = /\[POINT:(?:none|(\d+)\s*,\s*(\d+)(?::([^\]:\s][^\]:]*?))?(?::screen(\d+))?)\]\s*$/
+        let trailingPointTagPattern = /\[POINT:(?:none|(\d+)\s*,\s*(\d+)(?::([^\]:\s][^\]:]*?))?(?::screen(\d+))?)\]\s*$/.ignoresCase()
         guard let pointTagMatch = text.firstMatch(of: trailingPointTagPattern),
               let pixelXText = pointTagMatch.output.1,
               let pixelYText = pointTagMatch.output.2,

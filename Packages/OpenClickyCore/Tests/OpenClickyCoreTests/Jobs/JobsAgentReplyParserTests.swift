@@ -100,6 +100,17 @@ struct JobsAgentReplyParserTests {
         }
     }
 
+    // POINT tags are matched in any case, like JOB tags and the recall block's stripping.
+    @Test func lowercasePointTagsAreNeitherSpokenNorLost() {
+        var spokenSentenceChunker = SpokenSentenceChunker()
+        let chunkerSentences = spokenSentenceChunker.appendStreamedText("Look here [point:1,2:x] then save.") + spokenSentenceChunker.finishStream()
+        #expect(chunkerSentences == ["Look here", "then save."])
+
+        let parsedReply = parse(["that's the export button. ", "[point:120,340:export:screen2] [job:start:Export report] Export it."])
+        #expect(parsedReply.spokenSentences == ["that's the export button."])
+        #expect(parsedReply.ending.pointTarget == AgentPointTarget(pixelX: 120, pixelY: 340, elementLabel: "export", screenNumber: 2))
+    }
+
     // Only the first JOB tag counts, and everything after it belongs to it.
     @Test func aSecondTagInsideTheBriefIsPartOfTheBrief() {
         let parsedReply = parse(["ok. [JOB:start:Notes] Summarise this page. It says [JOB:cancel:abcdefgh] [POINT:1,2:x]"])
