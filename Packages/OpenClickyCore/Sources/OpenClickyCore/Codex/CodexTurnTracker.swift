@@ -9,10 +9,14 @@
 //   count, so a late `turn/completed` of an interrupted turn can't complete the next.
 // - Fail closed. A turn may contain only `userMessage`, `reasoning` and
 //   `agentMessage` items. Any other item (a command, a tool call, a file change…), any
-//   item event that can't be read, and any request Codex makes of us (an approval, a
-//   tool call) is declined, the turn is interrupted, and its caller gets
-//   `AgentTurnError.forbiddenAgentActivity`. This check is OpenClicky's guarantee; the
-//   lockdown flags only make it unlikely to trigger.
+//   item event that can't be read, any hook or turn diff event, and any request Codex
+//   makes of us (an approval, a tool call) is declined, the turn is interrupted, and
+//   its caller gets `AgentTurnError.forbiddenAgentActivity`. With no turn running the
+//   thread is still discarded. This check is OpenClicky's guarantee; the lockdown
+//   flags only make it unlikely to trigger.
+// - The one exception is Codex asking us to refresh its ChatGPT sign-in
+//   (`authTokenRefreshRequestMethod`): it acts on nothing, so it is only declined,
+//   whether or not a turn is running.
 // - Sub-agents. Anything Codex reports for a thread other than OpenClicky's is a
 //   sub-agent the model started (no flag turns `spawn_agent` off on 0.167.0): that
 //   thread's turn is interrupted and the running turn fails the same way.
@@ -62,6 +66,11 @@ struct CodexTurnTracker: Sendable {
     // From the latest `account/rateLimits/updated`: non-nil while the account is over
     // one of its limits.
     private var latestRateLimitReachedType: String?
+
+    // The request Codex makes after a 401 from its backend, asking the client for
+    // fresh ChatGPT tokens (named in the 0.167.0 schema). OpenClicky holds no tokens,
+    // so it is declined; Codex then fails its request on its own.
+    static let authTokenRefreshRequestMethod = "account/chatgptAuthTokens/refresh"
 
     var runningAgentTurnID: AgentTurnID? {
         turnScheduler.runningTurn?.turnID
@@ -139,7 +148,10 @@ struct CodexTurnTracker: Sendable {
     }
 
     mutating func receiveServerRequest(id requestID: CodexRequestID, method: String, scope: CodexMessageScope) -> [Action] {
-        [.declineServerRequest(requestID)] + stopForbiddenActivity(
+        guard method != Self.authTokenRefreshRequestMethod else {
+            return [.declineServerRequest(requestID)]
+        }
+        return [.declineServerRequest(requestID)] + stopForbiddenActivity(
             description: "Codex asked to \(method), which OpenClicky doesn't allow, so the request was stopped",
             scope: scope
         )
@@ -163,6 +175,11 @@ struct CodexTurnTracker: Sendable {
             return enforceAllowedItemType(itemType, scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: codexTurnID))
         case .itemActivity(let codexTurnID, let itemType):
             return enforceAllowedItemType(itemType, scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: codexTurnID))
+        case .forbiddenActivity(let method):
+            return stopForbiddenActivity(
+                description: "Codex ran a hook or changed files (\(method)), which OpenClicky doesn't allow, so the request was stopped",
+                scope: scope
+            )
         case .unreadableItemNotification(let method):
             return stopForbiddenActivity(
                 description: "Codex sent an item event OpenClicky couldn't read (\(method)), so the request was stopped to be safe",
@@ -211,9 +228,10 @@ struct CodexTurnTracker: Sendable {
     }
 
     // Interrupts the turn the forbidden activity belongs to, fails the running turn's
-    // caller when the activity is its own or a sub-agent's, and discards the thread.
-    // Activity in OpenClicky's thread without a turn id is pinned on the running turn;
-    // with no turn running it has acted on nothing (a request is only declined).
+    // caller when the activity is its own or a sub-agent's, and always discards the
+    // thread. Activity in OpenClicky's thread without a turn id is pinned on the
+    // running turn; with no turn running there is nothing to interrupt, but a thread
+    // that acted on its own isn't trusted with the next turn either.
     private mutating func stopForbiddenActivity(description: String, scope: CodexMessageScope) -> [Action] {
         let isSubAgentActivity = isInOtherThread(scope)
         let belongsToRunningTurn = !isSubAgentActivity
@@ -225,7 +243,6 @@ struct CodexTurnTracker: Sendable {
            let codexThreadID = scope.codexThreadID ?? currentCodexThreadID {
             otherTurnToInterrupt = .interruptOtherCodexTurn(codexThreadID: codexThreadID, codexTurnID: codexTurnID)
         }
-        guard belongsToRunningTurn || isSubAgentActivity || otherTurnToInterrupt != nil else { return [] }
 
         // Nothing more starts on this thread (see `discardThread`).
         turnScheduler.suspendTurnStarts()

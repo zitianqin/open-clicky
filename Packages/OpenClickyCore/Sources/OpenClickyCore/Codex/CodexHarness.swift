@@ -419,7 +419,7 @@ actor CodexHarness: AgentHarness {
         case .response(let response):
             handleResponse(response)
         case .serverRequest(let requestID, let method, let scope):
-            Self.logger.error("Codex asked to \(method, privacy: .public); declining and stopping the turn")
+            Self.logger.error("Codex asked to \(method, privacy: .public); declining")
             perform(turnTracker.receiveServerRequest(id: requestID, method: method, scope: scope))
         case .notification(let notification, let scope):
             logNotableNotification(notification)
@@ -436,6 +436,8 @@ actor CodexHarness: AgentHarness {
             Self.logger.error("Codex started a forbidden \(itemType, privacy: .public) item; stopping the turn")
         case .itemActivity(_, let itemType) where !itemType.isAllowedInOpenClickyTurns:
             Self.logger.error("Codex reported forbidden \(itemType, privacy: .public) activity; stopping the turn")
+        case .forbiddenActivity(let method):
+            Self.logger.error("Codex reported forbidden \(method, privacy: .public) activity; stopping the turn")
         case .unreadableItemNotification(let method):
             Self.logger.error("Couldn't read Codex's \(method, privacy: .public); stopping the turn to be safe")
         case .unreadableNotification(let method):

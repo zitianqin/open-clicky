@@ -52,7 +52,7 @@ enum CodexIncomingMessage: Sendable, Equatable {
         let lineData = Data(line.utf8)
         let envelope = try JSONDecoder().decode(Envelope.self, from: lineData)
         let scope = CodexMessageScope(
-            codexThreadID: envelope.params?.threadId ?? envelope.params?.thread?.id,
+            codexThreadID: envelope.params?.threadId ?? envelope.params?.thread?.id ?? envelope.params?.conversationId,
             codexTurnID: envelope.params?.turnId ?? envelope.params?.turn?.id
         )
         switch (envelope.id, envelope.method) {
@@ -79,7 +79,9 @@ enum CodexIncomingMessage: Sendable, Equatable {
 
     // Where a message says which thread and turn it is about: `threadId` and `turnId`
     // on most, the `thread` or `turn` object itself on `thread/started`, `turn/started`
-    // and `turn/completed`. Decoded leniently: an unexpected shape leaves the scope
+    // and `turn/completed`, and `conversationId` (the thread's id under its old name)
+    // on the legacy `execCommandApproval` and `applyPatchApproval` requests, so a
+    // sub-agent's legacy request is still traced to its own thread. Decoded leniently: an unexpected shape leaves the scope
     // unknown rather than making the whole line unreadable, so a message is never
     // dropped over its scope.
     private struct ScopeParameters: Decodable {
@@ -87,12 +89,14 @@ enum CodexIncomingMessage: Sendable, Equatable {
         let turnId: String?
         let thread: IdentifiedObject?
         let turn: IdentifiedObject?
+        let conversationId: String?
 
         private enum CodingKeys: String, CodingKey {
             case threadId
             case turnId
             case thread
             case turn
+            case conversationId
         }
 
         init(from decoder: any Decoder) throws {
@@ -101,6 +105,7 @@ enum CodexIncomingMessage: Sendable, Equatable {
             turnId = (try? container?.decodeIfPresent(String.self, forKey: .turnId)) ?? nil
             thread = (try? container?.decodeIfPresent(IdentifiedObject.self, forKey: .thread)) ?? nil
             turn = (try? container?.decodeIfPresent(IdentifiedObject.self, forKey: .turn)) ?? nil
+            conversationId = (try? container?.decodeIfPresent(String.self, forKey: .conversationId)) ?? nil
         }
     }
 
@@ -149,7 +154,8 @@ struct CodexResponseError: Sendable, Equatable, Decodable {
 
 // The notifications OpenClicky acts on. Everything else (thread status, token usage,
 // warnings, MCP start-up…) decodes as `unknown` and is ignored, so notifications added
-// in later Codex versions don't break parsing.
+// in later Codex versions don't break parsing. Item-scoped and hook notifications are
+// the exception: whatever their name, they are checked (see `CodexTurnTracker`).
 enum CodexServerNotification: Sendable, Equatable {
     // `item/agentMessage/delta`: a piece of the answer text.
     case agentMessageDelta(codexTurnID: String, delta: String)
@@ -163,6 +169,10 @@ enum CodexServerNotification: Sendable, Equatable {
     case unreadableItemNotification(method: String)
     // Any other notification OpenClicky reads whose parameters didn't decode.
     case unreadableNotification(method: String)
+    // A notification that means Codex acted beyond answering, outside any item:
+    // `hook/started` and `hook/completed` (one of the user's hook programs ran, or any
+    // later `hook/*` event) and `turn/diff/updated` (files changed during the turn).
+    case forbiddenActivity(method: String)
     // `turn/completed`: the one terminal event of every turn, interrupted ones included.
     case turnCompleted(CodexTurn)
     // `error`: a turn error, possibly one Codex is about to retry.
@@ -182,6 +192,9 @@ enum CodexServerNotification: Sendable, Equatable {
 
     // Every item-scoped notification method starts with this.
     private static let itemScopedMethodPrefix = "item/"
+    // Every hook notification method starts with this.
+    private static let hookMethodPrefix = "hook/"
+    private static let turnDiffUpdatedMethod = "turn/diff/updated"
 
     fileprivate static func decode(method: String, lineData: Data) -> CodexServerNotification {
         do {
@@ -207,6 +220,9 @@ enum CodexServerNotification: Sendable, Equatable {
     }
 
     private static func decodeOtherNotification(method: String, lineData: Data) -> CodexServerNotification {
+        if method.hasPrefix(hookMethodPrefix) || method == turnDiffUpdatedMethod {
+            return .forbiddenActivity(method: method)
+        }
         guard method.hasPrefix(itemScopedMethodPrefix) else {
             return .unknown(method: method)
         }

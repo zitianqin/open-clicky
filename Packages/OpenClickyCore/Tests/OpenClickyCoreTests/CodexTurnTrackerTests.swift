@@ -169,13 +169,89 @@ struct CodexTurnTrackerTests {
         #expect(actions[3] == .discardThread)
     }
 
-    @Test func serverRequestWithNoTurnRunningIsOnlyDeclined() {
-        var turnTracker = CodexTurnTracker()
-        #expect(turnTracker.receiveServerRequest(
+    // Refreshing Codex's sign-in acts on nothing, so it is only declined: it neither
+    // fails a running turn nor discards an idle thread.
+    @Test func authTokenRefreshIsOnlyDeclinedWithOrWithoutATurn() {
+        var idleTurnTracker = CodexTurnTracker()
+        idleTurnTracker.threadStarted(codexThreadID: codexThreadID)
+        #expect(idleTurnTracker.receiveServerRequest(
             id: .number(3),
-            method: "account/chatgptAuthTokens/refresh",
+            method: CodexTurnTracker.authTokenRefreshRequestMethod,
             scope: CodexMessageScope(codexThreadID: nil, codexTurnID: nil)
         ) == [.declineServerRequest(.number(3))])
+
+        var busyTurnTracker = trackerWithAcceptedTurn()
+        #expect(busyTurnTracker.receiveServerRequest(
+            id: .number(4),
+            method: CodexTurnTracker.authTokenRefreshRequestMethod,
+            scope: CodexMessageScope(codexThreadID: codexThreadID, codexTurnID: codexTurnID)
+        ) == [.declineServerRequest(.number(4))])
+        #expect(busyTurnTracker.runningAgentTurnID == firstTurnID && busyTurnTracker.isRunningTurnCallerWaiting)
+    }
+
+    // Any other request with no turn running is still Codex acting on its own.
+    @Test func otherServerRequestWithNoTurnRunningDiscardsTheThread() {
+        var turnTracker = CodexTurnTracker()
+        turnTracker.threadStarted(codexThreadID: codexThreadID)
+        #expect(turnTracker.receiveServerRequest(
+            id: .number(3),
+            method: "item/tool/requestUserInput",
+            scope: CodexMessageScope(codexThreadID: nil, codexTurnID: nil)
+        ) == [.declineServerRequest(.number(3)), .discardThread])
+    }
+
+    // Regression: item events with no turn id used to be ignored while no turn ran,
+    // leaving an idle thread that had acted in place for the next turn.
+    @Test(arguments: [
+        #"{"method":"item/mcpToolCall/progress","params":{"threadId":"t","itemId":"i1","message":"working"}}"#,
+        // Unreadable, so it could be anything.
+        #"{"method":"item/started","params":{"threadId":"t"}}"#,
+    ])
+    func itemEventWithNoTurnWhileIdleDiscardsTheThread(line: String) throws {
+        var turnTracker = CodexTurnTracker()
+        turnTracker.threadStarted(codexThreadID: codexThreadID)
+        _ = turnTracker.resumeTurnStarts()
+        #expect(try receive(line, into: &turnTracker) == [.discardThread])
+        // The next turn waits for the fresh thread.
+        #expect(turnTracker.submit(firstTurnID).isEmpty)
+    }
+
+    // Hooks run the user's own programs, and a turn diff means files changed: both are
+    // acting, not answering, whatever their exact name.
+    @Test(arguments: [
+        #"{"method":"hook/started","params":{"threadId":"t","turnId":"codex-turn-1","run":{}}}"#,
+        #"{"method":"hook/completed","params":{"threadId":"t","turnId":"codex-turn-1","run":{}}}"#,
+        #"{"method":"hook/progress","params":{"threadId":"t","turnId":"codex-turn-1"}}"#,
+        #"{"method":"turn/diff/updated","params":{"threadId":"t","turnId":"codex-turn-1","diff":"+x"}}"#,
+    ])
+    func hookAndDiffEventsFailAndInterruptTheTurn(line: String) throws {
+        var turnTracker = trackerWithAcceptedTurn()
+        let actions = try receive(line, into: &turnTracker)
+        #expect(actions.count == 3)
+        #expect(actions.first == .interruptRunningTurn(firstTurnID, codexTurnID: codexTurnID))
+        #expect(isForbiddenActivityFailure(actions[1], of: firstTurnID))
+        #expect(actions.last == .discardThread)
+    }
+
+    // The legacy approval requests name their thread `conversationId`; a child
+    // thread's request is a sub-agent's and fails the running turn.
+    @Test(arguments: [
+        #"{"id":9,"method":"execCommandApproval","params":{"conversationId":"child-thread","callId":"c","command":["ls"],"cwd":"/","parsedCmd":[]}}"#,
+        #"{"id":9,"method":"applyPatchApproval","params":{"conversationId":"child-thread","callId":"c","fileChanges":{}}}"#,
+    ])
+    func legacyApprovalFromAChildThreadIsScopedToIt(line: String) throws {
+        guard case .serverRequest(let requestID, let method, let scope) = try CodexIncomingMessage.decode(line: line) else {
+            Issue.record("A legacy approval should decode as a server request")
+            return
+        }
+        #expect(scope == CodexMessageScope(codexThreadID: "child-thread", codexTurnID: nil))
+        var turnTracker = trackerWithAcceptedTurn()
+        let actions = turnTracker.receiveServerRequest(id: requestID, method: method, scope: scope)
+        #expect(actions.count == 4)
+        #expect(actions.first == .declineServerRequest(.number(9)))
+        #expect(actions[1] == .interruptRunningTurn(firstTurnID, codexTurnID: codexTurnID))
+        #expect(isForbiddenActivityFailure(actions[2], of: firstTurnID))
+        #expect(actions.last == .discardThread)
     }
 
     @Test(arguments: [
