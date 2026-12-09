@@ -141,20 +141,20 @@ struct ClaudeControlResponsePayload: Sendable, Equatable, Decodable {
 }
 
 // A model the installed Claude Code offers, as listed by its `initialize` answer.
-public struct ClaudeCodeModelOption: Sendable, Equatable, Hashable, Decodable {
+struct ClaudeCodeModelOption: Sendable, Equatable, Hashable, Decodable {
     // What to pass to `--model`, for example "sonnet" or "claude-sonnet-4-6".
-    public let value: String
-    public let displayName: String
+    let value: String
+    let displayName: String
     // The CLI marks older and pinned models as overflow; its own picker tucks them
     // away, and OpenClicky lists them under "More models".
-    public let isOverflowModel: Bool
+    let isOverflowModel: Bool
 
     // The `value` the handshake lists for the CLI's own default model ("Default
     // (recommended)"), Claude Code's documented `default` model alias. It is the model
     // the CLI runs when no `--model` is passed.
     static let commandLineDefaultModelValue = "default"
 
-    public var isCommandLineDefault: Bool {
+    var isCommandLineDefault: Bool {
         value == Self.commandLineDefaultModelValue
     }
 
@@ -164,7 +164,7 @@ public struct ClaudeCodeModelOption: Sendable, Equatable, Hashable, Decodable {
         case isOverflowModel = "overflow"
     }
 
-    public init(from decoder: any Decoder) throws {
+    init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         value = try container.decode(String.self, forKey: .value)
         displayName = try container.decode(String.self, forKey: .displayName)

@@ -23,6 +23,23 @@ public struct AgentTurnInput: Sendable, Equatable {
     }
 }
 
+// The limits every harness runs its agent session under.
+enum AgentHarnessLimits {
+    // Every turn's screenshots stay in the session's context, so cost and latency grow
+    // with each turn. Ten turns keeps a typical back-and-forth in one session while
+    // bounding that growth.
+    static let maximumTurnsPerSession = 10
+    // How many recent exchanges a replacement session is told about.
+    static let maximumRememberedExchanges = 10
+    // Measured first-token latency is under 3s for Claude Code and about 5s for Codex
+    // (0.167.0) on a cold turn with a screenshot, and both emit events throughout a
+    // turn. 45s of silence means the request is stuck, not slow.
+    static let turnInactivityStallTimeout: Duration = .seconds(45)
+    // Measured: an interrupt produces the turn's terminal event within milliseconds
+    // for both CLIs. Five seconds without one means the process isn't listening any more.
+    static let interruptGracePeriod: Duration = .seconds(5)
+}
+
 // A finished question and answer, kept as text so a fresh session can be told what
 // was said earlier without resending screenshots.
 struct AgentConversationExchange: Sendable, Equatable {
@@ -32,6 +49,21 @@ struct AgentConversationExchange: Sendable, Equatable {
     init(userText: String, assistantText: String) {
         self.userText = userText
         self.assistantText = assistantText
+    }
+}
+
+// The last few finished exchanges, oldest first, which a replacement session is told
+// about (see `AgentSessionSystemPrompt`). Only answered turns are remembered: a
+// cancelled, failed or stopped turn leaves nothing behind.
+struct AgentConversationMemory: Sendable {
+    private(set) var recentExchanges: [AgentConversationExchange] = []
+
+    mutating func rememberExchange(_ exchange: AgentConversationExchange) {
+        recentExchanges.append(exchange)
+        let excessExchangeCount = recentExchanges.count - AgentHarnessLimits.maximumRememberedExchanges
+        if excessExchangeCount > 0 {
+            recentExchanges.removeFirst(excessExchangeCount)
+        }
     }
 }
 
@@ -61,7 +93,8 @@ public struct AgentHarnessFailure: Error, Sendable, Equatable, CustomStringConve
 // - launching: the process is starting and hasn't answered its handshake yet
 // - ready: the process is up and no turn is running
 // - busy: a turn is running (including one being interrupted)
-// - failed: the process couldn't start; the next turn or `start()` tries again
+// - failed: the process couldn't start, or exited (Codex: or acted) before it was
+//   sent a turn; the next turn or `start()` tries again
 public enum AgentHarnessState: Sendable, Equatable {
     case idle
     case launching
@@ -79,6 +112,13 @@ public enum AgentTurnError: Error, Sendable, Equatable, CustomStringConvertible 
     case stalled
     // The agent ended the turn with an error (for example an unknown model or a usage limit).
     case agentReportedError(message: String)
+    // The agent's account ran into its plan's usage or rate limit, so the app can say so
+    // instead of showing a generic failure.
+    case usageLimitReached(message: String)
+    // The agent tried to act on the machine (run a command, call a tool, ask for an
+    // approval, start a sub-agent). OpenClicky only allows answers, so the turn was
+    // stopped and its session replaced.
+    case forbiddenAgentActivity(description: String)
     // The agent process exited (or its stdin broke) while the turn was running.
     case processExited(AgentProcessExitReport)
     // The agent process couldn't be started.
@@ -94,6 +134,10 @@ public enum AgentTurnError: Error, Sendable, Equatable, CustomStringConvertible 
             return "The agent stopped responding"
         case .agentReportedError(let message):
             return message
+        case .usageLimitReached(let message):
+            return "Usage limit reached: \(message)"
+        case .forbiddenAgentActivity(let description):
+            return description
         case .processExited(let exitReport):
             return exitReport.description
         case .harnessUnavailable(let failure):
