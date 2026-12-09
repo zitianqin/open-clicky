@@ -4,8 +4,9 @@ import Foundation
 import os
 
 // What an agent CLI child process reports, in order. `exited` is always the last event
-// and only arrives after every stdout line has been delivered, so a final `result` line
-// can never be overtaken by the exit.
+// and only arrives after every stdout line has been delivered and stderr has been read
+// to its end, so a final `result` line can never be overtaken by the exit, and the
+// report holds everything the child wrote to stderr.
 enum AgentProcessEvent: Sendable, Equatable {
     case standardOutputLine(String)
     case exited(AgentProcessExitReport)
@@ -83,7 +84,7 @@ final class AgentProcess: Sendable {
         let (events, eventsContinuation) = AsyncStream.makeStream(of: AgentProcessEvent.self)
         self.events = events
 
-        Self.startDrainingStandardError(
+        let standardErrorDraining = Self.startDrainingStandardError(
             from: spawnedChildProcess.standardErrorReader,
             into: standardErrorRingBuffer
         )
@@ -91,6 +92,7 @@ final class AgentProcess: Sendable {
             generation: generation,
             spawnedChildProcess: spawnedChildProcess,
             standardErrorRingBuffer: standardErrorRingBuffer,
+            standardErrorDraining: standardErrorDraining,
             eventsContinuation: eventsContinuation
         )
     }
@@ -194,10 +196,12 @@ final class AgentProcess: Sendable {
         await spawnedChildProcess.waitForExit()
     }
 
+    // Returns the reading task, which ends once the child's stderr is closed: awaiting it
+    // means every line the child wrote is in the ring buffer.
     private static func startDrainingStandardError(
         from standardErrorReader: FileHandle,
         into standardErrorRingBuffer: StandardErrorRingBuffer
-    ) {
+    ) -> Task<Void, Never> {
         Task.detached {
             do {
                 for try await standardErrorLine in NewlineDelimitedLines(chunks: PipeChunks.chunks(from: standardErrorReader)) {
@@ -213,6 +217,7 @@ final class AgentProcess: Sendable {
         generation: Int,
         spawnedChildProcess: SpawnedChildProcess,
         standardErrorRingBuffer: StandardErrorRingBuffer,
+        standardErrorDraining: Task<Void, Never>,
         eventsContinuation: AsyncStream<AgentProcessEvent>.Continuation
     ) {
         Task.detached {
@@ -221,11 +226,14 @@ final class AgentProcess: Sendable {
                     eventsContinuation.yield(.standardOutputLine(standardOutputLine))
                 }
             } catch {
-                // The exit below still arrives (stalls are caught by the owner's watchdog),
-                // so the failure is recorded alongside it rather than raised separately.
+                // The exit below still arrives once the child has exited, so the failure
+                // is recorded alongside it rather than raised separately.
                 standardErrorRingBuffer.append("OpenClicky couldn't read agent stdout: \(error.localizedDescription)\n")
             }
             let exitStatus = await spawnedChildProcess.waitForExit()
+            // stderr is a separate pipe, read by its own task: without waiting for it, the
+            // report could miss the child's last words (the reason it crashed).
+            await standardErrorDraining.value
             eventsContinuation.yield(.exited(AgentProcessExitReport(
                 generation: generation,
                 exitStatus: exitStatus,
