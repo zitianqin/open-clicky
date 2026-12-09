@@ -1,13 +1,38 @@
 import Foundation
 
-// Which conversation a job's turn runs in. A Claude job's session id is its own UUID
-// (`JobRecord.claudeSessionID`): the first turn creates the session under that id, and
-// every later turn resumes it.
-public enum ClaudeJobTurn: Sendable, Hashable {
-    // The job's first turn: the brief, in a new session.
+// What one turn of a job sends its agent. Agent-neutral: a Claude job and a Codex job
+// run the same kinds of turn.
+public enum JobTurn: Codable, Sendable, Hashable {
+    // The job's first turn: the brief.
     case initialBrief
-    // A later turn (a follow-up or Resume) in the existing session.
+    // A later turn (a follow-up or Resume) in the job's existing conversation.
     case followUp(message: String)
+}
+
+// The tools a Claude job's session has. Each is named in `--tools` one by one:
+// `--tools default` brings subagents, skills, cron and worktree tools, and leaves the
+// plan tools out (FINDINGS §1).
+enum ClaudeJobToolName: String, CaseIterable, Sendable {
+    // File work, confined to the job folder by `--restricted`; Glob and Grep refuse an
+    // outside path too (FINDINGS §10).
+    case read = "Read"
+    case write = "Write"
+    case edit = "Edit"
+    case glob = "Glob"
+    case grep = "Grep"
+    // Research. Every call asks the user first (FINDINGS §10). WebFetch would be an
+    // exfiltration path next to a shell, which is why there is no Bash (plan revision 6).
+    case webFetch = "WebFetch"
+    case webSearch = "WebSearch"
+    // The plan the card shows.
+    case taskCreate = "TaskCreate"
+    case taskUpdate = "TaskUpdate"
+    case taskList = "TaskList"
+    // Not requested: the CLI adds it for `--json-schema`, and the model answers through it.
+    case structuredOutput = "StructuredOutput"
+
+    // The tools named in `--tools`.
+    static let requestedTools = allCases.filter { $0 != .structuredOutput }
 }
 
 enum ClaudeJobLaunchError: Error, Hashable, Sendable, CustomStringConvertible {
@@ -26,20 +51,9 @@ enum ClaudeJobLaunchError: Error, Hashable, Sendable, CustomStringConvertible {
 // so every flag can be tested without a CLI. Each flag below was measured on Claude Code
 // 2.1.340 in stage 0 (Tests/OpenClickyCoreTests/Fixtures/Jobs/FINDINGS.md).
 enum ClaudeJobLaunchArguments {
-    // The tools a job may use, named one by one: `--tools default` brings subagents,
-    // skills, cron and worktree tools, and leaves the plan tools out (FINDINGS §1).
-    // - Read, Write, Edit, Glob, Grep: file work, confined to the job folder by
-    //   `--restricted`.
-    // - WebFetch, WebSearch: research. WebFetch would be an exfiltration path next to a
-    //   shell, which is why Bash is not here (M1 has no shell; plan revision 6).
-    // - TaskCreate, TaskUpdate, TaskList: the plan the card shows.
-    static let requestedToolNames = ["Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "TaskCreate", "TaskUpdate", "TaskList"]
-
-    // The tool the CLI adds when `--json-schema` is passed; the model answers through it.
-    static let structuredOutputToolName = "StructuredOutput"
-
     // In-folder edits run without asking; `--restricted` refuses anything outside the
-    // folder outright (FINDINGS §2), so the only prompts left reach the host.
+    // folder outright (FINDINGS §2). What is left (WebFetch, WebSearch) asks the host
+    // on every call: nothing is pre-allowed, and no answer covers a later call.
     static let permissionMode = "acceptEdits"
 
     // The hidden flag that routes permission prompts to the host as `can_use_tool`
@@ -53,29 +67,17 @@ enum ClaudeJobLaunchArguments {
     static let optionalInheritedEnvironmentVariableNames = ["LANG"]
     static let temporaryDirectoryEnvironmentVariableName = "TMPDIR"
 
-    static func arguments(for jobRecord: JobRecord, turn: ClaudeJobTurn) -> [String] {
-        let sessionArguments: [String]
-        switch turn {
-        case .initialBrief:
-            sessionArguments = ["--session-id", jobRecord.claudeSessionID]
-        case .followUp:
-            sessionArguments = ["--resume", jobRecord.claudeSessionID]
-        }
+    // The turn's command line. The session id is the job's own: `--session-id` creates
+    // the conversation under it until the CLI has saved one (`claudeSessionEstablished`),
+    // and `--resume` continues it after.
+    static func arguments(for jobRecord: JobRecord) -> [String] {
+        let sessionArguments = jobRecord.claudeSessionEstablished
+            ? ["--resume", jobRecord.claudeSessionID]
+            : ["--session-id", jobRecord.claudeSessionID]
         // An empty model leaves the choice to the CLI's own default.
         let modelArguments = jobRecord.modelIdentifier.isEmpty ? [] : ["--model", jobRecord.modelIdentifier]
-        return [
-            "-p",
-            "--input-format", "stream-json",
-            "--output-format", "stream-json",
-            // Print mode only emits stream-json output with --verbose.
-            "--verbose",
-            // No hooks or customisation from the user's setup. `--restricted` is what
-            // also keeps the user's plugins and settings files out (FINDINGS §2).
-            "--safe-mode",
-            "--restricted",
-            "--strict-mcp-config",
-            "--disable-slash-commands",
-            "--tools", requestedToolNames.joined(separator: ","),
+        return ClaudeLockdownArguments.arguments + [
+            "--tools", ClaudeJobToolName.requestedTools.map(\.rawValue).joined(separator: ","),
             "--permission-mode", permissionMode,
             "--permission-prompt-tool", permissionPromptToolValue,
             // Passed again on every turn: it holds every turn and after a resume (FINDINGS §5).
@@ -105,12 +107,14 @@ enum ClaudeJobLaunchArguments {
     }
 
     // The text the turn sends: the brief on the first turn, the user's message after.
-    static func turnText(for turn: ClaudeJobTurn, brief: String) -> String {
+    // A follow-up in a conversation the CLI never saved (the first turn ended before
+    // the model answered) starts that conversation afresh, so it carries the brief too.
+    static func turnText(for turn: JobTurn, of jobRecord: JobRecord) -> String {
         switch turn {
         case .initialBrief:
-            return brief
+            return jobRecord.brief
         case .followUp(let message):
-            return message
+            return jobRecord.claudeSessionEstablished ? message : jobRecord.brief + "\n\n" + message
         }
     }
 

@@ -16,10 +16,14 @@ public struct JobPlanStep: Codable, Hashable, Sendable {
 
     public let text: String
     public let status: Status
+    // The id Claude's TaskCreate gave the task, which a later TaskUpdate names, in this
+    // turn or a later one. Nil for Codex, whose plan arrives whole each time.
+    public let claudeTaskID: String?
 
-    public init(text: String, status: Status) {
+    public init(text: String, status: Status, claudeTaskID: String?) {
         self.text = text
         self.status = status
+        self.claudeTaskID = claudeTaskID
     }
 }
 
@@ -107,9 +111,26 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public let createdAt: Date
     public private(set) var updatedAt: Date
     // What Codex's `thread/resume` needs; nil until `thread/start` returns it. Claude jobs
-    // never set it: their session id is derived (`claudeSessionID`).
+    // never set it: they use `claudeSessionID`.
     public var codexThreadID: String?
+    // The Claude Code session the job's turns run in: `--session-id <this>` until the
+    // CLI has saved the conversation, `--resume <this>` after. Starts as the job's own
+    // UUID, lowercase as Claude reports it back in `session_id`. A turn that ends before
+    // the model's first answer leaves an id that can neither be resumed ("No
+    // conversation found") nor created again ("already in use"), measured in FINDINGS
+    // §11, so a follow-up to such a turn starts under a new id (`ClaudeJobSession`).
+    public internal(set) var claudeSessionID: String
+    // Whether the CLI has saved the conversation under `claudeSessionID`, so the next
+    // turn can resume it: set once a turn's model has answered (its first `assistant`
+    // event or its `result`). `system/init` comes too early: the session file then holds
+    // no conversation yet (FINDINGS §11).
+    public internal(set) var claudeSessionEstablished: Bool
     public internal(set) var sessionProcess: JobSessionProcess?
+    // The turn waiting for a running-job slot, kept on disk so a queued job survives a
+    // relaunch. Only set while the job is queued: a new job waits with its brief, and a
+    // follow-up or Resume sets its message after `resumeRequested`. Any event that moves
+    // the job out of queued (the slot grant that starts the turn, a cancel) clears it.
+    public var pendingTurn: JobTurn?
     public var planSteps: [JobPlanStep]
     public var latestFinalMessage: JobFinalMessage?
     public var usage: JobUsage?
@@ -134,18 +155,14 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.createdAt = createdAt
         updatedAt = createdAt
         codexThreadID = nil
+        claudeSessionID = id.uuid.uuidString.lowercased()
+        claudeSessionEstablished = false
         sessionProcess = nil
+        pendingTurn = .initialBrief
         planSteps = []
         latestFinalMessage = nil
         usage = nil
         isDismissed = false
-    }
-
-    // A Claude job runs with `--session-id <this>` on its first turn and `--resume <this>`
-    // after, so its session id is the job's own UUID and never stored separately.
-    // Lowercase, as Claude reports it back in `session_id`.
-    public var claudeSessionID: String {
-        id.uuid.uuidString.lowercased()
     }
 
     // The job's folder name inside the agent folder. Derived, never stored, so an edited
@@ -164,15 +181,22 @@ public struct JobRecord: Codable, Hashable, Sendable {
     }
 
     public mutating func applyLifecycleEvent(_ event: JobLifecycleEvent, at eventDate: Date) throws(JobLifecycleTransitionError) {
-        lifecycleState = try lifecycleState.applying(event)
-        updatedAt = eventDate
+        setLifecycleState(try lifecycleState.applying(event), at: eventDate)
     }
 
     // Used by launch recovery; see `JobLifecycleState.recoveredAfterAppLaunch`.
     mutating func recoverLifecycleStateAfterAppLaunch(agentProcessMayBeUntracked: Bool, at recoveryDate: Date) {
         let recoveredLifecycleState = lifecycleState.recoveredAfterAppLaunch(agentProcessMayBeUntracked: agentProcessMayBeUntracked)
         guard recoveredLifecycleState != lifecycleState else { return }
-        lifecycleState = recoveredLifecycleState
-        updatedAt = recoveryDate
+        setLifecycleState(recoveredLifecycleState, at: recoveryDate)
+    }
+
+    // The one place the state changes, so a pending turn never outlives the queue.
+    private mutating func setLifecycleState(_ newLifecycleState: JobLifecycleState, at changeDate: Date) {
+        lifecycleState = newLifecycleState
+        if newLifecycleState != .queued {
+            pendingTurn = nil
+        }
+        updatedAt = changeDate
     }
 }

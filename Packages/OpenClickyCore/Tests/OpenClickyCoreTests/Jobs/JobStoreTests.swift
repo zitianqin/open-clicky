@@ -82,7 +82,7 @@ struct JobStoreTests {
         jobRecord = try await store.update(jobRecord.id) { jobRecord in
             jobRecord.codexThreadID = "thread-1"
             jobRecord.isDismissed = true
-            jobRecord.planSteps = [JobPlanStep(text: "Find hotels", status: .inProgress)]
+            jobRecord.planSteps = [JobPlanStep(text: "Find hotels", status: .inProgress, claudeTaskID: "1")]
             jobRecord.usage = JobUsage(inputTokens: 10, outputTokens: 20, cachedInputTokens: 5, estimatedCostUSD: Decimal(string: "0.000320"))
             jobRecord.latestFinalMessage = JobFinalMessage(spokenSummary: "Done.", details: "Three days.", outputFiles: ["output/plan.md"])
         }
@@ -535,5 +535,90 @@ struct JobStoreTests {
             processGroupID: thisProcessIdentity.processGroupID
         )
         #expect(!SystemJobProcessLivenessChecker().isProcessRunning(sameIDOtherStartTime))
+    }
+
+    // Regression: a create whose save failed left the job in memory, so it showed in the
+    // list and the chat's recall, then vanished at the next launch.
+    @Test func aCreateThatCantBeSavedLeavesNoJob() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        let jobRecord = try makeRecord(in: temporaryFolderURL)
+        let store = makeStore(in: temporaryFolderURL)
+        let storeRootURL = temporaryFolderURL.appending(path: "store", directoryHint: .isDirectory)
+        let readAndListOnlyPermissions: Int16 = 0o500
+        let fullOwnerPermissions: Int16 = 0o700
+        try FileManager.default.createDirectory(at: storeRootURL, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: readAndListOnlyPermissions], ofItemAtPath: storeRootURL.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: fullOwnerPermissions], ofItemAtPath: storeRootURL.path)
+            try? FileManager.default.removeItem(at: temporaryFolderURL)
+        }
+
+        do {
+            try await store.create(jobRecord)
+            Issue.record("Saving into a read-only folder should fail")
+        } catch {
+            guard case .saveFailed(let failedJobID, _) = error else {
+                Issue.record("Expected saveFailed, got \(error)")
+                return
+            }
+            #expect(failedJobID == jobRecord.id)
+        }
+        #expect(await store.record(for: jobRecord.id) == nil)
+        #expect(await store.recordsMostRecentFirst().isEmpty)
+    }
+
+    // The invariant that keeps a job from editing its own record: a job folder holding
+    // the store is never handed out, however the store's path is spelled.
+    @Test func workspaceHoldingTheStoreIsRefused() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
+        let jobID = JobID(uuid: UUID())
+        let workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: "Trip plan", inAgentFolder: agentFolderURL(in: temporaryFolderURL))
+        // Through a link and in other letter case: still the job folder.
+        let linkToAgentFolderURL = temporaryFolderURL.appending(path: "link-to-agent")
+        try FileManager.default.createSymbolicLink(at: linkToAgentFolderURL, withDestinationURL: agentFolderURL(in: temporaryFolderURL))
+        let storeRootURL = linkToAgentFolderURL
+            .appending(path: workspace.folderURL.lastPathComponent.uppercased(), directoryHint: .isDirectory)
+            .appending(path: "store", directoryHint: .isDirectory)
+        let store = JobStore(rootDirectoryURL: storeRootURL, agentFolderURL: agentFolderURL(in: temporaryFolderURL))
+        try await store.create(JobRecord(id: jobID, title: "Trip plan", brief: "b", agentKind: .claudeCode, modelIdentifier: "sonnet", createdAt: creationDate))
+
+        await #expect(throws: JobStoreError.storeFolderInsideWorkspace(workspacePath: workspace.folderURL.path)) {
+            try await store.workspace(for: jobID)
+        }
+    }
+
+    @Test func containmentResolvesLinksAndIgnoresCase() throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
+        let jobFolderURL = temporaryFolderURL.appending(path: "job", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: jobFolderURL.appending(path: "store"), withIntermediateDirectories: true)
+        let linkToJobFolderURL = temporaryFolderURL.appending(path: "link")
+        try FileManager.default.createSymbolicLink(at: linkToJobFolderURL, withDestinationURL: jobFolderURL)
+
+        #expect(JobStore.isItem(at: linkToJobFolderURL.appending(path: "store"), insideFolder: jobFolderURL))
+        #expect(JobStore.isItem(at: jobFolderURL, insideFolder: jobFolderURL))
+        #expect(JobStore.isItem(at: temporaryFolderURL.appending(path: "JOB/store"), insideFolder: jobFolderURL))
+        #expect(!JobStore.isItem(at: temporaryFolderURL.appending(path: "jobs-store"), insideFolder: jobFolderURL))
+        // A sibling whose name starts the same isn't inside.
+        #expect(!JobStore.isItem(at: temporaryFolderURL.appending(path: "job-store"), insideFolder: jobFolderURL))
+    }
+
+    // A queued job's turn is kept on disk, so it survives a relaunch; once the job
+    // leaves the queue the turn is gone.
+    @Test func pendingTurnSurvivesARelaunchAndClearsWhenTheTurnStarts() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
+        let jobRecord = try makeRecord(in: temporaryFolderURL)
+        #expect(jobRecord.pendingTurn == .initialBrief)
+        let store = makeStore(in: temporaryFolderURL)
+        try await store.create(jobRecord)
+        try await store.update(jobRecord.id) { jobRecord in jobRecord.pendingTurn = .followUp(message: "Add a day.") }
+
+        let relaunchedStore = makeStore(in: temporaryFolderURL)
+        #expect(try await relaunchedStore.loadRecordsFromDisk().isEmpty)
+        #expect(await relaunchedStore.record(for: jobRecord.id)?.pendingTurn == .followUp(message: "Add a day."))
+        let startingRecord = try await relaunchedStore.applyLifecycleEvent(.slotGranted, to: jobRecord.id, at: creationDate)
+        #expect(startingRecord.pendingTurn == nil)
     }
 }

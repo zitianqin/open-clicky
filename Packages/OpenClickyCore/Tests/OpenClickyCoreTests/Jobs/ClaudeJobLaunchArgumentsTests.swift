@@ -18,15 +18,21 @@ struct ClaudeJobLaunchArgumentsTests {
         return arguments[flagIndex + 1]
     }
 
+    private var establishedJobRecord: JobRecord {
+        var establishedJobRecord = jobRecord
+        establishedJobRecord.claudeSessionEstablished = true
+        return establishedJobRecord
+    }
+
     @Test func firstTurnCreatesTheSessionUnderTheJobsOwnID() {
-        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, turn: .initialBrief)
+        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord)
         #expect(value(of: "--session-id", in: arguments) == "6f9619ff-8b86-d011-b42d-00c04fc964ff")
         #expect(!arguments.contains("--resume"))
         #expect(value(of: "--model", in: arguments) == "haiku")
     }
 
-    @Test func followUpResumesTheSessionWithTheSchemaAgain() {
-        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, turn: .followUp(message: "Add a fourth day."))
+    @Test func establishedSessionIsResumedWithTheSchemaAgain() {
+        let arguments = ClaudeJobLaunchArguments.arguments(for: establishedJobRecord)
         #expect(value(of: "--resume", in: arguments) == jobRecord.claudeSessionID)
         #expect(!arguments.contains("--session-id"))
         #expect(value(of: "--json-schema", in: arguments) == ClaudeJobLaunchArguments.finalMessageSchemaJSON)
@@ -35,26 +41,35 @@ struct ClaudeJobLaunchArgumentsTests {
     // The measured lockdown: restricted file tools, named tools only (never `default`,
     // never Bash), in-folder edits allowed, approvals over stdio.
     @Test func lockdownFlagsAreTheMeasuredOnes() {
-        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, turn: .initialBrief)
-        #expect(Array(arguments.prefix(7)) == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode"])
-        for flag in ["--restricted", "--strict-mcp-config", "--disable-slash-commands"] {
-            #expect(arguments.contains(flag))
-        }
+        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord)
+        #expect(Array(arguments.prefix(ClaudeLockdownArguments.arguments.count)) == ClaudeLockdownArguments.arguments)
         #expect(value(of: "--tools", in: arguments) == "Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,TaskCreate,TaskUpdate,TaskList")
         #expect(value(of: "--permission-mode", in: arguments) == "acceptEdits")
         #expect(value(of: "--permission-prompt-tool", in: arguments) == "stdio")
         #expect(value(of: "--append-system-prompt", in: arguments) == ClaudeJobLaunchArguments.jobInstructions)
         #expect(!arguments.contains("--include-partial-messages"))
+        // Nothing is pre-allowed: WebFetch and WebSearch ask every time.
+        #expect(!arguments.contains("--allowedTools"))
+    }
+
+    @Test func sharedLockdownFlagsKeepTheUsersSetupOut() {
+        #expect(ClaudeLockdownArguments.arguments == [
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--safe-mode", "--restricted", "--strict-mcp-config", "--disable-slash-commands",
+        ])
     }
 
     @Test func emptyModelLeavesTheChoiceToTheCLI() {
         let defaultModelRecord = JobRecord(id: jobRecord.id, title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", createdAt: .now)
-        #expect(!ClaudeJobLaunchArguments.arguments(for: defaultModelRecord, turn: .initialBrief).contains("--model"))
+        #expect(!ClaudeJobLaunchArguments.arguments(for: defaultModelRecord).contains("--model"))
     }
 
+    // A follow-up to a conversation the CLI never saved carries the brief, since the
+    // model never saw it.
     @Test func turnTextIsTheBriefFirstAndTheMessageAfter() {
-        #expect(ClaudeJobLaunchArguments.turnText(for: .initialBrief, brief: jobRecord.brief) == jobRecord.brief)
-        #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), brief: jobRecord.brief) == "More.")
+        #expect(ClaudeJobLaunchArguments.turnText(for: .initialBrief, of: jobRecord) == jobRecord.brief)
+        #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: establishedJobRecord) == "More.")
+        #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: jobRecord) == jobRecord.brief + "\n\nMore.")
     }
 
     // Nothing from the user's shell beyond the allowlist reaches a job; its TMPDIR is the

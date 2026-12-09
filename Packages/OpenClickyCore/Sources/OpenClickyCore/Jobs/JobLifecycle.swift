@@ -163,9 +163,12 @@ extension JobLifecycleState {
             let stillPendingApprovalRequests = pendingApprovalRequests.filter { $0.requestID != answeredRequestID }
             return stillPendingApprovalRequests.isEmpty ? .running : .needsYou(pendingApprovalRequests: stillPendingApprovalRequests)
 
-        // A turn can only complete once it has started; starting can still fail.
+        // A turn can only complete once it has started; starting can still fail, or be
+        // stopped by OpenClicky quitting before anything was spawned.
         case (.starting, .turnFinished(.failed(let failureReason))):
             return .finished(outcome: .failed(reason: failureReason))
+        case (.starting, .turnFinished(.interrupted(let interruptionReason))):
+            return .finished(outcome: .interrupted(reason: interruptionReason))
         case (.running, .turnFinished(let outcome)), (.needsYou, .turnFinished(let outcome)):
             return .finished(outcome: outcome)
         // A failure that rules out resuming (the folder is gone, the record couldn't be

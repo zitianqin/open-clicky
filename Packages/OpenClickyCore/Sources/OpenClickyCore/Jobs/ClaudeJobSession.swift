@@ -8,10 +8,13 @@ public enum JobSessionUpdate: Sendable, Equatable {
     case recordChanged(JobRecord)
     // One line about what the agent is doing now.
     case activityChanged(String)
+    // Stream-only, like the activity line: not kept in the record, so the app shows it
+    // for this turn and it is gone after a relaunch.
     // Tools the job asked for that this CLI doesn't have (it drops unknown names
     // silently); the job runs without them.
     case requestedToolsUnavailable(toolNames: [String])
-    // Tool calls the CLI refused this turn: outside the job folder, or denied by the user.
+    // Stream-only too. Tool calls the CLI refused this turn: outside the job folder, or
+    // denied by the user.
     case toolUsesRefused([JobRefusedToolUse])
 }
 
@@ -19,6 +22,8 @@ public enum JobSessionUpdate: Sendable, Equatable {
 public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConvertible {
     case alreadyRun
     case notAClaudeCodeJob(JobID)
+    // The queued job has no `pendingTurn` to run.
+    case noPendingTurn(JobID)
     // No pending request has this id (already answered, or never asked).
     case unknownApprovalRequest(requestID: String)
     case store(JobStoreError)
@@ -29,6 +34,8 @@ public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConver
             return "This job session has already run its turn"
         case .notAClaudeCodeJob(let jobID):
             return "Job \(jobID.shortID) isn't a Claude Code job"
+        case .noPendingTurn(let jobID):
+            return "Job \(jobID.shortID) has no turn waiting to run"
         case .unknownApprovalRequest(let requestID):
             return "The job isn't waiting on approval request \(requestID)"
         case .store(let storeError):
@@ -37,10 +44,11 @@ public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConver
     }
 }
 
-// Runs one turn of a background job on the user's Claude Code CLI: the brief in a new
-// session, or a follow-up in the existing one. One process per turn: it is spawned for
-// the turn and exits once the turn's `result` has arrived, so a job that isn't working
-// has no process. Every state change goes through `JobStore`:
+// Runs one turn of a background job on the user's Claude Code CLI: the record's
+// `pendingTurn`, the brief in a new session or a follow-up in the existing one. One
+// process per turn: it is spawned for the turn and exits once the turn's `result` has
+// arrived, so a job that isn't working has no process. Every state change goes through
+// `JobStore`:
 //
 //   run(): slotGranted → starting → claimSession → spawn → recordSessionProcess →
 //          sessionStarted (running) → events… → result → stdin closed → exit →
@@ -51,26 +59,28 @@ public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConver
 // `answerApproval`. Cancel denies what is pending and interrupts the turn, then waits
 // for the turn's own terminal `result` (closing stdin would only let the turn finish).
 // Nothing here is timed: if the CLI ignores the interrupt, the user's Force stop ends
-// its process group.
+// its process group. Only quitting the app (`stopForAppQuit`) escalates on its own.
+//
+// Fail closed: nothing the session does (a tool call, its result, an approval request,
+// a finished turn) is accepted before `system/init` has shown the locked-down session
+// that was asked for: the permission mode, the tools, the session id and the folder.
 public actor ClaudeJobSession {
     public struct Configuration: Sendable {
         public var executableURL: URL
         // The environment the CLI was found with (`AgentExecutableResolution.found`). Only
         // PATH, HOME, USER and LANG are passed on (`ClaudeJobLaunchArguments`).
         public var resolvedEnvironment: [String: String]
-        // The `JobStore`'s root folder. Checked before every spawn to be outside the job
-        // folder, the only folder the job's CLI can write.
-        public var jobStoreRootDirectoryURL: URL
 
-        public init(executableURL: URL, resolvedEnvironment: [String: String], jobStoreRootDirectoryURL: URL) {
+        public init(executableURL: URL, resolvedEnvironment: [String: String]) {
             self.executableURL = executableURL
             self.resolvedEnvironment = resolvedEnvironment
-            self.jobStoreRootDirectoryURL = jobStoreRootDirectoryURL
         }
     }
 
     // The message a pending approval is denied with when the user cancels the job.
     static let cancelledApprovalDenialMessage = "The user cancelled this job."
+    // The message a pending approval is denied with when OpenClicky quits.
+    static let quittingApprovalDenialMessage = "OpenClicky is quitting; the job will continue later."
     // The reply to a control request jobs don't model.
     static let unsupportedControlRequestMessage = "OpenClicky doesn't support this request in background jobs."
     // A session runs exactly one process, so its events never need telling apart from a
@@ -81,7 +91,6 @@ public actor ClaudeJobSession {
     private let updatesContinuation: AsyncStream<JobSessionUpdate>.Continuation
 
     private let jobID: JobID
-    private let turn: ClaudeJobTurn
     private let store: JobStore
     private let configuration: Configuration
 
@@ -89,30 +98,43 @@ public actor ClaudeJobSession {
     // Set from the spawn until the process exits; the turn's message is sent right after
     // the spawn, so a process here has its turn.
     private var agentProcess: AgentProcess?
+    // What `system/init` must report, known once the launch is prepared.
+    private var expectedSessionStart: ExpectedSessionStart?
+    // Whether `system/init` has shown the session asked for. Until then the session may
+    // not act (see `ClaudeJobStreamEvent.showsTheSessionActing`).
+    private var isLockdownVerified = false
+    // Whether the record says the CLI has saved the conversation (`JobRecord`).
+    private var isClaudeSessionEstablished = false
     // The approvals waiting on the user, kept to echo their input in an allow.
     private var pendingApprovalRequestsByID: [String: JobApprovalRequest] = [:]
     // The turn's outcome once it is known (its `result`, a lockdown violation, a record
-    // that couldn't be saved); applied after the process has exited.
+    // that couldn't be saved, a quit); applied after the process has exited.
     private var decidedTurnOutcome: JobOutcome?
+    // Set once the turn's `result` has arrived (stdin is then closed: nothing more can
+    // be sent), or the process is being ended for a failure (its output no longer counts).
+    private var hasTurnResultArrived = false
+    private var isProcessBeingStopped = false
+    private var hasSentInterrupt = false
+    private var isQuitRequested = false
     // Why the last unreadable output line couldn't be decoded, for the failure detail if
     // the turn then ends without a result.
     private var lastOutputDecodingFailure: String?
-    private var progressTracker = ClaudeJobProgressTracker()
+    private var progressTracker = ClaudeJobProgressTracker(planSteps: [])
 
     private static let logger = Logger(subsystem: "com.openclicky.core", category: "ClaudeJobSession")
 
     // `updates` has a single consumer.
-    public init(jobID: JobID, turn: ClaudeJobTurn, store: JobStore, configuration: Configuration) {
+    public init(jobID: JobID, store: JobStore, configuration: Configuration) {
         self.jobID = jobID
-        self.turn = turn
         self.store = store
         self.configuration = configuration
         (updates, updatesContinuation) = AsyncStream.makeStream(of: JobSessionUpdate.self)
     }
 
-    // Runs the turn to its end: returns once the process has exited and the record holds
-    // the outcome. Throws only for misuse (a job that isn't queued, run twice); a job that
-    // fails is reported through its record.
+    // Runs the record's pending turn to its end: returns once the process has exited and
+    // the record holds the outcome. Throws only for misuse (a job that isn't a queued
+    // Claude job with a turn waiting, run twice); a job that fails is reported through
+    // its record.
     public func run() async throws(ClaudeJobSessionError) {
         guard !hasRun else { throw .alreadyRun }
         hasRun = true
@@ -124,23 +146,42 @@ public actor ClaudeJobSession {
         guard queuedJobRecord.agentKind == .claudeCode else {
             throw .notAClaudeCodeJob(jobID)
         }
+        guard let turn = queuedJobRecord.pendingTurn else {
+            throw .noPendingTurn(jobID)
+        }
+        let startingJobRecord: JobRecord
         do {
-            publish(try await store.applyLifecycleEvent(.slotGranted, to: jobID, at: .now))
+            // Also clears the pending turn: it is this session's now.
+            startingJobRecord = try await store.applyLifecycleEvent(.slotGranted, to: jobID, at: .now)
+            publish(startingJobRecord)
         } catch {
             guard case .saveFailed(_, let detail) = error else { throw .store(error) }
             await finishTurn(with: .failed(reason: .recordSaveFailed(detail: detail)))
             return
         }
+        isClaudeSessionEstablished = startingJobRecord.claudeSessionEstablished
+        progressTracker = ClaudeJobProgressTracker(planSteps: startingJobRecord.planSteps)
 
-        guard let launch = await prepareLaunch(of: queuedJobRecord) else { return }
+        guard let launch = await prepareLaunch(of: startingJobRecord, turn: turn) else { return }
         do {
             try await store.claimSession(for: jobID)
         } catch {
-            await finishTurn(with: .failed(reason: Self.failureReason(forClaimError: error)))
+            await finishTurn(with: .failed(reason: Self.failureReason(forStoreError: error)))
             return
         }
-        // Cancel may have landed while the claim was being saved.
+        // A quit or a cancel may have landed while the claim was being saved. Nothing
+        // suspends from this check to the spawn, so a later one finds the process.
+        let isCancelling: Bool
         if case .cancelling? = await store.record(for: jobID)?.lifecycleState {
+            isCancelling = true
+        } else {
+            isCancelling = false
+        }
+        guard !isQuitRequested else {
+            await releaseSessionAndFinishTurn(defaultOutcome: .interrupted(reason: .appStoppedWhileAgentWasWorking))
+            return
+        }
+        guard !isCancelling else {
             await releaseSessionAndFinishTurn(defaultOutcome: .cancelled)
             return
         }
@@ -159,6 +200,7 @@ public actor ClaudeJobSession {
             return
         }
         agentProcess = launchedProcess
+        expectedSessionStart = launch.expectedSessionStart
         send(ClaudeStreamInputLine.userMessage(for: AgentTurnInput(userText: launch.turnText, images: [])))
         await recordSessionProcess(launchedProcess)
         await markSessionStarted()
@@ -210,15 +252,10 @@ public actor ClaudeJobSession {
         }
         publish(cancellingJobRecord)
         guard case .cancelling(let pendingApprovalRequestIDs, _) = cancellingJobRecord.lifecycleState else { return }
-        for pendingApprovalRequestID in pendingApprovalRequestIDs {
-            pendingApprovalRequestsByID[pendingApprovalRequestID] = nil
-            send(ClaudeJobControlResponseLine.deny(requestID: pendingApprovalRequestID, message: Self.cancelledApprovalDenialMessage))
-        }
-        // Once the turn's outcome is known its process is already on its way out, with
-        // nothing left to interrupt.
-        if agentProcess != nil, decidedTurnOutcome == nil {
-            send(ClaudeStreamInputLine.controlRequest(requestID: "openclicky-job-interrupt-\(UUID().uuidString)", subtype: .interrupt))
-        }
+        denyPendingApprovals(withIDs: pendingApprovalRequestIDs, message: Self.cancelledApprovalDenialMessage)
+        // Before the spawn there is nothing to interrupt: `run()` sees the cancel and
+        // spawns nothing, or `markSessionStarted` sees it and interrupts.
+        interruptTurn()
     }
 
     // The user's Force stop while cancelling: ends the CLI's process group. Pressing it
@@ -233,18 +270,41 @@ public actor ClaudeJobSession {
         agentProcess?.terminate()
     }
 
+    // OpenClicky is quitting: the turn ends as interrupted (resumable later). Pending
+    // approvals are denied, the turn is interrupted, and the process is shut down with
+    // `AgentProcess.shutDown()`'s bounded escalation (stdin closed, then SIGTERM, then
+    // SIGKILL), so a CLI that ignores all of it can't hold up the quit. A session still
+    // starting spawns nothing. Await `run()` to know the process is gone and the record
+    // holds the outcome.
+    public func stopForAppQuit() {
+        isQuitRequested = true
+        decideTurnOutcome(.interrupted(reason: .appStoppedWhileAgentWasWorking))
+        denyPendingApprovals(withIDs: pendingApprovalRequestsByID.keys.sorted(), message: Self.quittingApprovalDenialMessage)
+        interruptTurn()
+        agentProcess?.shutDown()
+    }
+
     // MARK: - Launch
+
+    // What `system/init` must report for the session to be the one asked for.
+    private struct ExpectedSessionStart {
+        let claudeSessionID: String
+        // The job folder with links resolved, as the CLI reports its cwd.
+        let workingDirectoryPath: String
+    }
 
     private struct Launch {
         let workspace: JobWorkspace
         let arguments: [String]
         let environment: [String: String]
         let turnText: String
+        let expectedSessionStart: ExpectedSessionStart
     }
 
     // Everything the spawn needs, checked. Fails the job (and returns nil) when the job
-    // folder is gone or unsafe, or the environment lacks what the CLI needs.
-    private func prepareLaunch(of jobRecord: JobRecord) async -> Launch? {
+    // folder is gone or unsafe (`JobStore.workspace(for:)` also refuses one holding the
+    // store), the environment lacks what the CLI needs, or a new session id can't be saved.
+    private func prepareLaunch(of startingJobRecord: JobRecord, turn: JobTurn) async -> Launch? {
         let workspace: JobWorkspace
         do {
             workspace = try await store.workspace(for: jobID)
@@ -256,11 +316,6 @@ public actor ClaudeJobSession {
             await finishTurn(with: .failed(reason: .workspaceFolderMissing(path: workspace.folderURL.path)))
             return nil
         }
-        // The invariant that keeps a job from editing its own record (see `JobRecord`).
-        guard !Self.isItem(at: configuration.jobStoreRootDirectoryURL, insideFolder: workspace.folderURL) else {
-            await finishTurn(with: .failed(reason: .couldNotStart(detail: "The jobs store folder is inside the job folder, where the agent could edit its own record")))
-            return nil
-        }
         let environment: [String: String]
         do {
             environment = try ClaudeJobLaunchArguments.environment(inheritingFrom: configuration.resolvedEnvironment, workspace: workspace)
@@ -268,27 +323,41 @@ public actor ClaudeJobSession {
             await finishTurn(with: .failed(reason: .couldNotStart(detail: error.description)))
             return nil
         }
+        var launchingJobRecord = startingJobRecord
+        // An earlier turn ended before the CLI saved its conversation, which leaves that
+        // session id unusable (see `JobRecord.claudeSessionID`).
+        if case .followUp = turn, !startingJobRecord.claudeSessionEstablished {
+            do {
+                launchingJobRecord = try await store.update(jobID) { jobRecord in
+                    jobRecord.claudeSessionID = UUID().uuidString.lowercased()
+                }
+                publish(launchingJobRecord)
+            } catch {
+                await finishTurn(with: .failed(reason: Self.failureReason(forStoreError: error)))
+                return nil
+            }
+        }
         return Launch(
             workspace: workspace,
-            arguments: ClaudeJobLaunchArguments.arguments(for: jobRecord, turn: turn),
+            arguments: ClaudeJobLaunchArguments.arguments(for: launchingJobRecord),
             environment: environment,
-            turnText: ClaudeJobLaunchArguments.turnText(for: turn, brief: jobRecord.brief)
+            turnText: ClaudeJobLaunchArguments.turnText(for: turn, of: launchingJobRecord),
+            expectedSessionStart: ExpectedSessionStart(
+                claudeSessionID: launchingJobRecord.claudeSessionID,
+                workingDirectoryPath: Self.comparablePath(of: workspace.folderURL)
+            )
         )
     }
 
-    // Whether `itemURL` is `folderURL` or anywhere beneath it, after resolving links in
-    // both, so a link can't hide one inside the other.
-    static func isItem(at itemURL: URL, insideFolder folderURL: URL) -> Bool {
-        let itemPathComponents = itemURL.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        let folderPathComponents = folderURL.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        return itemPathComponents.starts(with: folderPathComponents)
+    private static func comparablePath(of fileURL: URL) -> String {
+        fileURL.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    private static func failureReason(forClaimError claimError: JobStoreError) -> JobFailureReason {
-        if case .saveFailed(_, let detail) = claimError {
+    private static func failureReason(forStoreError storeError: JobStoreError) -> JobFailureReason {
+        if case .saveFailed(_, let detail) = storeError {
             return .recordSaveFailed(detail: detail)
         }
-        return .couldNotStart(detail: claimError.description)
+        return .couldNotStart(detail: storeError.description)
     }
 
     // Saves the process so a crash from here on leaves it findable. A process that has
@@ -306,9 +375,12 @@ public actor ClaudeJobSession {
         do {
             publish(try await store.applyLifecycleEvent(.sessionStarted, to: jobID, at: .now))
         } catch {
-            // Cancel landed while the process was being recorded: the job is already
-            // cancelling, and the interrupt is on its way.
-            if case .illegalTransition(.illegalTransition(from: .cancelling, event: .sessionStarted)) = error { return }
+            // Cancel landed after `run()` last looked: the job is already cancelling, and
+            // `cancel()` may have run before there was a process to interrupt.
+            if case .illegalTransition(.illegalTransition(from: .cancelling, event: .sessionStarted)) = error {
+                interruptTurn()
+                return
+            }
             await handleStoreFailure(error)
         }
     }
@@ -316,13 +388,17 @@ public actor ClaudeJobSession {
     // MARK: - Events
 
     private func handleOutputLine(_ line: String) async {
+        // A process being ended for a failure may still flush output; none of it counts.
+        guard !isProcessBeingStopped else { return }
         let streamEvent: ClaudeJobStreamEvent
         do {
             streamEvent = try ClaudeJobStreamEvent.decode(line: line)
         } catch {
-            // Decoding errors can quote the line, which may hold the user's words.
-            Self.logger.error("Skipping unreadable Claude Code job output: \(String(describing: error), privacy: .private)")
-            lastOutputDecodingFailure = String(describing: error)
+            handleUnreadableOutputLine(line, decodingError: error)
+            return
+        }
+        guard isLockdownVerified || !streamEvent.showsTheSessionActing else {
+            stopProcess(decidingOutcome: .failed(reason: .couldNotStart(detail: "Claude Code acted before reporting how its session started, so its lockdown couldn't be checked")))
             return
         }
 
@@ -338,6 +414,8 @@ public actor ClaudeJobSession {
         switch streamEvent {
         case .systemInitialization(let systemInitialization):
             checkLockdown(systemInitialization)
+        case .assistantMessage:
+            await markClaudeSessionEstablished()
         case .controlRequest(.canUseTool(let canUseToolRequest)):
             await requestApproval(canUseToolRequest.approvalRequest)
         case .controlRequest(.unsupported(let requestID, let subtype)):
@@ -346,20 +424,42 @@ public actor ClaudeJobSession {
         case .controlResponse(let controlResponse):
             // Interrupt acknowledgements need no action; the turn's `result` follows.
             if case .failure(let message) = controlResponse.outcome {
-                Self.logger.error("Claude Code rejected job control request \(controlResponse.requestID, privacy: .public): \(message, privacy: .public)")
+                Self.logger.error("Claude Code rejected job control request \(controlResponse.requestID, privacy: .public): \(message, privacy: .private)")
             }
         case .result(let turnResult):
+            // A result before init is an error from a turn that never started (its
+            // conversation was not touched); after init the model has run.
+            if isLockdownVerified {
+                await markClaudeSessionEstablished()
+            }
             await handleTurnResult(turnResult)
-        case .assistantMessage, .toolResults, .unknown:
+        case .toolResults, .unknown:
             break
         }
     }
 
+    // A line that isn't a readable event is skipped, unless it is the one telling the
+    // job how the session started (the lockdown can't be checked without it) or how the
+    // turn ended (its outcome can't be known): either fails the job.
+    private func handleUnreadableOutputLine(_ line: String, decodingError: any Error) {
+        // Decoding errors can quote the line, which may hold the user's words.
+        Self.logger.error("Unreadable Claude Code job output: \(String(describing: decodingError), privacy: .private)")
+        let lineKind = ClaudeJobStreamLineKind.of(line: line)
+        if lineKind?.isSystemInitialization == true {
+            stopProcess(decidingOutcome: .failed(reason: .couldNotStart(detail: "Claude Code's report of how its session started couldn't be read, so its lockdown couldn't be checked: \(decodingError)")))
+        } else if lineKind?.isTurnResult == true {
+            decideTurnOutcome(.failed(reason: .agentReportedError(message: "Claude Code's turn result couldn't be read: \(decodingError)")))
+            endTurnInput()
+        } else {
+            lastOutputDecodingFailure = String(describing: decodingError)
+        }
+    }
+
     // Fails closed when the session isn't the one asked for: a weaker permission mode or a
-    // tool nobody vetted (managed settings can change both). Missing tools are only
-    // reported, since the job can still work without them.
+    // tool nobody vetted (managed settings can change both), another session, or another
+    // folder. Missing tools are only reported, since the job can still work without them.
     private func checkLockdown(_ systemInitialization: ClaudeJobSystemInitialization) {
-        let expectedToolNames = ClaudeJobLaunchArguments.requestedToolNames + [ClaudeJobLaunchArguments.structuredOutputToolName]
+        let expectedToolNames = ClaudeJobToolName.allCases.map(\.rawValue)
         let unexpectedToolNames = systemInitialization.toolNames.filter { !expectedToolNames.contains($0) }
         let missingToolNames = expectedToolNames.filter { !systemInitialization.toolNames.contains($0) }
         if !missingToolNames.isEmpty {
@@ -372,11 +472,33 @@ public actor ClaudeJobSession {
         if !unexpectedToolNames.isEmpty {
             lockdownViolations.append("tools that weren't asked for: \(unexpectedToolNames.joined(separator: ", "))")
         }
-        guard !lockdownViolations.isEmpty else { return }
+        if let expectedSessionStart {
+            if systemInitialization.sessionID != expectedSessionStart.claudeSessionID {
+                lockdownViolations.append("session \(systemInitialization.sessionID) instead of \(expectedSessionStart.claudeSessionID)")
+            }
+            let reportedWorkingDirectoryPath = Self.comparablePath(of: URL(fileURLWithPath: systemInitialization.workingDirectoryPath, isDirectory: true))
+            if reportedWorkingDirectoryPath != expectedSessionStart.workingDirectoryPath {
+                lockdownViolations.append("working folder \(systemInitialization.workingDirectoryPath) instead of the job folder")
+            }
+        }
+        guard !lockdownViolations.isEmpty else {
+            isLockdownVerified = true
+            return
+        }
         stopProcess(decidingOutcome: .failed(reason: .couldNotStart(detail: "Claude Code started the job with \(lockdownViolations.joined(separator: "; "))")))
     }
 
+    // Records that the next turn can resume this conversation; once per job.
+    private func markClaudeSessionEstablished() async {
+        guard !isClaudeSessionEstablished else { return }
+        isClaudeSessionEstablished = true
+        await updateRecord { jobRecord in jobRecord.claudeSessionEstablished = true }
+    }
+
     private func requestApproval(_ approvalRequest: JobApprovalRequest) async {
+        // Quitting: stdin is closing and the process is on its way out, so nobody can
+        // answer, and nothing can be sent.
+        guard !isQuitRequested else { return }
         do {
             publish(try await store.applyLifecycleEvent(.approvalRequested(approvalRequest), to: jobID, at: .now))
             pendingApprovalRequestsByID[approvalRequest.requestID] = approvalRequest
@@ -421,10 +543,8 @@ public actor ClaudeJobSession {
                 jobRecord.latestFinalMessage = finalMessage
             }
         }
-        if decidedTurnOutcome == nil {
-            decidedTurnOutcome = turnOutcome
-        }
-        agentProcess?.closeStandardInput()
+        decideTurnOutcome(turnOutcome)
+        endTurnInput()
     }
 
     static func usage(_ earlierUsage: JobUsage?, adding turnUsage: JobUsage) -> JobUsage {
@@ -460,7 +580,7 @@ public actor ClaudeJobSession {
             if case .saveFailed(_, let detail) = error {
                 decidedTurnOutcome = .failed(reason: .recordSaveFailed(detail: detail))
             } else {
-                Self.logger.error("Releasing the session of job \(self.jobID.shortID.rawValue, privacy: .public) failed: \(error.description, privacy: .public)")
+                Self.logger.error("Releasing the session of job \(self.jobID.shortID.rawValue, privacy: .public) failed: \(error.description, privacy: .private)")
             }
         }
         await finishTurn(with: decidedTurnOutcome ?? defaultOutcome)
@@ -472,7 +592,7 @@ public actor ClaudeJobSession {
         } catch {
             // The outcome is kept in memory either way (that is what the card shows); a
             // record that couldn't be saved can only be reported.
-            Self.logger.error("Recording the outcome of job \(self.jobID.shortID.rawValue, privacy: .public) failed: \(error.description, privacy: .public)")
+            Self.logger.error("Recording the outcome of job \(self.jobID.shortID.rawValue, privacy: .public) failed: \(error.description, privacy: .private)")
             await publishRecordInMemory()
         }
     }
@@ -502,7 +622,7 @@ public actor ClaudeJobSession {
 
     private func handleStoreFailure(_ storeError: JobStoreError) async {
         guard case .saveFailed(_, let detail) = storeError else {
-            Self.logger.error("Job \(self.jobID.shortID.rawValue, privacy: .public) store change refused: \(storeError.description, privacy: .public)")
+            Self.logger.error("Job \(self.jobID.shortID.rawValue, privacy: .public) store change refused: \(storeError.description, privacy: .private)")
             return
         }
         await failBecauseRecordCouldNotBeSaved(detail: detail)
@@ -516,12 +636,18 @@ public actor ClaudeJobSession {
     }
 
     // Decides the turn's outcome and ends the process group; the exit then finishes the
-    // turn. The first decided outcome wins.
+    // turn, and nothing the process prints until then counts.
     private func stopProcess(decidingOutcome turnOutcome: JobOutcome) {
+        decideTurnOutcome(turnOutcome)
+        isProcessBeingStopped = true
+        agentProcess?.terminate()
+    }
+
+    // The first decided outcome wins: a result that arrived before a quit still counts.
+    private func decideTurnOutcome(_ turnOutcome: JobOutcome) {
         if decidedTurnOutcome == nil {
             decidedTurnOutcome = turnOutcome
         }
-        agentProcess?.terminate()
     }
 
     private func publishRecordInMemory() async {
@@ -534,6 +660,30 @@ public actor ClaudeJobSession {
     }
 
     // MARK: - Writing to the CLI
+
+    // Answers each pending approval with a deny, since an unanswered request leaves the
+    // CLI waiting.
+    private func denyPendingApprovals(withIDs pendingApprovalRequestIDs: [String], message: String) {
+        for pendingApprovalRequestID in pendingApprovalRequestIDs {
+            pendingApprovalRequestsByID[pendingApprovalRequestID] = nil
+            send(ClaudeJobControlResponseLine.deny(requestID: pendingApprovalRequestID, message: message))
+        }
+    }
+
+    // Sends the turn's interrupt, once, while there is a turn to interrupt: not before
+    // the spawn, nor after the result (the turn is over and stdin closed), nor while the
+    // process is being ended anyway.
+    private func interruptTurn() {
+        guard agentProcess != nil, !hasSentInterrupt, !hasTurnResultArrived, !isProcessBeingStopped else { return }
+        hasSentInterrupt = true
+        send(ClaudeStreamInputLine.controlRequest(requestID: "openclicky-job-interrupt-\(UUID().uuidString)", subtype: .interrupt))
+    }
+
+    // The turn is over: closing stdin lets the idle CLI exit.
+    private func endTurnInput() {
+        hasTurnResultArrived = true
+        agentProcess?.closeStandardInput()
+    }
 
     private func send(_ line: String) {
         guard let agentProcess else {
@@ -549,7 +699,7 @@ public actor ClaudeJobSession {
     // exit path, which fails the turn with the CLI's stderr (unless its result already
     // arrived).
     private func handleWriteFailure(_ writeError: any Error) {
-        Self.logger.error("Writing to job \(self.jobID.shortID.rawValue, privacy: .public)'s Claude Code failed: \(writeError.localizedDescription, privacy: .public)")
+        Self.logger.error("Writing to job \(self.jobID.shortID.rawValue, privacy: .public)'s Claude Code failed: \(writeError.localizedDescription, privacy: .private)")
         agentProcess?.terminate()
     }
 }

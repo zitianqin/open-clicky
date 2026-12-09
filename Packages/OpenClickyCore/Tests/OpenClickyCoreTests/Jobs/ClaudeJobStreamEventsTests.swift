@@ -16,6 +16,10 @@ struct ClaudeJobStreamEventsTests {
         "claude-concurrent-resume-b.transcript",
         "claude-json-schema-interrupt.transcript",
         "claude-json-schema-resume-new-process.transcript",
+        "claude-job-glob-grep-outside-refused.transcript",
+        "claude-job-webfetch-file-url.transcript",
+        "claude-job-webfetch-local-and-private-hosts.transcript",
+        "claude-job-webfetch-websearch-ask.transcript",
         "claude-json-schema-two-turns.transcript",
         "claude-permission-prompts-host-without-stdio-tool.transcript",
         "claude-permission-prompts-none-denials.transcript",
@@ -158,7 +162,7 @@ struct ClaudeJobStreamEventsTests {
 
     // The recorded plan run: two TaskCreates, a write in the folder, two TaskUpdates.
     @Test func planAndActivityFollowTheTaskTools() throws {
-        var progressTracker = ClaudeJobProgressTracker()
+        var progressTracker = ClaudeJobProgressTracker(planSteps: [])
         var planChanges: [[JobPlanStep]] = []
         var activityLines: [String] = []
         for event in try receivedEvents(in: "claude-restricted-write-outside-refused.transcript") {
@@ -171,10 +175,10 @@ struct ClaudeJobStreamEventsTests {
                 }
             }
         }
-        #expect(planChanges.first == [JobPlanStep(text: "write inside", status: .pending)])
+        #expect(planChanges.first == [JobPlanStep(text: "write inside", status: .pending, claudeTaskID: "1")])
         #expect(planChanges.last == [
-            JobPlanStep(text: "write inside", status: .completed),
-            JobPlanStep(text: "write outside", status: .completed),
+            JobPlanStep(text: "write inside", status: .completed, claudeTaskID: "1"),
+            JobPlanStep(text: "write outside", status: .completed, claudeTaskID: "2"),
         ])
         #expect(planChanges.count == 4)
         // Paths inside the job folder are shown relative to it; others in full.
@@ -187,8 +191,68 @@ struct ClaudeJobStreamEventsTests {
         #expect(activityLines.last?.hasPrefix("Only the inside write succeeded") == true)
     }
 
+    // A follow-up's tracker starts from the record's plan: a TaskUpdate for an earlier
+    // turn's task applies, and a new TaskCreate goes after the earlier tasks.
+    @Test func planCarriesOverFromEarlierTurns() {
+        var progressTracker = ClaudeJobProgressTracker(planSteps: [
+            JobPlanStep(text: "Find hotels", status: .inProgress, claudeTaskID: "1"),
+            JobPlanStep(text: "Book one", status: .pending, claudeTaskID: "2"),
+        ])
+        _ = progressTracker.changes(for: .assistantMessage(contentBlocks: [
+            .toolUse(ClaudeJobToolUse(toolUseID: "t1", toolName: "TaskUpdate", input: .object(["taskId": .string("1"), "status": .string("completed")]))),
+        ]))
+        _ = progressTracker.changes(for: .toolResults(ClaudeJobToolResults(toolResults: [.init(toolUseID: "t1", isError: false)], structuredToolResult: nil)))
+        let activityChanges = progressTracker.changes(for: .assistantMessage(contentBlocks: [
+            .toolUse(ClaudeJobToolUse(toolUseID: "t2", toolName: "TaskUpdate", input: .object(["taskId": .string("2"), "status": .string("in_progress")]))),
+        ]))
+        #expect(activityChanges == [.activityChanged("Working on: Book one")])
+        _ = progressTracker.changes(for: .toolResults(ClaudeJobToolResults(toolResults: [.init(toolUseID: "t2", isError: false)], structuredToolResult: nil)))
+        _ = progressTracker.changes(for: .assistantMessage(contentBlocks: [
+            .toolUse(ClaudeJobToolUse(toolUseID: "t3", toolName: "TaskCreate", input: .object(["subject": .string("Pack")]))),
+        ]))
+        let planChanges = progressTracker.changes(for: .toolResults(ClaudeJobToolResults(
+            toolResults: [.init(toolUseID: "t3", isError: false)],
+            structuredToolResult: .object(["task": .object(["id": .string("3"), "subject": .string("Pack")])])
+        )))
+        #expect(planChanges == [.planChanged([
+            JobPlanStep(text: "Find hotels", status: .completed, claudeTaskID: "1"),
+            JobPlanStep(text: "Book one", status: .inProgress, claudeTaskID: "2"),
+            JobPlanStep(text: "Pack", status: .pending, claudeTaskID: "3"),
+        ])])
+    }
+
+    // Measured (FINDINGS §10): WebFetch and WebSearch ask before every call, even a second
+    // fetch of the same site. The card shows WebFetch's URL in full, query included.
+    @Test func webToolsAskEveryTimeAndFetchesShowTheirURL() throws {
+        let approvalRequests = try receivedEvents(in: "claude-job-webfetch-local-and-private-hosts.transcript").compactMap { event -> JobApprovalRequest? in
+            guard case .controlRequest(.canUseTool(let canUseToolRequest)) = event else { return nil }
+            return canUseToolRequest.approvalRequest
+        }
+        #expect(approvalRequests.map(\.target) == [
+            .url("https://example.com"),
+            .url("https://example.com/?q=again"),
+            .url("http://127.0.0.1:1/"),
+            .url("http://192.168.0.1/"),
+        ])
+        let webSearchRequests = try receivedEvents(in: "claude-job-webfetch-websearch-ask.transcript").compactMap { event -> JobApprovalRequest? in
+            guard case .controlRequest(.canUseTool(let canUseToolRequest)) = event else { return nil }
+            return canUseToolRequest.approvalRequest
+        }
+        #expect(webSearchRequests.map(\.toolName) == ["WebFetch", "WebSearch"])
+        #expect(webSearchRequests.last?.target == .unspecified)
+    }
+
+    // Measured (FINDINGS §10): Glob and Grep refuse a path outside the job folder, with
+    // no prompt; the refusals are listed in the result.
+    @Test func globAndGrepOutsideTheFolderAreRefused() throws {
+        let events = try receivedEvents(in: "claude-job-glob-grep-outside-refused.transcript")
+        #expect(!events.contains { if case .controlRequest = $0 { true } else { false } })
+        let refusedToolNames = try #require(turnResults(in: "claude-job-glob-grep-outside-refused.transcript").first).refusedToolUses.map(\.toolName)
+        #expect(refusedToolNames == ["Glob", "Grep", "Grep"])
+    }
+
     @Test func failedTaskToolResultsLeaveThePlanUnchanged() throws {
-        var progressTracker = ClaudeJobProgressTracker()
+        var progressTracker = ClaudeJobProgressTracker(planSteps: [])
         _ = progressTracker.changes(for: .assistantMessage(contentBlocks: [.toolUse(ClaudeJobToolUse(
             toolUseID: "t1",
             toolName: "TaskCreate",

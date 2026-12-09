@@ -24,6 +24,53 @@ enum ClaudeJobStreamEvent: Sendable, Equatable {
     static func decode(line: String) throws -> ClaudeJobStreamEvent {
         try JSONDecoder().decode(ClaudeJobStreamEvent.self, from: Data(line.utf8))
     }
+
+    // Whether the event shows the session acting: a tool call, its result, an approval
+    // request, or a finished turn. A job only lets one through once `system/init` has
+    // shown the session is the locked-down one asked for. An error `result` is the
+    // exception: the CLI ends a turn that never started that way, with no init at all
+    // (a `--resume` that finds no conversation, FINDINGS §11), and its message is the
+    // failure to report.
+    var showsTheSessionActing: Bool {
+        switch self {
+        case .assistantMessage(let contentBlocks):
+            return contentBlocks.contains { contentBlock in
+                if case .toolUse = contentBlock { true } else { false }
+            }
+        case .toolResults(let toolResults):
+            return !toolResults.toolResults.isEmpty
+        case .controlRequest:
+            return true
+        case .result(let turnResult):
+            return !turnResult.turnResult.isError
+        case .systemInitialization, .controlResponse, .unknown:
+            return false
+        }
+    }
+}
+
+// The `type` and `subtype` of an output line that didn't decode as an event, to tell
+// an unreadable session start or turn result (which must fail the job) from a line a
+// job can skip.
+struct ClaudeJobStreamLineKind: Decodable {
+    static let systemType = "system"
+    static let initializationSubtype = "init"
+    static let resultType = "result"
+
+    let type: String?
+    let subtype: String?
+
+    static func of(line: String) -> ClaudeJobStreamLineKind? {
+        try? JSONDecoder().decode(ClaudeJobStreamLineKind.self, from: Data(line.utf8))
+    }
+
+    var isSystemInitialization: Bool {
+        type == Self.systemType && subtype == Self.initializationSubtype
+    }
+
+    var isTurnResult: Bool {
+        type == Self.resultType
+    }
 }
 
 struct ClaudeJobSystemInitialization: Sendable, Equatable, Decodable {
@@ -135,12 +182,15 @@ struct ClaudeJobCanUseToolRequest: Sendable, Equatable {
     let description: String?
     let input: JobJSONValue
 
-    // The card's request. The target comes from the tool's input: `file_path` for the
-    // file tools, `command` for a shell tool (none is enabled for jobs in M1, but a
-    // request for one must still show the command).
+    // The card's request. The target comes from the tool's input: WebFetch's `url` in
+    // full (query included, since a query can carry data out), `file_path` for the file
+    // tools, `command` for a shell tool (none is enabled for jobs in M1, but a request
+    // for one must still show the command).
     var approvalRequest: JobApprovalRequest {
         let target: JobApprovalTarget
-        if let filePath = input[field: "file_path"]?.asString {
+        if ClaudeJobToolName(rawValue: toolName) == .webFetch, let url = input[field: "url"]?.asString {
+            target = .url(url)
+        } else if let filePath = input[field: "file_path"]?.asString {
             target = .files(paths: [filePath])
         } else if let commandLine = input[field: "command"]?.asString {
             target = .command(commandLine: commandLine, workingDirectoryPath: nil)
@@ -286,9 +336,9 @@ extension ClaudeJobStreamEvent: Decodable {
         let container = try decoder.container(keyedBy: TopLevelCodingKeys.self)
         let eventType = try container.decode(String.self, forKey: .type)
         switch eventType {
-        case "system":
+        case ClaudeJobStreamLineKind.systemType:
             let subtype = try container.decodeIfPresent(String.self, forKey: .subtype) ?? ""
-            if subtype == "init" {
+            if subtype == ClaudeJobStreamLineKind.initializationSubtype {
                 self = .systemInitialization(try ClaudeJobSystemInitialization(from: decoder))
             } else {
                 self = .unknown(description: "system/\(subtype)")
@@ -329,7 +379,7 @@ extension ClaudeJobStreamEvent: Decodable {
             }
         case "control_response":
             self = .controlResponse(try container.decode(ClaudeControlResponse.self, forKey: .response))
-        case "result":
+        case ClaudeJobStreamLineKind.resultType:
             self = .result(try ClaudeJobTurnResult(from: decoder))
         default:
             self = .unknown(description: eventType)

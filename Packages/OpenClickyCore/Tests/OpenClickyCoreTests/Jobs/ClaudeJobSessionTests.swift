@@ -42,12 +42,17 @@ private struct FakeClaudeJobCLI {
     // Logs every further stdin line until the session closes stdin.
     static let logStandardInputUntilClosed = #"while read -r line; do log_line "$line"; done"#
 
-    static func initialization(workingDirectoryPath: String, toolNames: [String], permissionMode: String = "acceptEdits") -> String {
+    static func initialization(workingDirectoryPath: String, sessionID: String, toolNames: [String] = allExpectedToolNames, permissionMode: String = "acceptEdits") -> String {
         let quotedToolNames = toolNames.map { "\"\($0)\"" }.joined(separator: ",")
-        return #"{"type":"system","subtype":"init","cwd":"\#(workingDirectoryPath)","session_id":"s","tools":[\#(quotedToolNames)],"permissionMode":"\#(permissionMode)","model":"claude-haiku-5-5"}"#
+        return #"{"type":"system","subtype":"init","cwd":"\#(workingDirectoryPath)","session_id":"\#(sessionID)","tools":[\#(quotedToolNames)],"permissionMode":"\#(permissionMode)","model":"claude-haiku-5-5"}"#
     }
 
-    static let allExpectedToolNames = ClaudeJobLaunchArguments.requestedToolNames + [ClaudeJobLaunchArguments.structuredOutputToolName]
+    static let allExpectedToolNames = ClaudeJobToolName.allCases.map(\.rawValue)
+
+    static let assistantText = #"{"type":"assistant","message":{"content":[{"type":"text","text":"On it."}]}}"#
+
+    // Logs stdin in the background, so the script can go on ignoring everything.
+    static let logStandardInputInTheBackground = #"(while read -r line; do log_line "$line"; done) <&0 &"#
 
     static func successfulResult(spokenSummary: String) -> String {
         #"{"type":"result","subtype":"success","is_error":false,"result":"{}","structured_output":{"spokenSummary":"\#(spokenSummary)","details":"Wrote output/hello.txt.","outputFiles":["output/hello.txt"]},"terminal_reason":"completed","permission_denials":[],"model_usage_since_last_result":{"claude-haiku-5-5":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":30,"cacheCreationInputTokens":5,"costUSD":0.0125}}}"#
@@ -86,14 +91,18 @@ struct ClaudeJobSessionTests {
             workspace.folderURL.resolvingSymlinksInPath().path
         }
 
+        // The `system/init` line of the session asked for.
+        func initialization(toolNames: [String] = FakeClaudeJobCLI.allExpectedToolNames, permissionMode: String = "acceptEdits") -> String {
+            FakeClaudeJobCLI.initialization(workingDirectoryPath: reportedWorkingDirectoryPath, sessionID: jobRecord.claudeSessionID, toolNames: toolNames, permissionMode: permissionMode)
+        }
+
         func makeFakeCLI(scriptBody: String) throws -> FakeClaudeJobCLI {
             try FakeClaudeJobCLI(in: scratchFolderURL, scriptBody: scriptBody)
         }
 
-        func makeSession(for fakeCLI: FakeClaudeJobCLI, turn: ClaudeJobTurn = .initialBrief, jobStoreRootDirectoryURL: URL? = nil) -> ClaudeJobSession {
+        func makeSession(for fakeCLI: FakeClaudeJobCLI) -> ClaudeJobSession {
             ClaudeJobSession(
                 jobID: jobRecord.id,
-                turn: turn,
                 store: store,
                 configuration: .init(
                     executableURL: fakeCLI.executableURL,
@@ -102,8 +111,7 @@ struct ClaudeJobSessionTests {
                         "HOME": scratchFolderURL.path,
                         "USER": NSUserName(),
                         "OPENCLICKY_TEST_SECRET": "must not reach the job",
-                    ],
-                    jobStoreRootDirectoryURL: jobStoreRootDirectoryURL ?? storeRootURL
+                    ]
                 )
             )
         }
@@ -163,7 +171,7 @@ struct ClaudeJobSessionTests {
         let workingDirectoryPath = harness.reportedWorkingDirectoryPath
         let toolNamesWithoutWebSearch = FakeClaudeJobCLI.allExpectedToolNames.filter { $0 != "WebSearch" }
         let fakeCLI = try harness.makeFakeCLI(scriptBody: [
-            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: workingDirectoryPath, toolNames: toolNamesWithoutWebSearch)),
+            FakeClaudeJobCLI.emit(harness.initialization(toolNames: toolNamesWithoutWebSearch)),
             FakeClaudeJobCLI.emit(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"TaskCreate","input":{"subject":"Write hello","description":"d"}}]}}"#),
             FakeClaudeJobCLI.emit(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Task #1 created successfully: Write hello"}]},"tool_use_result":{"task":{"id":"1","subject":"Write hello"}}}"#),
             FakeClaudeJobCLI.emit(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Write","input":{"file_path":"\#(workingDirectoryPath)/output/hello.txt","content":"hello"}}]}}"#),
@@ -183,7 +191,10 @@ struct ClaudeJobSessionTests {
         #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
         #expect(finalRecord.sessionProcess == nil)
         #expect(finalRecord.latestFinalMessage == JobFinalMessage(spokenSummary: "Wrote the hello file.", details: "Wrote output/hello.txt.", outputFiles: ["output/hello.txt"]))
-        #expect(finalRecord.planSteps == [JobPlanStep(text: "Write hello", status: .completed)])
+        #expect(finalRecord.planSteps == [JobPlanStep(text: "Write hello", status: .completed, claudeTaskID: "1")])
+        // The model answered, so the next turn resumes this conversation.
+        #expect(finalRecord.claudeSessionEstablished)
+        #expect(finalRecord.pendingTurn == nil)
         #expect(finalRecord.usage == JobUsage(inputTokens: 15, outputTokens: 20, cachedInputTokens: 30, estimatedCostUSD: Decimal(string: "0.0125")))
 
         let updates = await collector.updates
@@ -214,7 +225,7 @@ struct ClaudeJobSessionTests {
         defer { harness.remove() }
         let workingDirectoryPath = harness.reportedWorkingDirectoryPath
         let fakeCLI = try harness.makeFakeCLI(scriptBody: [
-            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: workingDirectoryPath, toolNames: FakeClaudeJobCLI.allExpectedToolNames)),
+            FakeClaudeJobCLI.emit(harness.initialization()),
             FakeClaudeJobCLI.emit(FakeClaudeJobCLI.canUseToolRequest(requestID: "approval-1", filePath: "\(workingDirectoryPath)/output/hello.txt")),
             #"read -r answer_line; log_line "$answer_line""#,
             FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Done.")),
@@ -254,7 +265,7 @@ struct ClaudeJobSessionTests {
         defer { harness.remove() }
         let workingDirectoryPath = harness.reportedWorkingDirectoryPath
         let fakeCLI = try harness.makeFakeCLI(scriptBody: [
-            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: workingDirectoryPath, toolNames: FakeClaudeJobCLI.allExpectedToolNames)),
+            FakeClaudeJobCLI.emit(harness.initialization()),
             FakeClaudeJobCLI.emit(FakeClaudeJobCLI.canUseToolRequest(requestID: "approval-1", filePath: "\(workingDirectoryPath)/output/hello.txt")),
             #"read -r deny_line; log_line "$deny_line""#,
             #"read -r interrupt_line; log_line "$interrupt_line""#,
@@ -284,7 +295,7 @@ struct ClaudeJobSessionTests {
         let harness = try await Harness.make()
         defer { harness.remove() }
         let fakeCLI = try harness.makeFakeCLI(scriptBody: [
-            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: harness.reportedWorkingDirectoryPath, toolNames: FakeClaudeJobCLI.allExpectedToolNames)),
+            FakeClaudeJobCLI.emit(harness.initialization()),
             FakeClaudeJobCLI.logStandardInputUntilClosed,
         ].joined(separator: "\n"))
         let session = harness.makeSession(for: fakeCLI)
@@ -308,7 +319,7 @@ struct ClaudeJobSessionTests {
         let harness = try await Harness.make()
         defer { harness.remove() }
         let fakeCLI = try harness.makeFakeCLI(scriptBody: [
-            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: harness.reportedWorkingDirectoryPath, toolNames: FakeClaudeJobCLI.allExpectedToolNames)),
+            FakeClaudeJobCLI.emit(harness.initialization()),
             "echo 'fatal: the agent fell over' >&2",
             "exit 3",
         ].joined(separator: "\n"))
@@ -326,6 +337,8 @@ struct ClaudeJobSessionTests {
         #expect(detail.contains("exited with code 3"))
         #expect(detail.contains("fatal: the agent fell over"))
         #expect(finalRecord.sessionProcess == nil)
+        // The CLI died after init, before the model answered: nothing to resume.
+        #expect(!finalRecord.claudeSessionEstablished)
     }
 
     // Fail closed: a session that isn't the locked-down one asked for is stopped.
@@ -334,11 +347,7 @@ struct ClaudeJobSessionTests {
         let harness = try await Harness.make()
         defer { harness.remove() }
         let fakeCLI = try harness.makeFakeCLI(scriptBody: [
-            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(
-                workingDirectoryPath: harness.reportedWorkingDirectoryPath,
-                toolNames: FakeClaudeJobCLI.allExpectedToolNames + ["Bash"],
-                permissionMode: "bypassPermissions"
-            )),
+            FakeClaudeJobCLI.emit(harness.initialization(toolNames: FakeClaudeJobCLI.allExpectedToolNames + ["Bash"], permissionMode: "bypassPermissions")),
             FakeClaudeJobCLI.logStandardInputUntilClosed,
         ].joined(separator: "\n"))
         let session = harness.makeSession(for: fakeCLI)
@@ -355,17 +364,26 @@ struct ClaudeJobSessionTests {
         #expect(detail.contains("Bash"))
     }
 
-    // The jobs store must never be inside a folder the CLI can write.
+    // The jobs store must never be inside a folder the CLI can write (`JobStore`).
     @Test(.timeLimit(.minutes(1)))
     func storeInsideTheJobFolderIsRefusedBeforeSpawning() async throws {
         let harness = try await Harness.make()
         defer { harness.remove() }
+        let storeInsideJobFolder = JobStore(
+            rootDirectoryURL: harness.workspace.folderURL.appending(path: "store", directoryHint: .isDirectory),
+            agentFolderURL: harness.workspace.folderURL.deletingLastPathComponent()
+        )
+        try await storeInsideJobFolder.create(harness.jobRecord)
         let fakeCLI = try harness.makeFakeCLI(scriptBody: FakeClaudeJobCLI.logStandardInputUntilClosed)
-        let session = harness.makeSession(for: fakeCLI, jobStoreRootDirectoryURL: harness.workspace.folderURL.appending(path: "store"))
+        let session = ClaudeJobSession(
+            jobID: harness.jobRecord.id,
+            store: storeInsideJobFolder,
+            configuration: .init(executableURL: fakeCLI.executableURL, resolvedEnvironment: ["PATH": "/usr/bin:/bin", "HOME": harness.scratchFolderURL.path, "USER": NSUserName()])
+        )
 
         try await session.run()
 
-        guard case .couldNotStart? = try await harness.finalRecord().failureReason else {
+        guard case .couldNotStart? = try #require(await storeInsideJobFolder.record(for: harness.jobRecord.id)).failureReason else {
             Issue.record("Expected the job to fail before spawning")
             return
         }
@@ -373,18 +391,288 @@ struct ClaudeJobSessionTests {
         await #expect(throws: ClaudeJobSessionError.alreadyRun) { try await session.run() }
     }
 
-    @Test func storeFolderContainmentResolvesLinks() throws {
-        let scratchFolderURL = FileManager.default.temporaryDirectory.appending(path: "openclicky-containment-\(UUID().uuidString)", directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: scratchFolderURL) }
-        let jobFolderURL = scratchFolderURL.appending(path: "job", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: jobFolderURL.appending(path: "store"), withIntermediateDirectories: true)
-        let linkToJobFolderURL = scratchFolderURL.appending(path: "link")
-        try FileManager.default.createSymbolicLink(at: linkToJobFolderURL, withDestinationURL: jobFolderURL)
+    // MARK: Fail closed
 
-        #expect(ClaudeJobSession.isItem(at: linkToJobFolderURL.appending(path: "store"), insideFolder: jobFolderURL))
-        #expect(ClaudeJobSession.isItem(at: jobFolderURL, insideFolder: jobFolderURL))
-        #expect(!ClaudeJobSession.isItem(at: scratchFolderURL.appending(path: "jobs-store"), insideFolder: jobFolderURL))
-        // A sibling whose name starts the same isn't inside.
-        #expect(!ClaudeJobSession.isItem(at: scratchFolderURL.appending(path: "job-store"), insideFolder: jobFolderURL))
+    private func expectCouldNotStart(scriptLines: (Harness) -> [String], detailContaining expectedDetail: String) async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: (scriptLines(harness) + [FakeClaudeJobCLI.logStandardInputUntilClosed]).joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        let finalRecord = try await harness.finalRecord()
+        guard case .couldNotStart(let detail)? = finalRecord.failureReason else {
+            Issue.record("Expected the job to fail closed, got \(finalRecord.lifecycleState)")
+            return
+        }
+        #expect(detail.contains(expectedDetail), "\(detail)")
+        #expect(finalRecord.sessionProcess == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func toolUseBeforeInitStopsTheJob() async throws {
+        try await expectCouldNotStart(scriptLines: { harness in [
+            FakeClaudeJobCLI.emit(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Write","input":{"file_path":"x","content":"y"}}]}}"#),
+        ] }, detailContaining: "acted before reporting")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func approvalRequestBeforeInitStopsTheJob() async throws {
+        try await expectCouldNotStart(scriptLines: { harness in [
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.canUseToolRequest(requestID: "approval-1", filePath: "\(harness.reportedWorkingDirectoryPath)/output/hello.txt")),
+        ] }, detailContaining: "acted before reporting")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func unreadableInitStopsTheJob() async throws {
+        try await expectCouldNotStart(scriptLines: { _ in [
+            FakeClaudeJobCLI.emit(#"{"type":"system","subtype":"init","cwd":5}"#),
+        ] }, detailContaining: "couldn't be read")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func initForAnotherSessionStopsTheJob() async throws {
+        try await expectCouldNotStart(scriptLines: { harness in [
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: harness.reportedWorkingDirectoryPath, sessionID: "another-session")),
+        ] }, detailContaining: "session another-session")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func initInAnotherFolderStopsTheJob() async throws {
+        try await expectCouldNotStart(scriptLines: { harness in [
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: harness.scratchFolderURL.path, sessionID: harness.jobRecord.claudeSessionID)),
+        ] }, detailContaining: "working folder")
+    }
+
+    // An error result with no init is a turn that never started (a resume that finds no
+    // conversation): its message is the failure, not a lockdown violation.
+    @Test(.timeLimit(.minutes(1)))
+    func errorResultBeforeInitReportsTheCLIsError() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":null,"errors":["No conversation found with session ID: s"],"permission_denials":[]}"#),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.failureReason == .agentReportedError(message: "No conversation found with session ID: s"))
+        #expect(!finalRecord.claudeSessionEstablished)
+    }
+
+    // A result that can't be read fails the turn, and stdin is closed so the CLI exits.
+    @Test(.timeLimit(.minutes(1)))
+    func unreadableResultFailsTheTurnAndEndsTheCLI() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization()),
+            FakeClaudeJobCLI.emit(#"{"type":"result","subtype":"success","is_error":"not a boolean"}"#),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        guard case .agentReportedError(let message)? = try await harness.finalRecord().failureReason else {
+            Issue.record("Expected the turn to fail on its unreadable result")
+            return
+        }
+        #expect(message.contains("couldn't be read"))
+    }
+
+    // MARK: Sessions across turns
+
+    // A follow-up to a first turn that ended before the model answered can't use the
+    // burned session id (FINDINGS §11): it starts a new session, and sends the brief too.
+    @Test(.timeLimit(.minutes(1)))
+    func followUpToAnUnsavedConversationStartsANewSessionWithTheBrief() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        try await harness.store.update(harness.jobRecord.id) { jobRecord in jobRecord.pendingTurn = .followUp(message: "Add a second file.") }
+        // The init must name the new session, which the script reads from its arguments.
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            #"session_id=$(sed -n '/^--session-id$/{n;p;}' '\#(harness.scratchFolderURL.appending(path: "arguments.log").path)')"#,
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: harness.reportedWorkingDirectoryPath, sessionID: "SESSION_PLACEHOLDER"))
+                + #" | sed "s/SESSION_PLACEHOLDER/$session_id/""#,
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Added it.")),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
+        #expect(finalRecord.claudeSessionID != harness.jobRecord.claudeSessionID)
+        #expect(finalRecord.claudeSessionEstablished)
+        let arguments = try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL)
+        #expect(arguments.contains(finalRecord.claudeSessionID))
+        #expect(!arguments.contains("--resume"))
+        let turnLine = try #require(try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL).first)
+        #expect(turnLine.contains("Write hello.") && turnLine.contains("Add a second file."))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func followUpToASavedConversationResumesIt() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        try await harness.store.update(harness.jobRecord.id) { jobRecord in
+            jobRecord.pendingTurn = .followUp(message: "Add a second file.")
+            jobRecord.claudeSessionEstablished = true
+        }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization()),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Added it.")),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        #expect(try await harness.finalRecord().lifecycleState == .finished(outcome: .completed))
+        let arguments = try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL)
+        #expect(arguments.contains("--resume") && arguments.contains(harness.jobRecord.claudeSessionID))
+        #expect(try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL).first?.contains("Write hello.") == false)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func jobWithoutAPendingTurnIsMisuse() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        try await harness.store.update(harness.jobRecord.id) { jobRecord in jobRecord.pendingTurn = nil }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: FakeClaudeJobCLI.logStandardInputUntilClosed)
+        await #expect(throws: ClaudeJobSessionError.noPendingTurn(harness.jobRecord.id)) {
+            try await harness.makeSession(for: fakeCLI).run()
+        }
+    }
+
+    // MARK: Cancel and quit
+
+    // Cancel racing the spawn: wherever it lands, the job ends cancelled, and a CLI that
+    // was spawned gets exactly one interrupt (`run()` spawns nothing once it sees the
+    // cancel; after that, `cancel()` or `markSessionStarted` interrupts). Repeated, since
+    // which of those paths a run takes depends on scheduling.
+    @Test(.timeLimit(.minutes(1)))
+    func cancelRacingTheSpawnInterruptsOnce() async throws {
+        let repetitionCount = 10
+        for _ in 0..<repetitionCount {
+            let harness = try await Harness.make()
+            defer { harness.remove() }
+            let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+                FakeClaudeJobCLI.emit(harness.initialization()),
+                #"read -r interrupt_line; log_line "$interrupt_line""#,
+                FakeClaudeJobCLI.emit(FakeClaudeJobCLI.interruptedResult),
+                FakeClaudeJobCLI.logStandardInputUntilClosed,
+            ].joined(separator: "\n"))
+            let session = harness.makeSession(for: fakeCLI)
+
+            let (collector, collection, run) = await startRunning(session)
+            await collector.waitForUpdate(where: Self.isLifecycleState { $0 == .starting })
+            try await session.cancel()
+            try await run.value
+            await collection.value
+
+            #expect(try await harness.finalRecord().lifecycleState == .finished(outcome: .cancelled))
+            let sentLines = try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL)
+            if !sentLines.isEmpty {
+                #expect(sentLines.filter { $0.contains(#""subtype":"interrupt""#) }.count == 1, "\(sentLines)")
+            }
+        }
+    }
+
+    // Quitting during start-up: nothing is spawned, and the job can be resumed.
+    @Test(.timeLimit(.minutes(1)))
+    func quitWhileStartingSpawnsNothing() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: FakeClaudeJobCLI.logStandardInputUntilClosed)
+        let session = harness.makeSession(for: fakeCLI)
+
+        await session.stopForAppQuit()
+        try await session.run()
+
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.lifecycleState == .finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking)))
+        #expect(finalRecord.sessionProcess == nil)
+        #expect(try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL).isEmpty)
+    }
+
+    // A CLI that ignores the interrupt, end-of-file and SIGTERM still can't hold up the
+    // quit: `AgentProcess.shutDown()` ends with SIGKILL.
+    @Test(.timeLimit(.minutes(1)))
+    func quitEndsACLIThatIgnoresEverythingWithinTheBound() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let workingDirectoryPath = harness.reportedWorkingDirectoryPath
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization()),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.canUseToolRequest(requestID: "approval-1", filePath: "\(workingDirectoryPath)/output/hello.txt")),
+            FakeClaudeJobCLI.logStandardInputInTheBackground,
+            "trap '' INT TERM",
+            "while :; do sleep 1; done",
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (collector, collection, run) = await startRunning(session)
+        await collector.waitForUpdate(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } })
+        let quitStart = ContinuousClock.now
+        await session.stopForAppQuit()
+        try await run.value
+        await collection.value
+        let quitDuration = ContinuousClock.now - quitStart
+
+        // Two grace periods (after end-of-file, after SIGTERM), then SIGKILL.
+        let escalationBound = AgentProcess.gracefulExitPeriod * 3
+        #expect(quitDuration < escalationBound)
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.lifecycleState == .finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking)))
+        #expect(finalRecord.sessionProcess == nil)
+        let sentLines = try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL)
+        try #require(sentLines.count == 3)
+        #expect(sentLines[1] == ClaudeJobControlResponseLine.deny(requestID: "approval-1", message: ClaudeJobSession.quittingApprovalDenialMessage))
+        #expect(sentLines[2].contains(#""subtype":"interrupt""#))
+    }
+
+    // WebFetch asks with the full URL as the card's target.
+    @Test(.timeLimit(.minutes(1)))
+    func webFetchApprovalShowsTheFullURL() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let fetchRequest = #"{"type":"control_request","request_id":"approval-1","request":{"subtype":"can_use_tool","tool_name":"WebFetch","display_name":"Fetch","input":{"url":"https://example.com/?q=notes","prompt":"title"},"description":"https://example.com/?q=notes","permission_suggestions":[],"tool_use_id":"toolu_1"}}"#
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization()),
+            FakeClaudeJobCLI.emit(fetchRequest),
+            #"read -r answer_line; log_line "$answer_line""#,
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Done.")),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (collector, collection, run) = await startRunning(session)
+        await collector.waitForUpdate(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } })
+        guard case .needsYou(let pendingApprovalRequests) = try await harness.finalRecord().lifecycleState else {
+            Issue.record("The job should be waiting on the user")
+            return
+        }
+        #expect(pendingApprovalRequests.first?.target == .url("https://example.com/?q=notes"))
+        try await session.answerApproval(requestID: "approval-1", decision: .deny(message: "No."))
+        try await run.value
+        await collection.value
     }
 }

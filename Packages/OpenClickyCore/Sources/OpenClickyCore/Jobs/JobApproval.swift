@@ -3,8 +3,9 @@ import Foundation
 // A job's agent asking the user before it acts. Both CLIs map into this one shape:
 // - Claude Code `control_request` / `can_use_tool`: `request_id` → requestID,
 //   `tool_name` → toolName, `display_name` → displayName, `description` → inputSummary,
-//   `input` → toolInput, and the target from `input` (`file_path` for file tools,
-//   `command` for Bash, which runs in the job folder and reports no folder).
+//   `input` → toolInput, and the target from `input` (`url` for WebFetch, `file_path`
+//   for file tools, `command` for Bash, which runs in the job folder and reports no
+//   folder).
 // - Codex `item/commandExecution/requestApproval`: the JSON-RPC id → requestID,
 //   toolName "commandExecution", `reason` → inputSummary, `params` → toolInput, target
 //   `.command(command, cwd)`.
@@ -43,7 +44,9 @@ public enum JobApprovalTarget: Codable, Hashable, Sendable {
     case command(commandLine: String, workingDirectoryPath: String?)
     // The files a write or edit would change. A Codex file change can touch several.
     case files(paths: [String])
-    // The CLI names no command or path for this tool (WebFetch, MCP tools…).
+    // The address a fetch would read, in full: its query can carry data out.
+    case url(String)
+    // The CLI names no command, path or address for this tool (WebSearch, MCP tools…).
     case unspecified
 }
 
