@@ -24,6 +24,18 @@ final class OpenAIAudioTranscriptionProvider: BuddyTranscriptionProvider {
     let displayName = "OpenAI"
     let requiresSpeechRecognitionPermission = false
 
+    /// One long-lived session shared by every push-to-talk upload, so repeat
+    /// uploads reuse the open connection and TLS session instead of paying a
+    /// fresh handshake each time. Sessions cancel their own upload task rather
+    /// than invalidating this.
+    private let sharedUploadURLSession: URLSession = {
+        let urlSessionConfiguration = URLSessionConfiguration.default
+        urlSessionConfiguration.timeoutIntervalForRequest = 45
+        urlSessionConfiguration.timeoutIntervalForResource = 90
+        urlSessionConfiguration.waitsForConnectivity = true
+        return URLSession(configuration: urlSessionConfiguration)
+    }()
+
     var isConfigured: Bool {
         apiKey != nil
     }
@@ -48,6 +60,7 @@ final class OpenAIAudioTranscriptionProvider: BuddyTranscriptionProvider {
         return OpenAIAudioTranscriptionSession(
             apiKey: apiKey,
             modelName: modelName,
+            urlSession: sharedUploadURLSession,
             keyterms: keyterms,
             onTranscriptUpdate: onTranscriptUpdate,
             onFinalTranscriptReady: onFinalTranscriptReady,
@@ -88,6 +101,7 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
     init(
         apiKey: String,
         modelName: String,
+        urlSession: URLSession,
         keyterms: [String],
         onTranscriptUpdate: @escaping (String) -> Void,
         onFinalTranscriptReady: @escaping (String) -> Void,
@@ -99,12 +113,7 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
         self.onTranscriptUpdate = onTranscriptUpdate
         self.onFinalTranscriptReady = onFinalTranscriptReady
         self.onError = onError
-
-        let urlSessionConfiguration = URLSessionConfiguration.default
-        urlSessionConfiguration.timeoutIntervalForRequest = 45
-        urlSessionConfiguration.timeoutIntervalForResource = 90
-        urlSessionConfiguration.waitsForConnectivity = true
-        self.urlSession = URLSession(configuration: urlSessionConfiguration)
+        self.urlSession = urlSession
     }
 
     func appendAudioBuffer(_ audioBuffer: AVAudioPCMBuffer) {
@@ -137,8 +146,8 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
             self.bufferedPCM16AudioData.removeAll(keepingCapacity: false)
         }
 
+        // Cancelling the task also cancels its in-flight urlSession.data(for:) call.
         transcriptionUploadTask?.cancel()
-        urlSession.invalidateAndCancel()
     }
 
     private func transcribeBufferedAudio(_ bufferedPCM16AudioData: Data) async {
