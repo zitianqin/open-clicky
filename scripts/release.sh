@@ -264,6 +264,9 @@ step "Committing and tagging $tag"
 # The version can already be committed (0.1.0 was set by hand before the first
 # release). Then there is nothing to commit and the tag goes on HEAD.
 release_commit_made=false
+# Recorded so a rejected push can drop exactly the release commit, even if
+# origin/main was fetched and moved while the build ran.
+head_before_release_commit=$(git rev-parse HEAD)
 if git diff --quiet -- "$PROJECT_FILE"; then
   echo "Version and build number already set; tagging HEAD"
 else
@@ -273,27 +276,41 @@ fi
 project_file_modified=false
 git tag -a "$tag" -m "OpenClicky $version"
 
-step "Publishing"
-if ! git push --atomic origin main "$tag"; then
-  # Undo the local tag and release commit so a rerun starts clean.
-  git tag -d "$tag" >/dev/null
-  undone="the local tag"
-  if $release_commit_made; then
-    git reset --quiet --keep origin/main
-    undone="the local tag and release commit"
-  fi
-  die "push rejected (for example because origin/main moved); undid $undone; pull and rerun"
-fi
-if ! gh release create "$tag" --repo "$release_repository" --title "OpenClicky $version" \
-  --notes-file "$notes_path" "$zip_path" "$zip_path.sha256"; then
+# Prints how to finish a release whose tag is already on origin, whether no
+# release exists yet or a partial/draft one was left behind.
+print_release_recovery() {
   cat >&2 <<RECOVERY
-error: tag $tag is pushed but creating the GitHub release failed.
+error: $1.
 If no release exists yet (gh release view $tag --repo $release_repository), create it:
   gh release create $tag --repo $release_repository --title 'OpenClicky $version' --notes-file $notes_path $zip_path $zip_path.sha256
 If a partial or draft release was left behind, finish it:
   gh release upload $tag --clobber --repo $release_repository $zip_path $zip_path.sha256
   gh release edit $tag --draft=false --repo $release_repository
 RECOVERY
+}
+
+step "Publishing"
+if ! git push --atomic origin main "$tag"; then
+  # A non-zero exit doesn't always mean rejected: the push can land and the
+  # connection drop before git sees the result. If the tag reached origin,
+  # keep everything and finish the release instead of undoing it.
+  if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+    print_release_recovery "git push reported an error, but tag $tag is on origin"
+    exit 1
+  fi
+  # Undo the local tag and release commit so a rerun starts clean.
+  git tag -d "$tag" >/dev/null
+  undone="the local tag"
+  if $release_commit_made; then
+    git reset --quiet --keep "$head_before_release_commit" \
+      || die "push rejected; deleted the local tag, but couldn't drop the release commit (git reset --keep $head_before_release_commit failed, likely uncommitted changes to $PROJECT_FILE)"
+    undone="the local tag and release commit"
+  fi
+  die "push rejected (for example because origin/main moved); undid $undone; pull and rerun"
+fi
+if ! gh release create "$tag" --repo "$release_repository" --title "OpenClicky $version" \
+  --notes-file "$notes_path" "$zip_path" "$zip_path.sha256"; then
+  print_release_recovery "tag $tag is pushed but creating the GitHub release failed"
   exit 1
 fi
 
