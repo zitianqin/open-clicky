@@ -28,6 +28,29 @@ struct ClaudeCodeHarnessLaunchTests {
         await claudeCodeHarness.shutDown()
     }
 
+    // Chat starts with the flags jobs share (`ClaudeLockdownArguments`), then its own:
+    // text deltas and no tools.
+    @Test(.timeLimit(.minutes(1)))
+    func chatLaunchesWithTheSharedLockdownFlags() async throws {
+        let fakeClaude = try FakeAgentExecutable(named: "claude", scriptBody: """
+            read initializeRequest
+            echo '{"type":"control_response","response":{"subtype":"success","request_id":"openclicky-initialize-1"}}'
+            exec cat > /dev/null
+            """)
+        defer { fakeClaude.remove() }
+        let claudeCodeHarness = makeClaudeCodeHarness(for: fakeClaude)
+        await claudeCodeHarness.start()
+        for await status in claudeCodeHarness.statusUpdates where status.state == .ready {
+            break
+        }
+
+        let invocation = try #require(try fakeClaude.invocations(startingWith: "-p").first)
+        let expectedPrefix = (ClaudeLockdownArguments.arguments + ["--include-partial-messages", "--tools"]).joined(separator: " ")
+        #expect(invocation.hasPrefix(expectedPrefix))
+        #expect(invocation.contains("--no-session-persistence"))
+        await claudeCodeHarness.shutDown()
+    }
+
     // Regression: a process that exited while idle was relaunched at once, so one that
     // dies right after every start looped forever. With no turn sent to it, the
     // harness fails instead; the next turn or `start()` retries.

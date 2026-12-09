@@ -252,24 +252,9 @@ actor ClaudeCodeHarness: AgentHarness {
 
     private func commandLineArguments() throws -> [String] {
         let modelArguments = configuration.modelValue.map { modelValue in ["--model", modelValue] } ?? []
-        return [
-            "-p",
-            "--input-format", "stream-json",
-            "--output-format", "stream-json",
-            // Print mode only emits stream-json output with --verbose.
-            "--verbose",
+        return ClaudeLockdownArguments.arguments + [
             // Token-by-token text deltas, so speech can start before the answer ends.
             "--include-partial-messages",
-            // None of the user's hooks, plugins, CLAUDE.md or other customisation.
-            "--safe-mode",
-            // `--safe-mode` alone still loaded 9 of the user's plugins, 20 skills and
-            // their agents (measured on 2.1.340 in `system/init`). With these three,
-            // init lists no tools, MCP servers or skills, no hook events fire (checked
-            // with `--include-hook-events`), and turns still work with subscription
-            // sign-in. Only admin-managed policy plugins remain; no flag removes them.
-            "--restricted",
-            "--strict-mcp-config",
-            "--disable-slash-commands",
             // No tools at all: the agent can look at screenshots and talk, nothing else.
             "--tools", "",
             // Nothing about the conversation (or the screenshots) is written to disk.
