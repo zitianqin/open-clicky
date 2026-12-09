@@ -20,10 +20,8 @@ enum AgentSetupStatus: Equatable {
     case notInstalled
     case notLoggedIn
     case needsUpdate(installedVersion: String, minimumTestedVersion: String)
-    /// The CLI exits on start-up with the settings OpenClicky runs it with
-    /// (the ones that keep it from acting on the machine), so it has to be
-    /// updated; OpenClicky never runs it without them.
-    case lockdownSettingsRejected
+    /// The check or the agent's start-up failed; `message` says how, with
+    /// the CLI's own error output when there is any.
     case failed(message: String)
 }
 
@@ -134,10 +132,12 @@ final class AgentSetupManager: ObservableObject {
         startSetupCheck()
     }
 
-    /// Saves the model the user picked in the panel. Picking the CLI's own
-    /// default entry clears the choice instead of saving it, so "use the
-    /// CLI's default" is always nil (no model is passed), and picking it while
-    /// the default already runs doesn't restart the agent's session.
+    /// Saves the model the user picked in the panel. Picking the entry the
+    /// harness marks as the default (only once it knows that is the model
+    /// the CLI really runs with no choice) clears the choice instead of
+    /// saving it, so "use the CLI's default" is always nil (no model is
+    /// passed), and picking it while the default already runs doesn't
+    /// restart the agent's session.
     func selectModel(value modelValue: String) {
         replacedSavedModelNotice = nil
         let pickedModelOption = availableModelOptions.first { $0.value == modelValue }
@@ -197,9 +197,7 @@ final class AgentSetupManager: ObservableObject {
         let executableResolution = await AgentExecutableLocator().resolve(agentKind)
         guard !Task.isCancelled else { return }
         guard case .found(let executableURL, let environment) = executableResolution else {
-            replaceHarness(with: nil)
-            signInMethodDisplayName = nil
-            setupStatus = .notInstalled
+            showSetupProblem(.notInstalled)
             return
         }
 
@@ -208,22 +206,16 @@ final class AgentSetupManager: ObservableObject {
             setupCheckResult = try await agentKind.checkSetup(executableURL: executableURL, environment: environment)
         } catch {
             guard !Task.isCancelled else { return }
-            replaceHarness(with: nil)
-            signInMethodDisplayName = nil
-            setupStatus = .failed(message: String(describing: error))
+            showSetupProblem(.failed(message: String(describing: error)))
             return
         }
         guard !Task.isCancelled else { return }
 
         switch setupCheckResult {
         case .needsUpdate(let installedVersion, let minimumTestedVersion):
-            replaceHarness(with: nil)
-            signInMethodDisplayName = nil
-            setupStatus = .needsUpdate(installedVersion: installedVersion, minimumTestedVersion: minimumTestedVersion)
+            showSetupProblem(.needsUpdate(installedVersion: installedVersion, minimumTestedVersion: minimumTestedVersion))
         case .notLoggedIn:
-            replaceHarness(with: nil)
-            signInMethodDisplayName = nil
-            setupStatus = .notLoggedIn
+            showSetupProblem(.notLoggedIn)
         case .ready(let signInMethodDisplayName):
             guard !isShutDown else { return }
             self.signInMethodDisplayName = signInMethodDisplayName
@@ -239,6 +231,14 @@ final class AgentSetupManager: ObservableObject {
             setupStatus = .ready
             await agentHarness.start()
         }
+    }
+
+    /// The agent can't run: drops its harness and sign-in details and shows
+    /// `problemStatus` instead.
+    private func showSetupProblem(_ problemStatus: AgentSetupStatus) {
+        replaceHarness(with: nil)
+        signInMethodDisplayName = nil
+        setupStatus = problemStatus
     }
 
     /// Swaps in a new harness (or none) and observes it. The previous one
@@ -277,12 +277,7 @@ final class AgentSetupManager: ObservableObject {
     private func applyHarnessStatus(_ harnessStatus: AgentHarnessStatus) {
         switch harnessStatus.state {
         case .failed(let failure):
-            switch failure.reason {
-            case .lockdownFlagsRejected:
-                setupStatus = .lockdownSettingsRejected
-            case .startupFailed:
-                setupStatus = .failed(message: failure.description)
-            }
+            setupStatus = .failed(message: failure.description)
         case .idle, .launching, .ready, .busy:
             setupStatus = .ready
         }

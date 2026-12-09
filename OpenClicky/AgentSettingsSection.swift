@@ -17,10 +17,6 @@ struct AgentSettingsSection: View {
     @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
     @ObservedObject var buddyDictationManager: BuddyDictationManager
 
-    /// Brightens the agent's name under the pointer, so the row title reads
-    /// as the menu it is.
-    @State private var isAgentPickerHovered = false
-
     /// System Settings › Accessibility › Spoken Content, where more and
     /// better voices are downloaded.
     private static let spokenContentSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.universalaccess?SpeakableItems")
@@ -119,7 +115,7 @@ struct AgentSettingsSection: View {
             problemBadge("Not installed")
         case .notLoggedIn:
             problemBadge("Not logged in")
-        case .needsUpdate, .lockdownSettingsRejected:
+        case .needsUpdate:
             problemBadge("Needs update")
         case .failed:
             problemBadge("Couldn't start")
@@ -136,7 +132,7 @@ struct AgentSettingsSection: View {
         switch agentSetupManager.setupStatus {
         case .checking, .ready:
             return false
-        case .notInstalled, .notLoggedIn, .needsUpdate, .lockdownSettingsRejected, .failed:
+        case .notInstalled, .notLoggedIn, .needsUpdate, .failed:
             return true
         }
     }
@@ -153,8 +149,6 @@ struct AgentSettingsSection: View {
             return selectedAgentKind.loginHint
         case .needsUpdate(let installedVersion, let minimumTestedVersion):
             return "\(installedVersion) is older than \(minimumTestedVersion). \(selectedAgentKind.updateHint)"
-        case .lockdownSettingsRejected:
-            return "Update \(selectedAgentKind.displayName); this version rejects OpenClicky's safety settings. \(selectedAgentKind.updateHint)"
         case .failed(let message):
             return message
         }
@@ -164,9 +158,9 @@ struct AgentSettingsSection: View {
 
     /// The agent's name, as a menu that switches to the other agent. The
     /// section header already says this is the agent, so the name is the
-    /// row's only label. It keeps the row-title colour until hovered.
+    /// row's only label.
     private var agentPicker: some View {
-        Menu {
+        PanelMenu(selectedOptionDisplayName: agentSetupManager.selectedAgentKind.displayName) {
             Picker("Agent", selection: selectedAgentKindBinding) {
                 ForEach(AgentKind.allCases) { agentKind in
                     Text(agentKind.displayName).tag(agentKind)
@@ -174,15 +168,7 @@ struct AgentSettingsSection: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
-        } label: {
-            Text(agentSetupManager.selectedAgentKind.displayName)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(isAgentPickerHovered ? DS.Colors.textPrimary : DS.Colors.textSecondary)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .onHover { isAgentPickerHovered = $0 }
-        .pointerCursor()
     }
 
     private var selectedAgentKindBinding: Binding<AgentKind> {
@@ -204,7 +190,7 @@ struct AgentSettingsSection: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(DS.Colors.textTertiary)
                 } else {
-                    Menu {
+                    PanelMenu(selectedOptionDisplayName: selectedModelDisplayName) {
                         Picker("Model", selection: selectedModelValueBinding) {
                             ForEach(agentSetupManager.availableModelOptions.filter { !$0.isOverflow }) { modelOption in
                                 Text(modelOption.displayName).tag(modelOption.value)
@@ -225,12 +211,7 @@ struct AgentSettingsSection: View {
                                 .labelsHidden()
                             }
                         }
-                    } label: {
-                        menuLabel(selectedModelDisplayName)
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .pointerCursor()
                 }
             }
 
@@ -265,7 +246,7 @@ struct AgentSettingsSection: View {
         VStack(alignment: .leading, spacing: 2) {
             valueRow(systemImageName: "speaker.wave.2", title: "Voice") {
                 if let selectedVoiceOption = localSpeechSynthesizer.selectedVoiceOption {
-                    Menu {
+                    PanelMenu(selectedOptionDisplayName: selectedVoiceOption.displayName) {
                         Picker("Voice", selection: selectedVoiceIdentifierBinding) {
                             ForEach(voiceOptionGroupsByQuality, id: \.title) { voiceOptionGroup in
                                 Section(voiceOptionGroup.title) {
@@ -277,12 +258,7 @@ struct AgentSettingsSection: View {
                         }
                         .pickerStyle(.inline)
                         .labelsHidden()
-                    } label: {
-                        menuLabel(selectedVoiceOption.displayName)
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .pointerCursor()
                 }
             }
 
@@ -341,15 +317,39 @@ struct AgentSettingsSection: View {
         .padding(.vertical, 4)
     }
 
-    private func menuLabel(_ selectedOptionDisplayName: String) -> some View {
-        Text(selectedOptionDisplayName)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundColor(DS.Colors.textPrimary)
-    }
-
     private func openSystemSettings(_ systemSettingsURL: URL?) {
         guard let systemSettingsURL else { return }
         NSWorkspace.shared.open(systemSettingsURL)
+    }
+}
+
+/// A menu showing its selected option, shared by the agent, model and voice
+/// rows. The up-down chevron marks it as a menu (the borderless style's own
+/// indicator is hidden so every row draws the same one), and the label
+/// brightens under the pointer so it reads as clickable.
+private struct PanelMenu<MenuContent: View>: View {
+    let selectedOptionDisplayName: String
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Menu {
+            menuContent()
+        } label: {
+            HStack(spacing: 4) {
+                Text(selectedOptionDisplayName)
+                    .font(.system(size: 12, weight: .medium))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+            }
+            .foregroundColor(isHovering ? DS.Colors.textPrimary : DS.Colors.textSecondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isHovering = $0 }
+        .pointerCursor()
     }
 }
 

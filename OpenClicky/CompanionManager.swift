@@ -787,7 +787,7 @@ final class CompanionManager: ObservableObject {
     /// the old agent's turn silently.
     private static func spokenMessage(forAgentResponseError error: Error, agentKind: AgentKind) -> String? {
         let agentName = agentKind.displayName
-        let lockdownSettingsRejectedMessage = "Update \(agentName); this version rejects OpenClicky's safety settings."
+        let couldNotStartMessage = "I couldn't start \(agentName). Open the OpenClicky menu to see why."
         if case AgentSetupError.agentNotReady(let setupStatus) = error {
             switch setupStatus {
             case .notInstalled:
@@ -796,10 +796,8 @@ final class CompanionManager: ObservableObject {
                 return "\(agentName) isn't logged in. \(agentKind.loginHint)."
             case .needsUpdate:
                 return "\(agentName) needs an update before I can use it. Open the OpenClicky menu for details."
-            case .lockdownSettingsRejected:
-                return lockdownSettingsRejectedMessage
             case .checking, .ready, .failed:
-                return "I couldn't start \(agentName). Open the OpenClicky menu to check it."
+                return couldNotStartMessage
             }
         }
         guard let agentTurnError = error as? AgentTurnError else {
@@ -816,9 +814,9 @@ final class CompanionManager: ObservableObject {
             return "\(agentName) usage limit reached."
         case .forbiddenAgentActivity:
             return "\(agentName) tried to use a tool, so I stopped it."
-        case .harnessUnavailable(let failure) where failure.reason == .lockdownFlagsRejected:
-            return lockdownSettingsRejectedMessage
-        case .processExited, .harnessUnavailable:
+        case .harnessUnavailable:
+            return couldNotStartMessage
+        case .processExited:
             return "\(agentName) stopped unexpectedly. Try again, or open the OpenClicky menu to check it."
         }
     }
