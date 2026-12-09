@@ -110,19 +110,11 @@ ELEVENLABS_API_KEY=...
 ELEVENLABS_VOICE_ID=...
 ```
 
-Then update the proxy URLs in the Swift code to point to `http://localhost:8787` instead of the deployed Worker URL while developing. Grep for `clicky-proxy` to find them all.
+Then point `workerBaseURL` in `CompanionManager.swift` at `http://localhost:8787` instead of the deployed Worker URL while developing.
 
 ### 3. Update the proxy URLs in the app
 
-The app has the Worker URL hardcoded in a few places. Search for `your-worker-name.your-subdomain.workers.dev` and replace it with your Worker URL:
-
-```bash
-grep -r "clicky-proxy" leanring-buddy/
-```
-
-You'll find it in:
-- `CompanionManager.swift` — Claude chat + ElevenLabs TTS
-- `AssemblyAIStreamingTranscriptionProvider.swift` — AssemblyAI token endpoint
+The Worker URL lives in one place: `workerBaseURL` in `CompanionManager.swift`. Replace `https://your-worker-name.your-subdomain.workers.dev` with your Worker URL. Chat, TTS and the AssemblyAI token endpoint all build on it.
 
 ### 4. Open in Xcode and run
 

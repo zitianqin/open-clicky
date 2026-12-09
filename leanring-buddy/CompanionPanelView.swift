@@ -280,33 +280,14 @@ struct CompanionPanelView: View {
             Spacer()
 
             if isGranted {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(DS.Colors.success)
-                }
+                grantedBadge
             } else {
                 HStack(spacing: 6) {
-                    Button(action: {
+                    grantButton {
                         // Triggers the system accessibility prompt (AXIsProcessTrustedWithOptions)
                         // on first attempt, then opens System Settings on subsequent attempts.
                         WindowPositionManager.requestAccessibilityPermission()
-                    }) {
-                        Text("Grant")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(DS.Colors.textOnAccent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(DS.Colors.accent)
-                            )
                     }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
 
                     Button(action: {
                         // Reveals the app in Finder so the user can drag it into
@@ -358,33 +339,14 @@ struct CompanionPanelView: View {
             Spacer()
 
             if isGranted {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(DS.Colors.success)
-                }
+                grantedBadge
             } else {
-                Button(action: {
+                grantButton {
                     // Triggers the native macOS screen recording prompt on first
                     // attempt (auto-adds app to the list), then opens System Settings
                     // on subsequent attempts.
                     WindowPositionManager.requestScreenRecordingPermission()
-                }) {
-                    Text("Grant")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(DS.Colors.textOnAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(DS.Colors.accent)
-                        )
                 }
-                .buttonStyle(.plain)
-                .pointerCursor()
             }
         }
         .padding(.vertical, 6)
@@ -407,30 +369,11 @@ struct CompanionPanelView: View {
             Spacer()
 
             if isGranted {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(DS.Colors.success)
-                }
+                grantedBadge
             } else {
-                Button(action: {
+                grantButton {
                     companionManager.requestScreenContentPermission()
-                }) {
-                    Text("Grant")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(DS.Colors.textOnAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(DS.Colors.accent)
-                        )
                 }
-                .buttonStyle(.plain)
-                .pointerCursor()
             }
         }
         .padding(.vertical, 6)
@@ -453,16 +396,9 @@ struct CompanionPanelView: View {
             Spacer()
 
             if isGranted {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(DS.Colors.success)
-                }
+                grantedBadge
             } else {
-                Button(action: {
+                grantButton {
                     // Triggers the native macOS microphone permission dialog on
                     // first attempt. If already denied, opens System Settings.
                     let status = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -473,19 +409,7 @@ struct CompanionPanelView: View {
                             NSWorkspace.shared.open(url)
                         }
                     }
-                }) {
-                    Text("Grant")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(DS.Colors.textOnAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(DS.Colors.accent)
-                        )
                 }
-                .buttonStyle(.plain)
-                .pointerCursor()
             }
         }
         .padding(.vertical, 6)
@@ -535,11 +459,11 @@ struct CompanionPanelView: View {
                 modelOptionButton(label: "Opus", modelID: "claude-opus-4-6")
             }
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: DS.CornerRadius.small, style: .continuous)
                     .fill(Color.white.opacity(0.06))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: DS.CornerRadius.small, style: .continuous)
                     .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
             )
         }
@@ -559,6 +483,35 @@ struct CompanionPanelView: View {
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(isSelected ? Color.white.opacity(0.1) : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+    }
+
+    // MARK: - Permission Row Controls
+
+    private var grantedBadge: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(DS.Colors.success)
+                .frame(width: 6, height: 6)
+            Text("Granted")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(DS.Colors.success)
+        }
+    }
+
+    private func grantButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text("Grant")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(DS.Colors.textOnAccent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule()
+                        .fill(DS.Colors.accent)
                 )
         }
         .buttonStyle(.plain)
@@ -643,7 +596,7 @@ struct CompanionPanelView: View {
     // MARK: - Visual Helpers
 
     private var panelBackground: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
+        RoundedRectangle(cornerRadius: DS.CornerRadius.extraLarge, style: .continuous)
             .fill(DS.Colors.background)
             .shadow(color: Color.black.opacity(0.5), radius: 20, x: 0, y: 10)
             .shadow(color: Color.black.opacity(0.3), radius: 4, x: 0, y: 2)
