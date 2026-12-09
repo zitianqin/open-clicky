@@ -94,7 +94,7 @@ struct LiveClaudeJobSmokeTests {
         #expect(finalRecord.lifecycleState == .finished(outcome: .completed), "Updates: \(collectedUpdates)")
         // `run()` returns only after the process exited and the claim was released.
         #expect(finalRecord.sessionProcess == nil)
-        #expect(finalRecord.claudeSessionEstablished)
+        #expect(finalRecord.establishedClaudeSessionID != nil)
         #expect(finalRecord.latestFinalMessage?.spokenSummary.isEmpty == false)
         #expect(finalRecord.usage?.estimatedCostUSD != nil)
         let writtenText = try String(contentsOf: liveJob.workspace.outputFolderURL.appending(path: "hello.txt"), encoding: .utf8)
@@ -170,7 +170,7 @@ struct LiveClaudeJobSmokeTests {
         _ = try await liveJob.runTurn()
         let firstTurnRecord = try await liveJob.record()
         try #require(firstTurnRecord.lifecycleState == .finished(outcome: .completed))
-        try #require(firstTurnRecord.claudeSessionEstablished)
+        let firstTurnSessionID = try #require(firstTurnRecord.establishedClaudeSessionID)
 
         try await liveJob.store.applyLifecycleEvent(.resumeRequested, to: liveJob.jobID, at: .now)
         try await liveJob.store.update(liveJob.jobID) { jobRecord in
@@ -180,7 +180,7 @@ struct LiveClaudeJobSmokeTests {
 
         let secondTurnRecord = try await liveJob.record()
         #expect(secondTurnRecord.lifecycleState == .finished(outcome: .completed), "Updates: \(collectedUpdates)")
-        #expect(secondTurnRecord.claudeSessionID == firstTurnRecord.claudeSessionID)
+        #expect(secondTurnRecord.establishedClaudeSessionID == firstTurnSessionID)
         #expect(secondTurnRecord.latestFinalMessage?.spokenSummary.lowercased().contains("walnut") == true)
     }
 }

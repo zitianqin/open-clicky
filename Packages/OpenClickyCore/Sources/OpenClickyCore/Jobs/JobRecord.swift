@@ -16,14 +16,16 @@ public struct JobPlanStep: Codable, Hashable, Sendable {
 
     public let text: String
     public let status: Status
-    // The id Claude's TaskCreate gave the task, which a later TaskUpdate names, in this
-    // turn or a later one. Nil for Codex, whose plan arrives whole each time.
-    public let claudeTaskID: String?
+    // The id the agent gave the step's task, which a later update names: Claude's
+    // TaskCreate id, named by TaskUpdate in this turn or a later one of the same session
+    // (the ids carry on across `--resume`, FINDINGS §12). Nil for Codex, whose plan
+    // arrives whole each time, and once the session it belonged to is gone.
+    public let agentTaskID: String?
 
-    public init(text: String, status: Status, claudeTaskID: String?) {
+    public init(text: String, status: Status, agentTaskID: String?) {
         self.text = text
         self.status = status
-        self.claudeTaskID = claudeTaskID
+        self.agentTaskID = agentTaskID
     }
 }
 
@@ -111,20 +113,15 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public let createdAt: Date
     public private(set) var updatedAt: Date
     // What Codex's `thread/resume` needs; nil until `thread/start` returns it. Claude jobs
-    // never set it: they use `claudeSessionID`.
+    // never set it: they use `establishedClaudeSessionID`.
     public var codexThreadID: String?
-    // The Claude Code session the job's turns run in: `--session-id <this>` until the
-    // CLI has saved the conversation, `--resume <this>` after. Starts as the job's own
-    // UUID, lowercase as Claude reports it back in `session_id`. A turn that ends before
-    // the model's first answer leaves an id that can neither be resumed ("No
-    // conversation found") nor created again ("already in use"), measured in FINDINGS
-    // §11, so a follow-up to such a turn starts under a new id (`ClaudeJobSession`).
-    public internal(set) var claudeSessionID: String
-    // Whether the CLI has saved the conversation under `claudeSessionID`, so the next
-    // turn can resume it: set once a turn's model has answered (its first `assistant`
-    // event or its `result`). `system/init` comes too early: the session file then holds
-    // no conversation yet (FINDINGS §11).
-    public internal(set) var claudeSessionEstablished: Bool
+    // The Claude Code session holding the job's conversation, which the next turn
+    // resumes (`--resume <this>`). Nil until a turn's model first answers: each turn
+    // without one starts a new session under a fresh id (`--session-id`), saved here on
+    // that turn's first `assistant` event after a verified `system/init`. At init the CLI
+    // hasn't saved the conversation yet (FINDINGS §11). Cleared again when a resume finds
+    // the conversation gone (FINDINGS §12), so the next turn starts afresh with the brief.
+    public internal(set) var establishedClaudeSessionID: String?
     public internal(set) var sessionProcess: JobSessionProcess?
     // The turn waiting for a running-job slot, kept on disk so a queued job survives a
     // relaunch. Only set while the job is queued: a new job waits with its brief, and a
@@ -155,8 +152,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.createdAt = createdAt
         updatedAt = createdAt
         codexThreadID = nil
-        claudeSessionID = id.uuid.uuidString.lowercased()
-        claudeSessionEstablished = false
+        establishedClaudeSessionID = nil
         sessionProcess = nil
         pendingTurn = .initialBrief
         planSteps = []

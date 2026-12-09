@@ -81,8 +81,9 @@ struct JobStoreTests {
         try await store.applyLifecycleEvent(.approvalRequested(approvalRequest), to: jobRecord.id, at: creationDate)
         jobRecord = try await store.update(jobRecord.id) { jobRecord in
             jobRecord.codexThreadID = "thread-1"
+            jobRecord.establishedClaudeSessionID = "session-1"
             jobRecord.isDismissed = true
-            jobRecord.planSteps = [JobPlanStep(text: "Find hotels", status: .inProgress, claudeTaskID: "1")]
+            jobRecord.planSteps = [JobPlanStep(text: "Find hotels", status: .inProgress, agentTaskID: "1")]
             jobRecord.usage = JobUsage(inputTokens: 10, outputTokens: 20, cachedInputTokens: 5, estimatedCostUSD: Decimal(string: "0.000320"))
             jobRecord.latestFinalMessage = JobFinalMessage(spokenSummary: "Done.", details: "Three days.", outputFiles: ["output/plan.md"])
         }
@@ -472,13 +473,6 @@ struct JobStoreTests {
         #expect(!(try await store.workspace(for: jobRecord.id)).isFolderPresent)
         try await store.deleteJob(jobRecord.id)
         #expect(await store.record(for: jobRecord.id) == nil)
-    }
-
-    @Test func claudeSessionIDsAreDerivedFromTheJobID() throws {
-        let jobID = JobID(uuid: try #require(UUID(uuidString: "00000000-0000-4000-8000-00000000000A")))
-        let jobRecord = JobRecord(id: jobID, title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "sonnet", createdAt: creationDate)
-        #expect(jobRecord.claudeSessionID == "00000000-0000-4000-8000-00000000000a")
-        #expect(jobRecord.codexThreadID == nil)
     }
 
     @Test func recentRecordsAreTheMostRecentlyChangedFirst() async throws {

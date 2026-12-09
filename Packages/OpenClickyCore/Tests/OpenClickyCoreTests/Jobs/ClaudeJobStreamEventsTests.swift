@@ -17,6 +17,10 @@ struct ClaudeJobStreamEventsTests {
         "claude-json-schema-interrupt.transcript",
         "claude-json-schema-resume-new-process.transcript",
         "claude-job-glob-grep-outside-refused.transcript",
+        "claude-job-interrupt-at-init-then-resume.transcript",
+        "claude-job-interrupt-before-init.transcript",
+        "claude-job-task-ids-across-resume.transcript",
+        "claude-job-unknown-model-then-resume.transcript",
         "claude-job-webfetch-file-url.transcript",
         "claude-job-webfetch-local-and-private-hosts.transcript",
         "claude-job-webfetch-websearch-ask.transcript",
@@ -175,10 +179,10 @@ struct ClaudeJobStreamEventsTests {
                 }
             }
         }
-        #expect(planChanges.first == [JobPlanStep(text: "write inside", status: .pending, claudeTaskID: "1")])
+        #expect(planChanges.first == [JobPlanStep(text: "write inside", status: .pending, agentTaskID: "1")])
         #expect(planChanges.last == [
-            JobPlanStep(text: "write inside", status: .completed, claudeTaskID: "1"),
-            JobPlanStep(text: "write outside", status: .completed, claudeTaskID: "2"),
+            JobPlanStep(text: "write inside", status: .completed, agentTaskID: "1"),
+            JobPlanStep(text: "write outside", status: .completed, agentTaskID: "2"),
         ])
         #expect(planChanges.count == 4)
         // Paths inside the job folder are shown relative to it; others in full.
@@ -191,34 +195,83 @@ struct ClaudeJobStreamEventsTests {
         #expect(activityLines.last?.hasPrefix("Only the inside write succeeded") == true)
     }
 
-    // A follow-up's tracker starts from the record's plan: a TaskUpdate for an earlier
-    // turn's task applies, and a new TaskCreate goes after the earlier tasks.
-    @Test func planCarriesOverFromEarlierTurns() {
-        var progressTracker = ClaudeJobProgressTracker(planSteps: [
-            JobPlanStep(text: "Find hotels", status: .inProgress, claudeTaskID: "1"),
-            JobPlanStep(text: "Book one", status: .pending, claudeTaskID: "2"),
+    // The events of each process in a multi-process transcript, split at each exit.
+    private func receivedEventsPerProcess(in fixtureFileName: String) throws -> [[ClaudeJobStreamEvent]] {
+        var eventsPerProcess: [[ClaudeJobStreamEvent]] = [[]]
+        for entry in try entries(in: fixtureFileName) {
+            switch entry {
+            case .received(let line):
+                eventsPerProcess[eventsPerProcess.count - 1].append(try ClaudeJobStreamEvent.decode(line: line))
+            case .endOfOutput:
+                eventsPerProcess.append([])
+            case .sent, .signal:
+                break
+            }
+        }
+        return eventsPerProcess.filter { !$0.isEmpty }
+    }
+
+    // The plan the tracker reports by the end of `events`, starting from `planSteps`.
+    private func finalPlan(after events: [ClaudeJobStreamEvent], startingFrom planSteps: [JobPlanStep]) -> [JobPlanStep] {
+        var progressTracker = ClaudeJobProgressTracker(planSteps: planSteps)
+        var latestPlanSteps = planSteps
+        for event in events {
+            for case .planChanged(let changedPlanSteps) in progressTracker.changes(for: event) {
+                latestPlanSteps = changedPlanSteps
+            }
+        }
+        return latestPlanSteps
+    }
+
+    // Measured (FINDINGS §12): task ids carry on across `--resume`, so a follow-up's
+    // tracker starts from the record's plan. Turn 1 creates #1 and #2; turn 2, a new
+    // process, creates #3 and completes it.
+    @Test func planCarriesOverAcrossResumedTurns() throws {
+        let eventsPerProcess = try receivedEventsPerProcess(in: "claude-job-task-ids-across-resume.transcript")
+        try #require(eventsPerProcess.count == 2)
+        let firstTurnPlan = finalPlan(after: eventsPerProcess[0], startingFrom: [])
+        #expect(firstTurnPlan == [
+            JobPlanStep(text: "alpha", status: .pending, agentTaskID: "1"),
+            JobPlanStep(text: "beta", status: .pending, agentTaskID: "2"),
         ])
-        _ = progressTracker.changes(for: .assistantMessage(contentBlocks: [
-            .toolUse(ClaudeJobToolUse(toolUseID: "t1", toolName: "TaskUpdate", input: .object(["taskId": .string("1"), "status": .string("completed")]))),
-        ]))
-        _ = progressTracker.changes(for: .toolResults(ClaudeJobToolResults(toolResults: [.init(toolUseID: "t1", isError: false)], structuredToolResult: nil)))
-        let activityChanges = progressTracker.changes(for: .assistantMessage(contentBlocks: [
-            .toolUse(ClaudeJobToolUse(toolUseID: "t2", toolName: "TaskUpdate", input: .object(["taskId": .string("2"), "status": .string("in_progress")]))),
-        ]))
-        #expect(activityChanges == [.activityChanged("Working on: Book one")])
-        _ = progressTracker.changes(for: .toolResults(ClaudeJobToolResults(toolResults: [.init(toolUseID: "t2", isError: false)], structuredToolResult: nil)))
-        _ = progressTracker.changes(for: .assistantMessage(contentBlocks: [
-            .toolUse(ClaudeJobToolUse(toolUseID: "t3", toolName: "TaskCreate", input: .object(["subject": .string("Pack")]))),
-        ]))
-        let planChanges = progressTracker.changes(for: .toolResults(ClaudeJobToolResults(
-            toolResults: [.init(toolUseID: "t3", isError: false)],
-            structuredToolResult: .object(["task": .object(["id": .string("3"), "subject": .string("Pack")])])
-        )))
-        #expect(planChanges == [.planChanged([
-            JobPlanStep(text: "Find hotels", status: .completed, claudeTaskID: "1"),
-            JobPlanStep(text: "Book one", status: .inProgress, claudeTaskID: "2"),
-            JobPlanStep(text: "Pack", status: .pending, claudeTaskID: "3"),
-        ])])
+        #expect(finalPlan(after: eventsPerProcess[1], startingFrom: firstTurnPlan) == firstTurnPlan + [
+            JobPlanStep(text: "gamma", status: .completed, agentTaskID: "3"),
+        ])
+    }
+
+    // Measured (FINDINGS §12): a `--resume` of a session the CLI doesn't have ends at once
+    // with an error result and no init.
+    @Test func resumeOfAMissingConversationIsRecognised() throws {
+        let events = try receivedEvents(in: "claude-job-resume-unknown-session.transcript")
+        #expect(!events.contains { if case .systemInitialization = $0 { true } else { false } })
+        let turnResult = try #require(turnResults(in: "claude-job-resume-unknown-session.transcript").first)
+        #expect(turnResult.reportsConversationNotFound)
+        // Other errors, an interrupt's included, are not mistaken for it.
+        for otherFixtureFileName in ["claude-job-interrupt-before-init.transcript", "claude-job-unknown-model-then-resume.transcript"] {
+            for otherTurnResult in try turnResults(in: otherFixtureFileName) {
+                #expect(!otherTurnResult.reportsConversationNotFound)
+            }
+        }
+    }
+
+    // Measured (FINDINGS §12): an interrupt sent right after the turn's message, before
+    // init, is acknowledged first; the turn then reports init and ends aborted, with no
+    // tool use.
+    @Test func interruptBeforeInitEndsTheTurnWithoutToolUse() throws {
+        let eventsPerProcess = try receivedEventsPerProcess(in: "claude-job-interrupt-before-init.transcript")
+        try #require(eventsPerProcess.count == 3)
+        for events in eventsPerProcess {
+            guard case .controlResponse = events.first else {
+                Issue.record("The interrupt's acknowledgement should come first: \(events)")
+                continue
+            }
+            #expect(!events.contains { $0.showsTheSessionActing })
+            guard case .result(let turnResult)? = events.last else {
+                Issue.record("The turn should end with its result")
+                continue
+            }
+            #expect(turnResult.terminalReason == "aborted_streaming")
+        }
     }
 
     // Measured (FINDINGS §10): WebFetch and WebSearch ask before every call, even a second

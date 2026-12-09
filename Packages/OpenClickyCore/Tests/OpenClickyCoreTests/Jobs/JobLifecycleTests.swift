@@ -82,6 +82,7 @@ struct JobLifecycleTests {
             .failed(reason: .agentReportedError(message: "usage limit")),
             .failed(reason: .couldNotStart(detail: "missing")),
             .failed(reason: .processExitedUnexpectedly(detail: "SIGKILL")),
+            .failed(reason: .agentConversationNotFound),
         ]
         for resumableOutcome in resumableOutcomes {
             #expect(try JobLifecycleState.finished(outcome: resumableOutcome).applying(.resumeRequested) == .queued, "\(resumableOutcome)")

@@ -35,6 +35,33 @@ enum ClaudeJobToolName: String, CaseIterable, Sendable {
     static let requestedTools = allCases.filter { $0 != .structuredOutput }
 }
 
+// The Claude Code session one turn's process runs in.
+enum ClaudeJobSessionChoice: Sendable, Equatable {
+    // No conversation is saved yet: a new session under an id made for this spawn
+    // (`--session-id`). The record keeps the id only once the model has answered, so a
+    // turn that ends sooner leaves nothing behind to resume (FINDINGS §11).
+    case startNewSession(sessionID: String)
+    // The record's established session (`--resume`).
+    case resumeEstablishedSession(sessionID: String)
+
+    // A new id for every spawn without an established session: an id whose turn ended
+    // before the model answered can't be created again ("already in use", FINDINGS §11).
+    // Lowercase, as Claude reports it back in `session_id`.
+    static func forNextTurn(of jobRecord: JobRecord) -> ClaudeJobSessionChoice {
+        guard let establishedClaudeSessionID = jobRecord.establishedClaudeSessionID else {
+            return .startNewSession(sessionID: UUID().uuidString.lowercased())
+        }
+        return .resumeEstablishedSession(sessionID: establishedClaudeSessionID)
+    }
+
+    var sessionID: String {
+        switch self {
+        case .startNewSession(let sessionID), .resumeEstablishedSession(let sessionID):
+            return sessionID
+        }
+    }
+}
+
 enum ClaudeJobLaunchError: Error, Hashable, Sendable, CustomStringConvertible {
     // The environment the CLI was found with lacks a variable a job can't run without.
     case missingEnvironmentVariable(name: String)
@@ -67,13 +94,14 @@ enum ClaudeJobLaunchArguments {
     static let optionalInheritedEnvironmentVariableNames = ["LANG"]
     static let temporaryDirectoryEnvironmentVariableName = "TMPDIR"
 
-    // The turn's command line. The session id is the job's own: `--session-id` creates
-    // the conversation under it until the CLI has saved one (`claudeSessionEstablished`),
-    // and `--resume` continues it after.
-    static func arguments(for jobRecord: JobRecord) -> [String] {
-        let sessionArguments = jobRecord.claudeSessionEstablished
-            ? ["--resume", jobRecord.claudeSessionID]
-            : ["--session-id", jobRecord.claudeSessionID]
+    // The turn's command line, in the session `sessionChoice` names.
+    static func arguments(for jobRecord: JobRecord, sessionChoice: ClaudeJobSessionChoice) -> [String] {
+        let sessionArguments = switch sessionChoice {
+        case .startNewSession(let sessionID):
+            ["--session-id", sessionID]
+        case .resumeEstablishedSession(let sessionID):
+            ["--resume", sessionID]
+        }
         // An empty model leaves the choice to the CLI's own default.
         let modelArguments = jobRecord.modelIdentifier.isEmpty ? [] : ["--model", jobRecord.modelIdentifier]
         return ClaudeLockdownArguments.arguments + [
@@ -107,14 +135,16 @@ enum ClaudeJobLaunchArguments {
     }
 
     // The text the turn sends: the brief on the first turn, the user's message after.
-    // A follow-up in a conversation the CLI never saved (the first turn ended before
-    // the model answered) starts that conversation afresh, so it carries the brief too.
-    static func turnText(for turn: JobTurn, of jobRecord: JobRecord) -> String {
-        switch turn {
-        case .initialBrief:
+    // A follow-up in a new session (no earlier turn's model answered, or the CLI lost the
+    // conversation) carries the brief too, since this conversation has never seen it.
+    static func turnText(for turn: JobTurn, of jobRecord: JobRecord, sessionChoice: ClaudeJobSessionChoice) -> String {
+        switch (turn, sessionChoice) {
+        case (.initialBrief, _):
             return jobRecord.brief
-        case .followUp(let message):
-            return jobRecord.claudeSessionEstablished ? message : jobRecord.brief + "\n\n" + message
+        case (.followUp(let message), .startNewSession):
+            return jobRecord.brief + "\n\n" + message
+        case (.followUp(let message), .resumeEstablishedSession):
+            return message
         }
     }
 

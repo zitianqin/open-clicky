@@ -15,8 +15,10 @@ enum ClaudeJobProgressChange: Sendable, Equatable {
 // calls, not one list. A task is added when its TaskCreate *result* arrives, since only
 // the result carries the id the CLI gave it (`tool_use_result.task.id`); a TaskUpdate
 // is applied when its result reports no error. The tracker starts from the plan the
-// record already holds, so a follow-up's TaskUpdate can change a task an earlier turn
-// made, and its TaskCreate adds to the end.
+// record already holds: a session's task ids carry on across `--resume` (FINDINGS §12),
+// so a follow-up's TaskUpdate can change a task an earlier turn made, and its TaskCreate
+// adds to the end. A new session numbers its tasks from 1 again, which is why the
+// record drops the ids when it forgets a lost session (`ClaudeJobSession`).
 struct ClaudeJobProgressTracker {
     // TaskUpdate's `status` values, as measured and documented by the tool.
     private enum ClaudeTaskStatus: String {
@@ -94,11 +96,11 @@ struct ClaudeJobProgressTracker {
                 Self.logger.error("A TaskCreate result had no task id or subject; the plan skips it")
                 return false
             }
-            planSteps.append(JobPlanStep(text: subject, status: .pending, claudeTaskID: taskID))
+            planSteps.append(JobPlanStep(text: subject, status: .pending, agentTaskID: taskID))
             return true
         case .taskUpdate:
             guard let taskID = toolUse.input[field: "taskId"]?.asString,
-                  let planStepIndex = planSteps.firstIndex(where: { $0.claudeTaskID == taskID }) else {
+                  let planStepIndex = planSteps.firstIndex(where: { $0.agentTaskID == taskID }) else {
                 Self.logger.error("A TaskUpdate named a task the plan doesn't have; the plan skips it")
                 return false
             }
@@ -116,7 +118,7 @@ struct ClaudeJobProgressTracker {
                 }
             }
             let updatedText = toolUse.input[field: "subject"]?.asString ?? planStep.text
-            planSteps[planStepIndex] = JobPlanStep(text: updatedText, status: updatedStatus, claudeTaskID: planStep.claudeTaskID)
+            planSteps[planStepIndex] = JobPlanStep(text: updatedText, status: updatedStatus, agentTaskID: planStep.agentTaskID)
             return true
         default:
             return false
@@ -149,7 +151,7 @@ struct ClaudeJobProgressTracker {
         case .taskUpdate:
             guard input[field: "status"]?.asString == ClaudeTaskStatus.inProgress.rawValue,
                   let taskID = input[field: "taskId"]?.asString,
-                  let planStep = planSteps.first(where: { $0.claudeTaskID == taskID }) else { return nil }
+                  let planStep = planSteps.first(where: { $0.agentTaskID == taskID }) else { return nil }
             return "Working on: \(planStep.text)"
         case .taskList:
             return nil

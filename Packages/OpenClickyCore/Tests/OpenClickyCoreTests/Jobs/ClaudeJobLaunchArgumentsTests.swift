@@ -18,22 +18,38 @@ struct ClaudeJobLaunchArgumentsTests {
         return arguments[flagIndex + 1]
     }
 
+    private let establishedClaudeSessionID = "0a1b2c3d-0000-4000-8000-000000000001"
+
     private var establishedJobRecord: JobRecord {
         var establishedJobRecord = jobRecord
-        establishedJobRecord.claudeSessionEstablished = true
+        establishedJobRecord.establishedClaudeSessionID = establishedClaudeSessionID
         return establishedJobRecord
     }
 
-    @Test func firstTurnCreatesTheSessionUnderTheJobsOwnID() {
-        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord)
-        #expect(value(of: "--session-id", in: arguments) == "6f9619ff-8b86-d011-b42d-00c04fc964ff")
+    // Every spawn without an established session gets a new id of its own: one whose
+    // turn ended before the model answered can't be created again (FINDINGS §11).
+    @Test func turnsWithoutAnEstablishedSessionStartANewOneEachTime() {
+        let firstSessionChoice = ClaudeJobSessionChoice.forNextTurn(of: jobRecord)
+        let secondSessionChoice = ClaudeJobSessionChoice.forNextTurn(of: jobRecord)
+        guard case .startNewSession(let firstSessionID) = firstSessionChoice,
+              case .startNewSession(let secondSessionID) = secondSessionChoice else {
+            Issue.record("Expected new sessions, got \(firstSessionChoice) and \(secondSessionChoice)")
+            return
+        }
+        #expect(firstSessionID != secondSessionID)
+        #expect(firstSessionID == firstSessionID.lowercased())
+
+        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: firstSessionChoice)
+        #expect(value(of: "--session-id", in: arguments) == firstSessionID)
         #expect(!arguments.contains("--resume"))
         #expect(value(of: "--model", in: arguments) == "haiku")
     }
 
     @Test func establishedSessionIsResumedWithTheSchemaAgain() {
-        let arguments = ClaudeJobLaunchArguments.arguments(for: establishedJobRecord)
-        #expect(value(of: "--resume", in: arguments) == jobRecord.claudeSessionID)
+        let sessionChoice = ClaudeJobSessionChoice.forNextTurn(of: establishedJobRecord)
+        #expect(sessionChoice == .resumeEstablishedSession(sessionID: establishedClaudeSessionID))
+        let arguments = ClaudeJobLaunchArguments.arguments(for: establishedJobRecord, sessionChoice: sessionChoice)
+        #expect(value(of: "--resume", in: arguments) == establishedClaudeSessionID)
         #expect(!arguments.contains("--session-id"))
         #expect(value(of: "--json-schema", in: arguments) == ClaudeJobLaunchArguments.finalMessageSchemaJSON)
     }
@@ -41,7 +57,7 @@ struct ClaudeJobLaunchArgumentsTests {
     // The measured lockdown: restricted file tools, named tools only (never `default`,
     // never Bash), in-folder edits allowed, approvals over stdio.
     @Test func lockdownFlagsAreTheMeasuredOnes() {
-        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord)
+        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"))
         #expect(Array(arguments.prefix(ClaudeLockdownArguments.arguments.count)) == ClaudeLockdownArguments.arguments)
         #expect(value(of: "--tools", in: arguments) == "Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,TaskCreate,TaskUpdate,TaskList")
         #expect(value(of: "--permission-mode", in: arguments) == "acceptEdits")
@@ -61,15 +77,16 @@ struct ClaudeJobLaunchArgumentsTests {
 
     @Test func emptyModelLeavesTheChoiceToTheCLI() {
         let defaultModelRecord = JobRecord(id: jobRecord.id, title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", createdAt: .now)
-        #expect(!ClaudeJobLaunchArguments.arguments(for: defaultModelRecord).contains("--model"))
+        #expect(!ClaudeJobLaunchArguments.arguments(for: defaultModelRecord, sessionChoice: .startNewSession(sessionID: "s")).contains("--model"))
     }
 
-    // A follow-up to a conversation the CLI never saved carries the brief, since the
-    // model never saw it.
+    // A follow-up in a new session carries the brief, since that conversation never saw it.
     @Test func turnTextIsTheBriefFirstAndTheMessageAfter() {
-        #expect(ClaudeJobLaunchArguments.turnText(for: .initialBrief, of: jobRecord) == jobRecord.brief)
-        #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: establishedJobRecord) == "More.")
-        #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: jobRecord) == jobRecord.brief + "\n\nMore.")
+        let newSession = ClaudeJobSessionChoice.startNewSession(sessionID: "new")
+        let establishedSession = ClaudeJobSessionChoice.resumeEstablishedSession(sessionID: establishedClaudeSessionID)
+        #expect(ClaudeJobLaunchArguments.turnText(for: .initialBrief, of: jobRecord, sessionChoice: newSession) == jobRecord.brief)
+        #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: establishedJobRecord, sessionChoice: establishedSession) == "More.")
+        #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: jobRecord, sessionChoice: newSession) == jobRecord.brief + "\n\nMore.")
     }
 
     // Nothing from the user's shell beyond the allowlist reaches a job; its TMPDIR is the

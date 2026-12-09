@@ -78,6 +78,9 @@ public enum JobFailureReason: Codable, Hashable, Sendable, CustomStringConvertib
     case agentReportedError(message: String)
     // The CLI process exited while the turn was still running.
     case processExitedUnexpectedly(detail: String)
+    // The agent no longer has the job's conversation (Claude Code removes old sessions).
+    // The runner forgets it, so a follow-up starts a new conversation from the brief.
+    case agentConversationNotFound
     // The job's record couldn't be written, so its state on disk can't be trusted.
     case recordSaveFailed(detail: String)
     // The job folder was moved or deleted, so the session can't carry on there.
@@ -87,7 +90,7 @@ public enum JobFailureReason: Codable, Hashable, Sendable, CustomStringConvertib
     // can't be trusted to hold the session's real state.
     var allowsResume: Bool {
         switch self {
-        case .couldNotStart, .agentReportedError, .processExitedUnexpectedly:
+        case .couldNotStart, .agentReportedError, .processExitedUnexpectedly, .agentConversationNotFound:
             return true
         case .recordSaveFailed, .workspaceFolderMissing:
             return false
@@ -102,6 +105,8 @@ public enum JobFailureReason: Codable, Hashable, Sendable, CustomStringConvertib
             return message
         case .processExitedUnexpectedly(let detail):
             return "The agent stopped unexpectedly: \(detail)"
+        case .agentConversationNotFound:
+            return "The agent no longer has this job's conversation. A follow-up starts a new one from the brief."
         case .recordSaveFailed(let detail):
             return "OpenClicky couldn't save this job: \(detail)"
         case .workspaceFolderMissing(let path):

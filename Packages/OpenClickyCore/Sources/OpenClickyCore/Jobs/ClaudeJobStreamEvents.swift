@@ -29,8 +29,8 @@ enum ClaudeJobStreamEvent: Sendable, Equatable {
     // request, or a finished turn. A job only lets one through once `system/init` has
     // shown the session is the locked-down one asked for. An error `result` is the
     // exception: the CLI ends a turn that never started that way, with no init at all
-    // (a `--resume` that finds no conversation, FINDINGS §11), and its message is the
-    // failure to report.
+    // (a `--resume` that finds no conversation, FINDINGS §11 and §12), and its message is
+    // the failure to report.
     var showsTheSessionActing: Bool {
         switch self {
         case .assistantMessage(let contentBlocks):
@@ -266,6 +266,15 @@ struct ClaudeJobTurnResult: Sendable, Equatable, Decodable {
             cachedInputTokens: modelUsages.reduce(0) { $0 + $1.cacheReadInputTokens },
             estimatedCostUSD: modelUsages.reduce(Decimal(0)) { $0 + $1.costUSD }
         )
+    }
+
+    // The start of the error a `--resume` reports, with no `system/init`, when the CLI no
+    // longer has the session's conversation (FINDINGS §11, §12). Only the message tells
+    // it apart from other errors before init.
+    static let conversationNotFoundErrorPrefix = "No conversation found with session ID"
+
+    var reportsConversationNotFound: Bool {
+        turnResult.isError && turnResult.errorMessages.contains { $0.hasPrefix(Self.conversationNotFoundErrorPrefix) }
     }
 
     // The final message, or nil when the turn produced none (interrupted or failed).

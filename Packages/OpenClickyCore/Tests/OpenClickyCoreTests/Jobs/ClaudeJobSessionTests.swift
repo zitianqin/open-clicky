@@ -6,6 +6,8 @@ import Testing
 // what the session sends, so a test can drive a whole turn through the real process
 // plumbing. Each script reads the turn's user message first. The job's environment is
 // minimal, so the logs' absolute paths are baked into the script rather than passed in.
+// Every printed line has `sessionIDPlaceholder` replaced by the session id the script
+// was given (`--session-id` or `--resume`), since a new session's id is made per spawn.
 private struct FakeClaudeJobCLI {
     let scratchFolderURL: URL
     let executableURL: URL
@@ -22,6 +24,12 @@ private struct FakeClaudeJobCLI {
             printf '%s\\n' "$@" > '\(scratchFolderURL.appending(path: "arguments.log").path)'
             /usr/bin/env > '\(scratchFolderURL.appending(path: "environment.log").path)'
             log_line() { printf '%s\\n' "$1" >> '\(scratchFolderURL.appending(path: "stdin.log").path)'; }
+            session_id=''
+            previous_argument=''
+            for argument in "$@"; do
+                case "$previous_argument" in --session-id|--resume) session_id="$argument" ;; esac
+                previous_argument="$argument"
+            done
             read -r turn_line; log_line "$turn_line"
             \(scriptBody)
             """
@@ -34,9 +42,18 @@ private struct FakeClaudeJobCLI {
         return try String(contentsOf: logURL, encoding: .utf8).split(separator: "\n").map(String.init)
     }
 
-    // A shell line printing `jsonLine` on stdout.
+    static let sessionIDPlaceholder = "SESSION_ID_FROM_ARGUMENTS"
+
+    // A shell line printing `jsonLine` on stdout, with the session id filled in.
     static func emit(_ jsonLine: String) -> String {
-        "printf '%s\\n' '\(jsonLine.replacingOccurrences(of: "'", with: "'\\''"))'"
+        "printf '%s\\n' '\(jsonLine.replacingOccurrences(of: "'", with: "'\\''"))' | sed \"s/\(sessionIDPlaceholder)/$session_id/g\""
+    }
+
+    // The value after `flag` in the logged arguments.
+    func loggedArgument(after flag: String) throws -> String? {
+        let arguments = try loggedLines(at: argumentsLogURL)
+        guard let flagIndex = arguments.firstIndex(of: flag), arguments.indices.contains(flagIndex + 1) else { return nil }
+        return arguments[flagIndex + 1]
     }
 
     // Logs every further stdin line until the session closes stdin.
@@ -93,7 +110,7 @@ struct ClaudeJobSessionTests {
 
         // The `system/init` line of the session asked for.
         func initialization(toolNames: [String] = FakeClaudeJobCLI.allExpectedToolNames, permissionMode: String = "acceptEdits") -> String {
-            FakeClaudeJobCLI.initialization(workingDirectoryPath: reportedWorkingDirectoryPath, sessionID: jobRecord.claudeSessionID, toolNames: toolNames, permissionMode: permissionMode)
+            FakeClaudeJobCLI.initialization(workingDirectoryPath: reportedWorkingDirectoryPath, sessionID: FakeClaudeJobCLI.sessionIDPlaceholder, toolNames: toolNames, permissionMode: permissionMode)
         }
 
         func makeFakeCLI(scriptBody: String) throws -> FakeClaudeJobCLI {
@@ -191,9 +208,10 @@ struct ClaudeJobSessionTests {
         #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
         #expect(finalRecord.sessionProcess == nil)
         #expect(finalRecord.latestFinalMessage == JobFinalMessage(spokenSummary: "Wrote the hello file.", details: "Wrote output/hello.txt.", outputFiles: ["output/hello.txt"]))
-        #expect(finalRecord.planSteps == [JobPlanStep(text: "Write hello", status: .completed, claudeTaskID: "1")])
-        // The model answered, so the next turn resumes this conversation.
-        #expect(finalRecord.claudeSessionEstablished)
+        #expect(finalRecord.planSteps == [JobPlanStep(text: "Write hello", status: .completed, agentTaskID: "1")])
+        // The model answered, so the next turn resumes this new session.
+        let newSessionID = try #require(try fakeCLI.loggedArgument(after: "--session-id"))
+        #expect(finalRecord.establishedClaudeSessionID == newSessionID)
         #expect(finalRecord.pendingTurn == nil)
         #expect(finalRecord.usage == JobUsage(inputTokens: 15, outputTokens: 20, cachedInputTokens: 30, estimatedCostUSD: Decimal(string: "0.0125")))
 
@@ -206,13 +224,11 @@ struct ClaudeJobSessionTests {
             return processIdentity.processGroupID == processIdentity.processIdentifier
         })
 
-        // The CLI got the brief as the turn and ran in a new session under the job's id.
+        // The CLI got the brief as the turn, in a new session.
         let sentLines = try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL)
         #expect(sentLines.count == 1)
         #expect(sentLines.first?.contains("Write hello.") == true)
-        let arguments = try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL)
-        #expect(arguments.contains(harness.jobRecord.claudeSessionID))
-        #expect(arguments.contains("--session-id"))
+        #expect(!(try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL)).contains("--resume"))
 
         // Only the allowlisted variables reached the CLI (the shell adds PWD, SHLVL and _).
         let environmentNames = Set(try fakeCLI.loggedLines(at: fakeCLI.environmentLogURL).compactMap { $0.split(separator: "=").first.map(String.init) })
@@ -338,7 +354,7 @@ struct ClaudeJobSessionTests {
         #expect(detail.contains("fatal: the agent fell over"))
         #expect(finalRecord.sessionProcess == nil)
         // The CLI died after init, before the model answered: nothing to resume.
-        #expect(!finalRecord.claudeSessionEstablished)
+        #expect(finalRecord.establishedClaudeSessionID == nil)
     }
 
     // Fail closed: a session that isn't the locked-down one asked for is stopped.
@@ -443,18 +459,18 @@ struct ClaudeJobSessionTests {
     @Test(.timeLimit(.minutes(1)))
     func initInAnotherFolderStopsTheJob() async throws {
         try await expectCouldNotStart(scriptLines: { harness in [
-            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: harness.scratchFolderURL.path, sessionID: harness.jobRecord.claudeSessionID)),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: harness.scratchFolderURL.path, sessionID: FakeClaudeJobCLI.sessionIDPlaceholder)),
         ] }, detailContaining: "working folder")
     }
 
-    // An error result with no init is a turn that never started (a resume that finds no
-    // conversation): its message is the failure, not a lockdown violation.
+    // An error result with no init is a turn that never started: its message is the
+    // failure, not a lockdown violation.
     @Test(.timeLimit(.minutes(1)))
     func errorResultBeforeInitReportsTheCLIsError() async throws {
         let harness = try await Harness.make()
         defer { harness.remove() }
         let fakeCLI = try harness.makeFakeCLI(scriptBody: [
-            FakeClaudeJobCLI.emit(#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":null,"errors":["No conversation found with session ID: s"],"permission_denials":[]}"#),
+            FakeClaudeJobCLI.emit(#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":null,"errors":["The session couldn't start"],"permission_denials":[]}"#),
             FakeClaudeJobCLI.logStandardInputUntilClosed,
         ].joined(separator: "\n"))
         let session = harness.makeSession(for: fakeCLI)
@@ -464,8 +480,8 @@ struct ClaudeJobSessionTests {
         await collection.value
 
         let finalRecord = try await harness.finalRecord()
-        #expect(finalRecord.failureReason == .agentReportedError(message: "No conversation found with session ID: s"))
-        #expect(!finalRecord.claudeSessionEstablished)
+        #expect(finalRecord.failureReason == .agentReportedError(message: "The session couldn't start"))
+        #expect(finalRecord.establishedClaudeSessionID == nil)
     }
 
     // A result that can't be read fails the turn, and stdin is closed so the CLI exits.
@@ -493,18 +509,15 @@ struct ClaudeJobSessionTests {
 
     // MARK: Sessions across turns
 
-    // A follow-up to a first turn that ended before the model answered can't use the
-    // burned session id (FINDINGS §11): it starts a new session, and sends the brief too.
+    // A follow-up to a first turn that ended before the model answered has no session to
+    // resume: it starts a new one, and sends the brief too.
     @Test(.timeLimit(.minutes(1)))
-    func followUpToAnUnsavedConversationStartsANewSessionWithTheBrief() async throws {
+    func followUpWithoutAnEstablishedSessionStartsANewOneWithTheBrief() async throws {
         let harness = try await Harness.make()
         defer { harness.remove() }
         try await harness.store.update(harness.jobRecord.id) { jobRecord in jobRecord.pendingTurn = .followUp(message: "Add a second file.") }
-        // The init must name the new session, which the script reads from its arguments.
         let fakeCLI = try harness.makeFakeCLI(scriptBody: [
-            #"session_id=$(sed -n '/^--session-id$/{n;p;}' '\#(harness.scratchFolderURL.appending(path: "arguments.log").path)')"#,
-            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.initialization(workingDirectoryPath: harness.reportedWorkingDirectoryPath, sessionID: "SESSION_PLACEHOLDER"))
-                + #" | sed "s/SESSION_PLACEHOLDER/$session_id/""#,
+            FakeClaudeJobCLI.emit(harness.initialization()),
             FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
             FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Added it.")),
             FakeClaudeJobCLI.logStandardInputUntilClosed,
@@ -517,25 +530,46 @@ struct ClaudeJobSessionTests {
 
         let finalRecord = try await harness.finalRecord()
         #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
-        #expect(finalRecord.claudeSessionID != harness.jobRecord.claudeSessionID)
-        #expect(finalRecord.claudeSessionEstablished)
-        let arguments = try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL)
-        #expect(arguments.contains(finalRecord.claudeSessionID))
-        #expect(!arguments.contains("--resume"))
+        let newSessionID = try #require(try fakeCLI.loggedArgument(after: "--session-id"))
+        #expect(finalRecord.establishedClaudeSessionID == newSessionID)
+        #expect(try fakeCLI.loggedArgument(after: "--resume") == nil)
         let turnLine = try #require(try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL).first)
         #expect(turnLine.contains("Write hello.") && turnLine.contains("Add a second file."))
     }
 
+    // Text the CLI prints before its init proves nothing about the conversation: only an
+    // answer after a verified init establishes the session.
     @Test(.timeLimit(.minutes(1)))
-    func followUpToASavedConversationResumesIt() async throws {
+    func answerBeforeInitDoesNotEstablishTheSession() async throws {
         let harness = try await Harness.make()
         defer { harness.remove() }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
+            FakeClaudeJobCLI.emit(harness.initialization()),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.interruptedResult),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        #expect(try await harness.finalRecord().establishedClaudeSessionID == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func followUpToAnEstablishedSessionResumesIt() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let establishedClaudeSessionID = "0a1b2c3d-0000-4000-8000-000000000001"
         try await harness.store.update(harness.jobRecord.id) { jobRecord in
             jobRecord.pendingTurn = .followUp(message: "Add a second file.")
-            jobRecord.claudeSessionEstablished = true
+            jobRecord.establishedClaudeSessionID = establishedClaudeSessionID
         }
         let fakeCLI = try harness.makeFakeCLI(scriptBody: [
             FakeClaudeJobCLI.emit(harness.initialization()),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
             FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Added it.")),
             FakeClaudeJobCLI.logStandardInputUntilClosed,
         ].joined(separator: "\n"))
@@ -545,10 +579,44 @@ struct ClaudeJobSessionTests {
         try await run.value
         await collection.value
 
-        #expect(try await harness.finalRecord().lifecycleState == .finished(outcome: .completed))
-        let arguments = try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL)
-        #expect(arguments.contains("--resume") && arguments.contains(harness.jobRecord.claudeSessionID))
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
+        #expect(finalRecord.establishedClaudeSessionID == establishedClaudeSessionID)
+        #expect(try fakeCLI.loggedArgument(after: "--resume") == establishedClaudeSessionID)
+        #expect(try fakeCLI.loggedArgument(after: "--session-id") == nil)
         #expect(try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL).first?.contains("Write hello.") == false)
+    }
+
+    // Claude Code removes old sessions. A resume that finds the conversation gone (the
+    // measured error, with no init) fails the turn as resumable and forgets the session,
+    // so the next turn starts a new one with the brief; the plan's task ids, which named
+    // the lost session's tasks, are dropped.
+    @Test(.timeLimit(.minutes(1)))
+    func resumeOfALostConversationForgetsIt() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let lostClaudeSessionID = "0a1b2c3d-0000-4000-8000-000000000002"
+        try await harness.store.update(harness.jobRecord.id) { jobRecord in
+            jobRecord.pendingTurn = .followUp(message: "Add a second file.")
+            jobRecord.establishedClaudeSessionID = lostClaudeSessionID
+            jobRecord.planSteps = [JobPlanStep(text: "Write hello", status: .completed, agentTaskID: "1")]
+        }
+        let notFoundResult = #"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"result":null,"errors":["No conversation found with session ID: \#(lostClaudeSessionID)"],"permission_denials":[]}"#
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(notFoundResult),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.failureReason == .agentConversationNotFound)
+        #expect(finalRecord.establishedClaudeSessionID == nil)
+        #expect(finalRecord.planSteps == [JobPlanStep(text: "Write hello", status: .completed, agentTaskID: nil)])
+        #expect(try finalRecord.lifecycleState.applying(.resumeRequested) == .queued)
     }
 
     @Test(.timeLimit(.minutes(1)))

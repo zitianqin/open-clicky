@@ -61,6 +61,11 @@ public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConver
 // Nothing here is timed: if the CLI ignores the interrupt, the user's Force stop ends
 // its process group. Only quitting the app (`stopForAppQuit`) escalates on its own.
 //
+// Sessions: a turn resumes `JobRecord.establishedClaudeSessionID` when there is one;
+// otherwise it starts a new session under a fresh id, which the record keeps only once
+// the model has answered (its first `assistant` event after a verified init). A resume
+// that finds the conversation gone clears it, so the next turn starts afresh.
+//
 // Fail closed: nothing the session does (a tool call, its result, an approval request,
 // a finished turn) is accepted before `system/init` has shown the locked-down session
 // that was asked for: the permission mode, the tools, the session id and the folder.
@@ -103,8 +108,9 @@ public actor ClaudeJobSession {
     // Whether `system/init` has shown the session asked for. Until then the session may
     // not act (see `ClaudeJobStreamEvent.showsTheSessionActing`).
     private var isLockdownVerified = false
-    // Whether the record says the CLI has saved the conversation (`JobRecord`).
-    private var isClaudeSessionEstablished = false
+    // The new session's id until the record has saved it as established, on the model's
+    // first answer. Nil when resuming, and once saved.
+    private var newSessionIDAwaitingFirstAnswer: String?
     // The approvals waiting on the user, kept to echo their input in an allow.
     private var pendingApprovalRequestsByID: [String: JobApprovalRequest] = [:]
     // The turn's outcome once it is known (its `result`, a lockdown violation, a record
@@ -159,7 +165,6 @@ public actor ClaudeJobSession {
             await finishTurn(with: .failed(reason: .recordSaveFailed(detail: detail)))
             return
         }
-        isClaudeSessionEstablished = startingJobRecord.claudeSessionEstablished
         progressTracker = ClaudeJobProgressTracker(planSteps: startingJobRecord.planSteps)
 
         guard let launch = await prepareLaunch(of: startingJobRecord, turn: turn) else { return }
@@ -201,6 +206,9 @@ public actor ClaudeJobSession {
         }
         agentProcess = launchedProcess
         expectedSessionStart = launch.expectedSessionStart
+        if case .startNewSession(let newSessionID) = launch.expectedSessionStart.sessionChoice {
+            newSessionIDAwaitingFirstAnswer = newSessionID
+        }
         send(ClaudeStreamInputLine.userMessage(for: AgentTurnInput(userText: launch.turnText, images: [])))
         await recordSessionProcess(launchedProcess)
         await markSessionStarted()
@@ -288,7 +296,7 @@ public actor ClaudeJobSession {
 
     // What `system/init` must report for the session to be the one asked for.
     private struct ExpectedSessionStart {
-        let claudeSessionID: String
+        let sessionChoice: ClaudeJobSessionChoice
         // The job folder with links resolved, as the CLI reports its cwd.
         let workingDirectoryPath: String
     }
@@ -303,7 +311,7 @@ public actor ClaudeJobSession {
 
     // Everything the spawn needs, checked. Fails the job (and returns nil) when the job
     // folder is gone or unsafe (`JobStore.workspace(for:)` also refuses one holding the
-    // store), the environment lacks what the CLI needs, or a new session id can't be saved.
+    // store), or the environment lacks what the CLI needs.
     private func prepareLaunch(of startingJobRecord: JobRecord, turn: JobTurn) async -> Launch? {
         let workspace: JobWorkspace
         do {
@@ -323,27 +331,14 @@ public actor ClaudeJobSession {
             await finishTurn(with: .failed(reason: .couldNotStart(detail: error.description)))
             return nil
         }
-        var launchingJobRecord = startingJobRecord
-        // An earlier turn ended before the CLI saved its conversation, which leaves that
-        // session id unusable (see `JobRecord.claudeSessionID`).
-        if case .followUp = turn, !startingJobRecord.claudeSessionEstablished {
-            do {
-                launchingJobRecord = try await store.update(jobID) { jobRecord in
-                    jobRecord.claudeSessionID = UUID().uuidString.lowercased()
-                }
-                publish(launchingJobRecord)
-            } catch {
-                await finishTurn(with: .failed(reason: Self.failureReason(forStoreError: error)))
-                return nil
-            }
-        }
+        let sessionChoice = ClaudeJobSessionChoice.forNextTurn(of: startingJobRecord)
         return Launch(
             workspace: workspace,
-            arguments: ClaudeJobLaunchArguments.arguments(for: launchingJobRecord),
+            arguments: ClaudeJobLaunchArguments.arguments(for: startingJobRecord, sessionChoice: sessionChoice),
             environment: environment,
-            turnText: ClaudeJobLaunchArguments.turnText(for: turn, of: launchingJobRecord),
+            turnText: ClaudeJobLaunchArguments.turnText(for: turn, of: startingJobRecord, sessionChoice: sessionChoice),
             expectedSessionStart: ExpectedSessionStart(
-                claudeSessionID: launchingJobRecord.claudeSessionID,
+                sessionChoice: sessionChoice,
                 workingDirectoryPath: Self.comparablePath(of: workspace.folderURL)
             )
         )
@@ -415,7 +410,7 @@ public actor ClaudeJobSession {
         case .systemInitialization(let systemInitialization):
             checkLockdown(systemInitialization)
         case .assistantMessage:
-            await markClaudeSessionEstablished()
+            await saveNewSessionOnFirstAnswer()
         case .controlRequest(.canUseTool(let canUseToolRequest)):
             await requestApproval(canUseToolRequest.approvalRequest)
         case .controlRequest(.unsupported(let requestID, let subtype)):
@@ -427,11 +422,6 @@ public actor ClaudeJobSession {
                 Self.logger.error("Claude Code rejected job control request \(controlResponse.requestID, privacy: .public): \(message, privacy: .private)")
             }
         case .result(let turnResult):
-            // A result before init is an error from a turn that never started (its
-            // conversation was not touched); after init the model has run.
-            if isLockdownVerified {
-                await markClaudeSessionEstablished()
-            }
             await handleTurnResult(turnResult)
         case .toolResults, .unknown:
             break
@@ -473,8 +463,9 @@ public actor ClaudeJobSession {
             lockdownViolations.append("tools that weren't asked for: \(unexpectedToolNames.joined(separator: ", "))")
         }
         if let expectedSessionStart {
-            if systemInitialization.sessionID != expectedSessionStart.claudeSessionID {
-                lockdownViolations.append("session \(systemInitialization.sessionID) instead of \(expectedSessionStart.claudeSessionID)")
+            let expectedSessionID = expectedSessionStart.sessionChoice.sessionID
+            if systemInitialization.sessionID != expectedSessionID {
+                lockdownViolations.append("session \(systemInitialization.sessionID) instead of \(expectedSessionID)")
             }
             let reportedWorkingDirectoryPath = Self.comparablePath(of: URL(fileURLWithPath: systemInitialization.workingDirectoryPath, isDirectory: true))
             if reportedWorkingDirectoryPath != expectedSessionStart.workingDirectoryPath {
@@ -488,11 +479,16 @@ public actor ClaudeJobSession {
         stopProcess(decidingOutcome: .failed(reason: .couldNotStart(detail: "Claude Code started the job with \(lockdownViolations.joined(separator: "; "))")))
     }
 
-    // Records that the next turn can resume this conversation; once per job.
-    private func markClaudeSessionEstablished() async {
-        guard !isClaudeSessionEstablished else { return }
-        isClaudeSessionEstablished = true
-        await updateRecord { jobRecord in jobRecord.claudeSessionEstablished = true }
+    // Saves a new session as the job's established one, so the next turn resumes it. By
+    // the model's first `assistant` event the CLI has saved the conversation (FINDINGS
+    // §11); an earlier event proves nothing, and one before a verified init isn't trusted.
+    // A turn that ends before then (an interrupt at init, a crash) saves nothing: the CLI
+    // may have kept its user message, but the next turn starts afresh and resends the
+    // brief, which loses nothing.
+    private func saveNewSessionOnFirstAnswer() async {
+        guard isLockdownVerified, let newSessionID = newSessionIDAwaitingFirstAnswer else { return }
+        newSessionIDAwaitingFirstAnswer = nil
+        await updateRecord { jobRecord in jobRecord.establishedClaudeSessionID = newSessionID }
     }
 
     private func requestApproval(_ approvalRequest: JobApprovalRequest) async {
@@ -519,7 +515,18 @@ public actor ClaudeJobSession {
         }
         let turnOutcome: JobOutcome
         let finalMessage: JobFinalMessage?
-        if turnResult.turnResult.isError {
+        // Claude Code no longer has the conversation this turn resumed (it removes old
+        // sessions): forget it, so the next turn starts a new session with the brief.
+        let isEstablishedConversationLost: Bool
+        if case .resumeEstablishedSession? = expectedSessionStart?.sessionChoice {
+            isEstablishedConversationLost = turnResult.reportsConversationNotFound
+        } else {
+            isEstablishedConversationLost = false
+        }
+        if isEstablishedConversationLost {
+            finalMessage = nil
+            turnOutcome = .failed(reason: .agentConversationNotFound)
+        } else if turnResult.turnResult.isError {
             finalMessage = nil
             let errorMessage = turnResult.turnResult.resultText
                 ?? turnResult.turnResult.errorMessages.first
@@ -541,6 +548,14 @@ public actor ClaudeJobSession {
             jobRecord.usage = Self.usage(jobRecord.usage, adding: turnUsage)
             if let finalMessage {
                 jobRecord.latestFinalMessage = finalMessage
+            }
+            if isEstablishedConversationLost {
+                jobRecord.establishedClaudeSessionID = nil
+                // The plan stays on the card, but its task ids named the lost session's
+                // tasks; the next session numbers its own from 1 again.
+                jobRecord.planSteps = jobRecord.planSteps.map { planStep in
+                    JobPlanStep(text: planStep.text, status: planStep.status, agentTaskID: nil)
+                }
             }
         }
         decideTurnOutcome(turnOutcome)
