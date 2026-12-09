@@ -333,8 +333,9 @@ public actor ClaudeCodeHarness {
             do {
                 streamEvent = try ClaudeStreamEvent.decode(line: line)
             } catch {
-                // The line itself may contain the user's words, so only the error is logged.
-                Self.logger.error("Skipping unreadable Claude Code output: \(String(describing: error), privacy: .public)")
+                // The line may contain the user's words, and Foundation's decoding
+                // errors can quote characters from it, so the error is private too.
+                Self.logger.error("Skipping unreadable Claude Code output: \(String(describing: error), privacy: .private)")
                 return
             }
             handleStreamEvent(streamEvent)
