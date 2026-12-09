@@ -198,9 +198,35 @@ Measured with the job argv and `--session-id <new uuid>`; no fixtures (the probe
 - **By the first `assistant` event the conversation is saved:** killed there, the file held the `user` entry, and
   `--resume` answered from the first turn.
 
-**Design:** `JobRecord.claudeSessionEstablished` is set on a turn's first `assistant` event, or its `result` after a
-verified init (the user entry is written before the model is called). A follow-up to a job whose session was never
-established starts a new session id and resends the brief.
+**Design:** superseded by §12: `JobRecord.establishedClaudeSessionID` is saved on a new session's first `assistant` event
+after a verified init; until then every turn starts a new session under a fresh id and resends the brief.
+
+## 12. Stage 2, round 2: task ids, errors after init, early interrupts, lost sessions
+Recorded 2026-12-10, Claude Code 2.1.341, `--model haiku`, with the job argv and minimal environment; one process per
+turn, stdin closed after each `result` (`signal close-stdin`). Fixtures: `claude-job-task-ids-across-resume`,
+`claude-job-unknown-model-then-resume`, `claude-job-interrupt-at-init-then-resume`, `claude-job-interrupt-before-init`
+(three runs), `claude-job-resume-unknown-session`. A multi-process fixture's `argv.json` lists one argv per process.
+- **Task ids carry on across `--resume`.** Turn 1 (`--session-id`) created `#1 alpha` and `#2 beta`; turn 2, a new
+  process with `--resume`, created `#3 gamma` (`tool_use_result.task.id` "3"), updated it, and `TaskList` still listed
+  #1 and #2 as pending. The task list belongs to the session, not the process; a new session starts again at `#1`.
+- **An error after init is still resumable.** An unknown model (`--model claude-not-a-real-model-…`) gets past init,
+  then prints an `assistant` message with the API error text and an error `result` (`is_error:true`, subtype
+  `success`, `terminal_reason:"api_error"`), exit 1. An interrupt sent on the init line gives no `assistant` event at
+  all: `control_response`, then `result` `error_during_execution` / `aborted_streaming`, exit 1. Both sessions'
+  files hold the `user` entry, and `--resume` answered "walnut" from the first turn's message.
+- **An interrupt sent before init is honoured.** Written right after the user message, before the CLI printed
+  anything: the `control_response` (`still_queued:[]`) came first, then `system/init`, then `result`
+  `error_during_execution` with `terminal_reason:"aborted_streaming"`, no tool use, exit 1. Three runs out of three.
+- **A `--resume` of a session the CLI doesn't have** prints only a `result`: subtype `error_during_execution`,
+  `is_error:true`, `num_turns:0`, `errors:["No conversation found with session ID: <id>"]`, no `system/init`; the same
+  text on stderr; exit 1. Nothing else tells it apart from other errors.
+
+**Design:** keep the plan's task ids across resumed turns, and drop them when the session is lost (a new session's ids
+would collide). Save a new session as established only on its first `assistant` event after a verified init: an
+error after init would also be resumable, but a turn without an answer loses nothing by starting afresh with the brief.
+Cancel keeps the interrupt at every stage after the spawn, before init included. A resume answered with "No
+conversation found" clears `establishedClaudeSessionID` and fails the turn as resumable (`agentConversationNotFound`),
+so the next turn starts a new session with the brief (Claude Code deletes old sessions, so a late follow-up can hit this).
 
 ## Safety notes from running the probes
 - **Codex `notify` recursion.** Each app-server turn ran the user's own `notify` hook from `~/.codex/config.toml`,
@@ -213,3 +239,5 @@ established starts a new session id and resends the brief.
   and `…-claude-stdin-close-job/` (one session JSONL each); Codex rollouts in `~/.codex/sessions/2026/12/10/` for the
   two approvals threads and one persisted profile probe (`rollout-2026-12-10T00-2*`, `T00-34-33`, `T00-45-37`). Claude also updated `~/.claude.json`.
 - Stage-2 probes (§10, §11) added six more session files (one per probe folder) under `~/.claude/projects/-private-tmp-claude-<uid>-…-jobs-probes2-*`.
+- Round-2 probes (§12) added six more session files under `~/.claude/projects/-private-tmp-claude-<uid>-…-jobs-probes3-*`
+  (the unknown-session resume created none).
