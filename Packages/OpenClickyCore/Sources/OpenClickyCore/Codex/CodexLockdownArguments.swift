@@ -157,14 +157,16 @@ enum CodexLockdownArguments {
     }
 
     // Lists the user's MCP servers with `codex mcp list --json` and builds the full
-    // flag set. The listing runs with the feature overrides applied, so it lists the
-    // servers `app-server` would start with them (without them it also lists servers
-    // that the plugins turned off here bring along).
-    static func query(executableURL: URL, environment: [String: String]) async throws -> [String] {
+    // flag set. The listing runs with the feature overrides applied, and in
+    // `app-server`'s working directory, so it lists exactly the servers `app-server`
+    // would start: without the overrides it also lists servers that the plugins turned
+    // off here bring along, and elsewhere a project's own config could add or drop some.
+    static func query(executableURL: URL, environment: [String: String], workingDirectoryURL: URL) async throws -> [String] {
         let commandOutput = try await OneShotCommandRunner.run(
             executableURL: executableURL,
             arguments: featureOverrideArguments + ["mcp", "list", "--json"],
             environment: environment,
+            workingDirectoryURL: workingDirectoryURL,
             timeout: mcpServerListTimeout
         )
         guard commandOutput.exitStatus == .exited(exitCode: 0) else {

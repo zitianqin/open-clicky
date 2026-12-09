@@ -24,7 +24,8 @@ enum OneShotCommandError: Error, Sendable, Equatable, CustomStringConvertible {
 }
 
 // Runs a short-lived command (a login shell, `claude auth status`) with stdin on
-// `/dev/null`, collects its output, and enforces a deadline.
+// `/dev/null`, collects its output, and enforces a deadline. `workingDirectoryURL`
+// matters only to commands that read project config from it; nil keeps the app's.
 //
 // When the deadline passes, the command's whole process group is killed. That also
 // takes down anything the command started in the background (a login shell's rc files
@@ -35,13 +36,14 @@ enum OneShotCommandRunner {
         executableURL: URL,
         arguments: [String],
         environment: [String: String],
+        workingDirectoryURL: URL? = nil,
         timeout: Duration
     ) async throws -> OneShotCommandOutput {
         let spawnedChildProcess = try SpawnedChildProcess.spawn(
             executableURL: executableURL,
             arguments: arguments,
             environment: environment,
-            workingDirectoryURL: nil,
+            workingDirectoryURL: workingDirectoryURL,
             standardInputSource: .nullDevice
         )
 

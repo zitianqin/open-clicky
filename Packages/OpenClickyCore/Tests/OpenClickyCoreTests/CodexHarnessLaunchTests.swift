@@ -111,6 +111,31 @@ struct CodexHarnessLaunchTests {
         #expect(try fakeCodex.invocations(startingWith: "app-server").isEmpty)
     }
 
+    // `codex mcp list` decides which MCP servers get turned off, so it must see the
+    // same project config as `app-server`: both run in the agent's working directory.
+    @Test(.timeLimit(.minutes(1)))
+    func mcpServerListRunsInTheSameDirectoryAsTheAppServer() async throws {
+        let fakeCodex = try FakeAgentExecutable(named: "codex", scriptBody: """
+            echo "working-directory $(pwd -P)" >> "$INVOCATION_LOG_PATH"
+            if [ "$1" = "app-server" ]; then
+                exit 1
+            fi
+            echo '[]'
+            """)
+        defer { fakeCodex.remove() }
+        let codexHarness = makeCodexHarness(for: fakeCodex)
+        await codexHarness.start()
+        _ = await codexHarness.firstReportedFailure()
+        await codexHarness.shutDown()
+
+        // The scratch directory is under /var, a symlink to /private/var.
+        let resolvedWorkingDirectoryPath = try #require(realpath(fakeCodex.workingDirectoryURL.path, nil).map { resolvedPath in
+            defer { free(resolvedPath) }
+            return String(cString: resolvedPath)
+        })
+        #expect(try fakeCodex.invocations(startingWith: "working-directory") == Array(repeating: "working-directory \(resolvedWorkingDirectoryPath)", count: 2))
+    }
+
     // Regression: a turn whose task was already cancelled when it registered was never
     // answered, so its caller waited forever.
     @Test(.timeLimit(.minutes(1)))

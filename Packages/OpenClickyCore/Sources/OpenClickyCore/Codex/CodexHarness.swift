@@ -230,6 +230,16 @@ actor CodexHarness: AgentHarness {
         turnTracker.suspendTurnStarts()
         turnTracker.threadDiscarded()
         processPhase = .launching
+        // `codex mcp list` and `app-server` both run in the working directory, so it
+        // has to exist before either.
+        do {
+            try FileManager.default.createDirectory(at: configuration.workingDirectoryURL, withIntermediateDirectories: true)
+        } catch {
+            // The error names the directory's path, which contains the user's account
+            // name, so it goes in the private detail.
+            enterFailedState(AgentHarnessFailure(summary: "Couldn't create Codex's working directory", privateDetail: String(describing: error)))
+            return
+        }
         startStartupTimeout(generation: generation)
 
         Task { [weak self, configuration] in
@@ -237,7 +247,8 @@ actor CodexHarness: AgentHarness {
             do {
                 lockdownArgumentsResult = .success(try await CodexLockdownArguments.query(
                     executableURL: configuration.executableURL,
-                    environment: configuration.environment
+                    environment: configuration.environment,
+                    workingDirectoryURL: configuration.workingDirectoryURL
                 ))
             } catch {
                 lockdownArgumentsResult = .failure(error)
@@ -273,7 +284,6 @@ actor CodexHarness: AgentHarness {
     private func spawnProcess(generation: Int, lockdownArguments: [String]) {
         let process: AgentProcess
         do {
-            try FileManager.default.createDirectory(at: configuration.workingDirectoryURL, withIntermediateDirectories: true)
             process = try AgentProcess.launch(
                 executableURL: configuration.executableURL,
                 arguments: ["app-server"] + lockdownArguments,
