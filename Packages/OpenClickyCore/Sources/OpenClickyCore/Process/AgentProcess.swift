@@ -13,9 +13,9 @@ enum AgentProcessEvent: Sendable, Equatable {
 
 // Why an agent process stopped, with the end of its stderr for diagnosis.
 public struct AgentProcessExitReport: Sendable, Equatable, CustomStringConvertible {
-    public let generation: Int
-    public let exitStatus: ChildProcessExitStatus
-    public let recentStandardError: String
+    let generation: Int
+    let exitStatus: ChildProcessExitStatus
+    let recentStandardError: String
 
     public var description: String {
         let trimmedStandardError = recentStandardError.trimmingCharacters(in: .whitespacesAndNewlines)

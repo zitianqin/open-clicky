@@ -20,9 +20,9 @@ public struct ClaudeCodeVersion: Sendable, Equatable, Comparable, CustomStringCo
 
     static let commandTimeout: Duration = .seconds(10)
 
-    public let numericComponents: [Int]
+    let numericComponents: [Int]
 
-    public init(numericComponents: [Int]) {
+    init(numericComponents: [Int]) {
         self.numericComponents = numericComponents
     }
 

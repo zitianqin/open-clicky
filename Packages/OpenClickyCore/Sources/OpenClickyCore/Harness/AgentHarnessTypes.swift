@@ -35,19 +35,24 @@ struct AgentConversationExchange: Sendable, Equatable {
     }
 }
 
-// Why a harness can't currently run turns.
+// Why a harness can't currently run turns. `description` (summary plus detail) is
+// what the user sees in the panel.
 public struct AgentHarnessFailure: Error, Sendable, Equatable, CustomStringConvertible {
-    public let summary: String
-    public let recentStandardError: String
+    // What went wrong, with nothing about the user in it, so it's safe to log publicly.
+    let summary: String
+    // The specifics: the launch error or the end of the CLI's stderr. Either can hold
+    // the user's paths (with their account name) or their own words, so it is only
+    // ever logged privately.
+    let privateDetail: String
 
-    init(summary: String, recentStandardError: String) {
+    init(summary: String, privateDetail: String) {
         self.summary = summary
-        self.recentStandardError = recentStandardError
+        self.privateDetail = privateDetail
     }
 
     public var description: String {
-        let trimmedStandardError = recentStandardError.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedStandardError.isEmpty ? summary : "\(summary): \(trimmedStandardError)"
+        let trimmedPrivateDetail = privateDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedPrivateDetail.isEmpty ? summary : "\(summary): \(trimmedPrivateDetail)"
     }
 }
 

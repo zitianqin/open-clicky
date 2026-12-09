@@ -20,6 +20,9 @@ struct AgentSettingsSection: View {
     private static let spokenContentSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.universalaccess?SpeakableItems")
     /// System Settings › Keyboard, where Dictation and its languages live.
     private static let dictationSettingsURL = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+    /// Names the CLI's own default model while the CLI hasn't listed it
+    /// (once listed, the CLI's own name for its default entry is shown).
+    private static let unlistedCommandLineDefaultModelDisplayName = "Default"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -158,7 +161,7 @@ struct AgentSettingsSection: View {
                 if agentSetupManager.availableModelOptions.isEmpty {
                     // The CLI hasn't listed its models yet (or can't), so it
                     // runs the saved model or its own default.
-                    Text(agentSetupManager.selectedModelValue ?? "Default")
+                    Text(selectedModelDisplayName)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(DS.Colors.textTertiary)
                 } else {
@@ -209,8 +212,12 @@ struct AgentSettingsSection: View {
         )
     }
 
+    /// The listed name of the model the agent runs; while it isn't listed,
+    /// the saved model's value or the placeholder for the CLI's default.
     private var selectedModelDisplayName: String {
-        agentSetupManager.activeModelOption?.displayName ?? agentSetupManager.selectedModelValue ?? "Default"
+        agentSetupManager.activeModelOption?.displayName
+            ?? agentSetupManager.selectedModelValue
+            ?? Self.unlistedCommandLineDefaultModelDisplayName
     }
 
     // MARK: - Voice

@@ -145,7 +145,6 @@ public struct ClaudeCodeModelOption: Sendable, Equatable, Hashable, Decodable {
     // What to pass to `--model`, for example "sonnet" or "claude-sonnet-4-6".
     public let value: String
     public let displayName: String
-    let description: String
     // The CLI marks older and pinned models as overflow; its own picker tucks them
     // away, and OpenClicky lists them under "More models".
     public let isOverflowModel: Bool
@@ -162,22 +161,13 @@ public struct ClaudeCodeModelOption: Sendable, Equatable, Hashable, Decodable {
     private enum CodingKeys: String, CodingKey {
         case value
         case displayName
-        case description
         case isOverflowModel = "overflow"
-    }
-
-    init(value: String, displayName: String, description: String, isOverflowModel: Bool) {
-        self.value = value
-        self.displayName = displayName
-        self.description = description
-        self.isOverflowModel = isOverflowModel
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         value = try container.decode(String.self, forKey: .value)
         displayName = try container.decode(String.self, forKey: .displayName)
-        description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
         isOverflowModel = try container.decodeIfPresent(Bool.self, forKey: .isOverflowModel) ?? false
     }
 }

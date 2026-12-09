@@ -121,9 +121,15 @@ final class AgentSetupManager: ObservableObject {
         startSetupCheck()
     }
 
+    /// Saves the model the user picked in the panel. Picking the CLI's own
+    /// default entry clears the choice instead of saving its alias, so "use
+    /// the CLI's default" is always nil (no `--model`), and picking it while
+    /// the default already runs doesn't restart the agent's session.
     func selectModel(value modelValue: String) {
         replacedSavedModelNotice = nil
-        applySelectedModel(value: modelValue)
+        let pickedModelOption = availableModelOptions.first { $0.value == modelValue }
+        let isCommandLineDefaultPicked = pickedModelOption?.isCommandLineDefault ?? false
+        applySelectedModel(value: isCommandLineDefaultPicked ? nil : modelValue)
     }
 
     /// Sends one turn to the agent, streaming its text through `onTextDelta`.

@@ -2,11 +2,11 @@ import Foundation
 import os
 
 // The agent CLIs OpenClicky can drive.
-public enum AgentCommandLineTool: Sendable, Equatable, CaseIterable {
+public enum AgentCommandLineTool: Sendable, Equatable {
     case claudeCode
     case codex
 
-    public var executableName: String {
+    var executableName: String {
         switch self {
         case .claudeCode:
             return "claude"

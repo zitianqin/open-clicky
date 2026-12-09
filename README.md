@@ -22,7 +22,7 @@ The Agent section also shows how Claude Code is signed in, lets you pick any mod
 
 1. A system-wide shortcut monitor notices Control + Option being held and starts recording.
 2. Apple's Speech framework transcribes what you say on your Mac. If your language can't be recognised on-device, OpenClicky tells you to turn on Dictation and download your language, rather than falling back to a server.
-3. When you let go, OpenClicky takes a screenshot of each screen and sends it with your words to a long-running Claude Code session started with no tools, none of your hooks, plugins or CLAUDE.md files, and no session saved to disk. Claude Code can look and talk; it can't act on your computer.
+3. When you let go, OpenClicky takes a screenshot of each screen and sends it with your words to a long-running Claude Code session started with no tools, none of your own hooks, plugins or CLAUDE.md files (admin-managed policy still applies), and no session saved to disk. Claude Code can look and talk; it can't act on your computer.
 4. The answer streams back and each sentence is spoken as soon as it's complete, using the Mac's built-in speech synthesizer.
 5. If the answer ends with a `[POINT:x,y:label]` tag, the cursor flies to that spot (on whichever screen it names) and points at it.
 

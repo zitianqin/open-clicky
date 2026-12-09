@@ -245,7 +245,9 @@ public actor ClaudeCodeHarness {
                 generation: generation
             )
         } catch {
-            enterFailedState(AgentHarnessFailure(summary: "Couldn't start Claude Code: \(error)", recentStandardError: ""))
+            // The error names the executable's path, which contains the user's account
+            // name, so it goes in the private detail.
+            enterFailedState(AgentHarnessFailure(summary: "Couldn't start Claude Code", privateDetail: String(describing: error)))
             return
         }
 
@@ -297,8 +299,7 @@ public actor ClaudeCodeHarness {
     }
 
     private func enterFailedState(_ failure: AgentHarnessFailure) {
-        // stderr can echo the user's own words or paths, so only the summary is public.
-        Self.logger.error("Claude Code harness failed: \(failure.summary, privacy: .public); stderr: \(failure.recentStandardError, privacy: .private)")
+        Self.logger.error("Claude Code harness failed: \(failure.summary, privacy: .public); detail: \(failure.privateDetail, privacy: .private)")
         processPhase = .failed(failure)
         stopAllTimers()
         currentProcess?.shutDown()
@@ -476,7 +477,7 @@ public actor ClaudeCodeHarness {
             // flags, broken install); retrying straight away would only repeat that.
             enterFailedState(AgentHarnessFailure(
                 summary: "Claude Code \(exitReport.exitStatus) while starting",
-                recentStandardError: exitReport.recentStandardError
+                privateDetail: exitReport.recentStandardError
             ))
         } else {
             Self.logger.error("Claude Code \(exitReport.exitStatus.description, privacy: .public) unexpectedly, restarting it; stderr: \(exitReport.recentStandardError, privacy: .private)")

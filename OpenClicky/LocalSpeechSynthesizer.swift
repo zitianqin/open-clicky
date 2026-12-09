@@ -13,10 +13,11 @@ import Foundation
 /// Owns the one long-lived `AVSpeechSynthesizer` and the user's voice choice.
 ///
 /// Sentences are queued with `speak(_:)` as they stream in, without waiting
-/// for earlier ones. `isSpeaking` comes only from the synthesizer's delegate:
-/// it turns on when an utterance starts and off when the last queued one
-/// finishes or speech is cancelled, so observers (the cursor's speaking state,
-/// the transient overlay's hide) react to events instead of polling.
+/// for earlier ones. `isSpeaking` follows the synthesizer's delegate: it
+/// turns on when an utterance starts and off when the last queued one
+/// finishes, or at once when `stopSpeaking()` empties the queue, so
+/// observers (the cursor's speaking state, the transient overlay's hide)
+/// react to events instead of polling.
 @MainActor
 final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// One installed voice the user can pick, grouped by quality in the panel.
@@ -109,15 +110,19 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
         speechSynthesizer.speak(utterance)
     }
 
-    /// Stops the current utterance and drops the rest of the queue. The
-    /// delegate's `didCancel` for the interrupted utterance turns
-    /// `isSpeaking` off; queued utterances that never started get no callback.
-    /// All of them leave the queue now and wait in
-    /// `stoppedUtterancesAwaitingEvents` until the next utterance starts.
+    /// Stops the current utterance and drops the rest of the queue. The queue
+    /// is empty from here on, so `isSpeaking` turns off now rather than when
+    /// the late `didCancel` arrives: speech queued straight after this (a
+    /// spoken error) then gets its own off-to-on change when it starts.
+    /// The dropped utterances wait in `stoppedUtterancesAwaitingEvents` until
+    /// the next utterance starts.
     func stopSpeaking() {
         stoppedUtterancesAwaitingEvents.append(contentsOf: queuedUtterances)
         queuedUtterances.removeAll()
         speechSynthesizer.stopSpeaking(at: .immediate)
+        if isSpeaking {
+            isSpeaking = false
+        }
     }
 
     // MARK: - Delegate events (always handled on the main actor)
@@ -131,11 +136,13 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     }
 
     /// Finished and cancelled utterances leave the queue; speech is over once
-    /// nothing queued is left. A cancelled utterance from before
-    /// `stopSpeaking()` is no longer queued but still ends the speech it was.
+    /// nothing queued is left. A late `didCancel` for an utterance dropped by
+    /// `stopSpeaking()` only releases it: `isSpeaking` already turned off
+    /// then, and it now belongs to whatever was queued since.
     private func utteranceDidEnd(utteranceIdentifier: ObjectIdentifier) {
         stoppedUtterancesAwaitingEvents.removeAll { ObjectIdentifier($0) == utteranceIdentifier }
-        queuedUtterances.removeAll { ObjectIdentifier($0) == utteranceIdentifier }
+        guard let endedQueuedUtteranceIndex = queuedUtterances.firstIndex(where: { ObjectIdentifier($0) == utteranceIdentifier }) else { return }
+        queuedUtterances.remove(at: endedQueuedUtteranceIndex)
         if queuedUtterances.isEmpty && isSpeaking {
             isSpeaking = false
         }
