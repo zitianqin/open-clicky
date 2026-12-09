@@ -727,12 +727,7 @@ final class CompanionManager: ObservableObject {
     /// synthesizer a moment ago isn't speaking yet but will be. Called by each event that ends
     /// one of those, so the last one to finish starts the fade.
     private func scheduleTransientHideIfNeeded() {
-        guard !isCursorOverlayEnabled && isOverlayVisible else { return }
-        guard !buddyDictationManager.isDictationInProgress,
-              currentResponseTask == nil,
-              !localSpeechSynthesizer.hasQueuedSpeech,
-              detectedElementScreenLocation == nil,
-              activeOnboardingSequenceIdentifier == nil else { return }
+        guard isTransientOverlayReadyToHide else { return }
 
         transientHideTask?.cancel()
         transientHideTask = Task {
@@ -742,9 +737,26 @@ final class CompanionManager: ObservableObject {
                 // Cancelled: the user started another interaction.
                 return
             }
+            // Something may have become busy during the linger without
+            // cancelling this task (e.g. a hotkey press stops speech, which
+            // schedules this, before dictation has started), so the
+            // conditions are checked again at the moment of fading.
+            guard isTransientOverlayReadyToHide else { return }
             overlayWindowManager.fadeOutAndHideOverlay()
             isOverlayVisible = false
         }
+    }
+
+    /// True when the transient overlay is showing and the interaction is
+    /// completely over (see `scheduleTransientHideIfNeeded`).
+    private var isTransientOverlayReadyToHide: Bool {
+        !isCursorOverlayEnabled
+            && isOverlayVisible
+            && !buddyDictationManager.isDictationInProgress
+            && currentResponseTask == nil
+            && !localSpeechSynthesizer.hasQueuedSpeech
+            && detectedElementScreenLocation == nil
+            && activeOnboardingSequenceIdentifier == nil
     }
 
     /// Speaks a problem with the same voice as answers, so a failed request
