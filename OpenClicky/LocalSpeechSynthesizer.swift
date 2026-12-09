@@ -21,14 +21,15 @@ import OpenClickyCore
 /// an engine OpenClicky owns can play on a chosen speaker. The buffers go to
 /// an `AVAudioPlayerNode` whose engine's output unit is bound to the speaker
 /// from `AudioDeviceCatalog`. `SpeechPlaybackQueue` (OpenClickyCore) does the
-/// bookkeeping and says what to do next; this class only performs it.
+/// bookkeeping and says what to do next; this class only performs it. The
+/// synthesizer's delegate reports when each utterance has finished rendering.
 ///
 /// `isSpeaking` turns on when the first audio of a run of speech is rendered
 /// and off when the last queued sentence has played, or at once when
 /// `stopSpeaking()` empties the queue, so observers (the cursor's speaking
 /// state, the transient overlay's hide) react to events instead of polling.
 @MainActor
-final class LocalSpeechSynthesizer: ObservableObject {
+final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// One installed voice the user can pick, grouped by quality in the panel.
     struct VoiceOption: Identifiable, Equatable {
         let id: String
@@ -87,6 +88,13 @@ final class LocalSpeechSynthesizer: ObservableObject {
     private let speechSynthesizer = AVSpeechSynthesizer()
     private var speechPlaybackQueue = PlaybackQueue()
 
+    /// The utterance handed to `write` most recently and its ticket, so the
+    /// delegate's `didFinish`, which names only the utterance, can be turned
+    /// into `finishRendering(ticket)`. A stopped utterance keeps rendering and
+    /// reports `didFinish` after the next one was written; it no longer
+    /// matches, so it's ignored.
+    private var renderingUtteranceAndTicket: (utterance: AVSpeechUtterance, ticket: PlaybackQueue.UtteranceTicket)?
+
     /// The engine and player speech is playing through, bound to one speaker.
     /// Made when the first buffer needs playing and replaced when the speaker
     /// changes or the engine stops by itself.
@@ -103,6 +111,8 @@ final class LocalSpeechSynthesizer: ObservableObject {
 
     init(audioDeviceCatalog: AudioDeviceCatalog) {
         self.audioDeviceCatalog = audioDeviceCatalog
+        super.init()
+        speechSynthesizer.delegate = self
         availableVoiceOptions = Self.loadVoiceOptionsForCurrentLanguage()
         availableVoicesChangeObserver = NotificationCenter.default.addObserver(
             forName: AVSpeechSynthesizer.availableVoicesDidChangeNotification,
@@ -170,15 +180,25 @@ final class LocalSpeechSynthesizer: ObservableObject {
 
     // MARK: - Playback
 
-    /// Performs the queue's commands in order. If a buffer can't be played,
-    /// speech is stopped and the rest of the list is dropped: everything in
-    /// it belonged to the queue that was just stopped.
+    /// Performs the queue's commands in order. If a buffer can't be played, or
+    /// the system stopped the engine, speech is stopped and the rest of the
+    /// list is dropped: everything in it belonged to the queue that was just
+    /// stopped.
     private func perform(_ commands: [PlaybackQueue.Command]) {
         for command in commands {
             switch command {
             case .startRendering(let utterance, let ticket):
+                renderingUtteranceAndTicket = (utterance: utterance, ticket: ticket)
                 speechSynthesizer.write(utterance, toBufferCallback: Self.makeRenderedBufferCallback(for: ticket, deliveringTo: self))
             case .schedule(let buffer, let format, let ticket):
+                // The system stopped the engine (its speaker went away) and the
+                // configuration change saying so hasn't been handled yet.
+                // Starting it again here would play on whatever the system
+                // picked, so it's handled now, the same way.
+                if let speechAudioOutput, speechAudioOutput.wasStoppedBySystem {
+                    speechAudioOutputStoppedBySystem()
+                    return
+                }
                 do {
                     let readySpeechAudioOutput = try speechAudioOutputReadyToPlay(format)
                     readySpeechAudioOutput.playerNode.scheduleBuffer(
@@ -190,8 +210,9 @@ final class LocalSpeechSynthesizer: ObservableObject {
                         speechPlaybackFailureExplanation = nil
                     }
                 } catch {
+                    // The device name stays out of the log; the Speaker row shows it.
                     let speakerName = audioDeviceCatalog.speakerResolution.deviceToUse?.name ?? "the speaker"
-                    print("❌ LocalSpeechSynthesizer: couldn't play speech on \(speakerName): \(error.localizedDescription)")
+                    print("❌ LocalSpeechSynthesizer: couldn't play speech on the chosen speaker: \(error.localizedDescription)")
                     speechPlaybackFailureExplanation = "Couldn't play speech on \(speakerName): \(error.localizedDescription)"
                     discardSpeechAudioOutput()
                     stopSpeaking()
@@ -208,23 +229,34 @@ final class LocalSpeechSynthesizer: ObservableObject {
                 // Stopped rather than left running, so the speaker (and
                 // Bluetooth headphones) can idle between answers. Starting it
                 // again adds about 10 ms (measured) before the next sound.
-                speechAudioOutput?.audioEngine.stop()
+                speechAudioOutput?.stopEngine()
             }
         }
     }
 
-    /// The synthesizer delivers rendered audio, then a zero-length buffer that
-    /// marks the end of the utterance.
+    /// The synthesizer delivers the utterance's audio, with zero-length
+    /// buffers mixed in that the queue ignores (they don't mark the end; the
+    /// delegate's `didFinish` does).
     private func receiveRenderedAudio(_ renderedBuffer: AVAudioBuffer, for ticket: PlaybackQueue.UtteranceTicket) {
         guard let renderedPCMBuffer = renderedBuffer as? AVAudioPCMBuffer else {
             print("⚠️ LocalSpeechSynthesizer: ignored a rendered buffer that isn't PCM audio (\(type(of: renderedBuffer)))")
             return
         }
-        if renderedPCMBuffer.frameLength == 0 {
-            perform(speechPlaybackQueue.finishRendering(ticket))
-        } else {
-            perform(speechPlaybackQueue.receiveRenderedBuffer(renderedPCMBuffer, format: renderedPCMBuffer.format, for: ticket))
-        }
+        perform(speechPlaybackQueue.receiveRenderedBuffer(
+            renderedPCMBuffer,
+            frameCount: Int(renderedPCMBuffer.frameLength),
+            format: renderedPCMBuffer.format,
+            for: ticket
+        ))
+    }
+
+    /// The delegate's `didFinish` or `didCancel`. Only the utterance written
+    /// most recently counts; a stopped one finishing late is ignored, and the
+    /// queue ignores a second end for the same ticket.
+    private func utteranceDidEndRendering(_ endedUtterance: AVSpeechUtterance) {
+        guard let renderingUtteranceAndTicket, renderingUtteranceAndTicket.utterance === endedUtterance else { return }
+        self.renderingUtteranceAndTicket = nil
+        perform(speechPlaybackQueue.finishRendering(renderingUtteranceAndTicket.ticket))
     }
 
     private func bufferDidPlayBack(for ticket: PlaybackQueue.UtteranceTicket) {
@@ -246,7 +278,7 @@ final class LocalSpeechSynthesizer: ObservableObject {
 
         if readySpeechAudioOutput.connectedFormat != format {
             readySpeechAudioOutput.playerNode.stop()
-            readySpeechAudioOutput.audioEngine.stop()
+            readySpeechAudioOutput.stopEngine()
             readySpeechAudioOutput.audioEngine.connect(
                 readySpeechAudioOutput.playerNode,
                 to: readySpeechAudioOutput.audioEngine.mainMixerNode,
@@ -255,8 +287,7 @@ final class LocalSpeechSynthesizer: ObservableObject {
             readySpeechAudioOutput.connectedFormat = format
         }
         if !readySpeechAudioOutput.audioEngine.isRunning {
-            readySpeechAudioOutput.audioEngine.prepare()
-            try readySpeechAudioOutput.audioEngine.start()
+            try readySpeechAudioOutput.startEngine()
         }
         if !readySpeechAudioOutput.playerNode.isPlaying {
             readySpeechAudioOutput.playerNode.play()
@@ -295,7 +326,7 @@ final class LocalSpeechSynthesizer: ObservableObject {
     private func discardSpeechAudioOutput() {
         guard let speechAudioOutput else { return }
         speechAudioOutput.playerNode.stop()
-        speechAudioOutput.audioEngine.stop()
+        speechAudioOutput.stopEngine()
         NotificationCenter.default.removeObserver(speechAudioOutput.configurationChangeObserver)
         self.speechAudioOutput = nil
     }
@@ -310,9 +341,23 @@ final class LocalSpeechSynthesizer: ObservableObject {
     private func speechAudioEngineConfigurationDidChange(_ audioEngine: AVAudioEngine) {
         guard let speechAudioOutput, speechAudioOutput.audioEngine === audioEngine else { return }
         guard !audioEngine.isRunning else { return }
+        if speechAudioOutput.wasStoppedBySystem {
+            speechAudioOutputStoppedBySystem()
+        } else {
+            // Idle (OpenClicky stopped it after the last sentence): its device
+            // changed under it, so the next sentence starts on a fresh engine.
+            discardSpeechAudioOutput()
+        }
+    }
+
+    /// The engine stopped, or may have, without OpenClicky stopping it: it is
+    /// thrown away rather than restarted, and speech in progress is stopped
+    /// with the rest of its queue, since nothing it scheduled will report
+    /// playing back.
+    private func speechAudioOutputStoppedBySystem() {
         print("🔈 LocalSpeechSynthesizer: the speech output stopped after an audio configuration change")
         discardSpeechAudioOutput()
-        if speechPlaybackQueue.isSpeaking {
+        if speechPlaybackQueue.hasQueuedSpeech {
             stopSpeaking()
         }
     }
@@ -322,24 +367,27 @@ final class LocalSpeechSynthesizer: ObservableObject {
     /// changed. An engine can't move to another device while it plays, so
     /// speech already playing is stopped; sentences queued after this play on
     /// the new speaker.
+    /// A failure explained under the Speaker row was about the old speaker, so
+    /// it's cleared even when no engine exists (the failure discarded it).
     private func speakerResolutionDidChange(_ newSpeakerResolution: AudioDeviceResolution) {
+        if speechPlaybackFailureExplanation != nil {
+            speechPlaybackFailureExplanation = nil
+        }
         guard let speechAudioOutput, speechAudioOutput.boundSpeaker != newSpeakerResolution.deviceToUse else { return }
         if speechPlaybackQueue.isSpeaking {
             print("🔈 LocalSpeechSynthesizer: speaker changed while speaking, stopping the current answer's speech")
             stopSpeaking()
         }
         discardSpeechAudioOutput()
-        if speechPlaybackFailureExplanation != nil {
-            speechPlaybackFailureExplanation = nil
-        }
     }
 
     // MARK: - Callbacks (made outside the main actor)
 
-    // The synthesizer and the player node call these on their own threads.
-    // Hopping with `DispatchQueue.main.async` keeps each source's callbacks in
-    // the order they were sent, which the queue relies on (buffers before the
-    // zero-length end).
+    // The synthesizer and the player node don't promise which thread they call
+    // these on. Every one hops with `DispatchQueue.main.async`, the delegate's
+    // `didFinish` included: the synthesizer was measured calling both on the
+    // main thread, so the same hop keeps an utterance's last buffer ahead of
+    // its `didFinish`, which the queue relies on.
 
     private nonisolated static func makeRenderedBufferCallback(
         for ticket: PlaybackQueue.UtteranceTicket,
@@ -415,6 +463,28 @@ final class LocalSpeechSynthesizer: ObservableObject {
     }
 }
 
+extension LocalSpeechSynthesizer: AVSpeechSynthesizerDelegate {
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        deliverRenderingEnd(of: utterance)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        deliverRenderingEnd(of: utterance)
+    }
+
+    private nonisolated func deliverRenderingEnd(of utterance: AVSpeechUtterance) {
+        // The utterance itself is passed rather than an `ObjectIdentifier`, so
+        // a freed utterance's address can't be reused by a newly written one
+        // and match it. Only compared by identity on the main queue.
+        nonisolated(unsafe) let endedUtteranceHandedToMainQueue = utterance
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                self.utteranceDidEndRendering(endedUtteranceHandedToMainQueue)
+            }
+        }
+    }
+}
+
 /// The engine and player node speech plays through, bound to one speaker.
 private final class SpeechAudioOutput {
     let audioEngine: AVAudioEngine
@@ -427,10 +497,32 @@ private final class SpeechAudioOutput {
     /// different sample rates.
     var connectedFormat: AVAudioFormat?
 
+    /// Whether the engine is stopped because OpenClicky stopped it (or never
+    /// started it). Only the app calls `startEngine` and `stopEngine`, so an
+    /// engine that isn't running while this is false was stopped by the
+    /// system, which also posts a configuration change that may not have been
+    /// handled yet.
+    private var isEngineStoppedByOpenClicky = true
+
+    var wasStoppedBySystem: Bool {
+        !audioEngine.isRunning && !isEngineStoppedByOpenClicky
+    }
+
     init(audioEngine: AVAudioEngine, playerNode: AVAudioPlayerNode, boundSpeaker: AudioDevice?, configurationChangeObserver: NSObjectProtocol) {
         self.audioEngine = audioEngine
         self.playerNode = playerNode
         self.boundSpeaker = boundSpeaker
         self.configurationChangeObserver = configurationChangeObserver
+    }
+
+    func startEngine() throws {
+        audioEngine.prepare()
+        try audioEngine.start()
+        isEngineStoppedByOpenClicky = false
+    }
+
+    func stopEngine() {
+        isEngineStoppedByOpenClicky = true
+        audioEngine.stop()
     }
 }

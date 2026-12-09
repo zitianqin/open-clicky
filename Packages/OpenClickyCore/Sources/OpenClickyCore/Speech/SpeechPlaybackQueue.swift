@@ -10,17 +10,24 @@ import Foundation
 /// Why each rule exists (measured on macOS 27.2 with `write`):
 /// - **One utterance renders at a time.** Two `write` calls made back to back
 ///   render out of order (the second came out first), so the next utterance is
-///   only handed to the synthesizer once the previous one's last buffer arrived.
-///   Rendering runs far faster than real time, so this costs no playback gap.
-/// - **The end of an utterance is a zero-length buffer**, which the app turns
-///   into `finishRendering(_:)`. Every utterance measured ended with one, even
-///   punctuation-only text.
+///   only handed to the synthesizer once the previous one has finished
+///   rendering. Rendering runs far faster than real time, so this costs no
+///   playback gap.
+/// - **The end of an utterance is the synthesizer delegate's `didFinish`**
+///   (or `didCancel`, handled the same way though never seen with `write`),
+///   which the app turns into `finishRendering(_:)`. It fired for every
+///   written utterance, on the main thread like the buffers, and in 256
+///   utterances no audio buffer came after it. A zero-length buffer is not the
+///   end: a long utterance sent one every couple of sentences, a stop sent one
+///   mid-render, and once one came after `didFinish`. So zero-length buffers
+///   are ignored, and a repeated end signal is ignored too.
 /// - **Stopping doesn't stop callbacks.** After `stopSpeaking` the synthesizer
-///   kept delivering the stopped utterance's buffers, and the player node's
-///   `stop()` calls the completion handler of every buffer it drops. Each
-///   ticket carries the stop generation it was issued in, and anything from an
-///   older generation is ignored, so a late event can't end, start or count
-///   towards speech queued after the stop.
+///   kept rendering the stopped utterance to the end, alongside the next one,
+///   then reported `didFinish` for it; the player node's `stop()` calls the
+///   completion handler of every buffer it drops. Each ticket carries the stop
+///   generation it was issued in, and anything from an older generation is
+///   ignored, so a late event can't end, start or count towards speech queued
+///   after the stop.
 /// - **The player is connected with one audio format at a time.** Voices can
 ///   render at different sample rates, and the player has to be reconnected for
 ///   a new one, which would cut off anything still playing. So a buffer whose
@@ -42,8 +49,8 @@ public struct SpeechPlaybackQueue<Utterance, Buffer, BufferFormat: Equatable> {
     /// What the app must do, in the order returned.
     public enum Command {
         /// Hand the utterance to the synthesizer's `write`; report its buffers
-        /// with `receiveRenderedBuffer` and its zero-length end buffer with
-        /// `finishRendering`, both with this ticket.
+        /// with `receiveRenderedBuffer` and the delegate's `didFinish` or
+        /// `didCancel` for it with `finishRendering`, both with this ticket.
         case startRendering(Utterance, UtteranceTicket)
         /// Make sure the player is connected with this format and running,
         /// then schedule the buffer and report its playback with
@@ -103,18 +110,22 @@ public struct SpeechPlaybackQueue<Utterance, Buffer, BufferFormat: Equatable> {
         return startRenderingNextUtteranceIfIdle()
     }
 
-    /// A rendered buffer with audio in it, for the utterance `ticket` names.
-    public mutating func receiveRenderedBuffer(_ buffer: Buffer, format: BufferFormat, for ticket: UtteranceTicket) -> [Command] {
-        guard ticket == renderingUtteranceTicket else { return [] }
+    /// A rendered buffer of `frameCount` frames for the utterance `ticket`
+    /// names. A zero-length buffer carries no audio and doesn't mark the end
+    /// (see the rules above), so it changes nothing.
+    public mutating func receiveRenderedBuffer(_ buffer: Buffer, frameCount: Int, format: BufferFormat, for ticket: UtteranceTicket) -> [Command] {
+        guard ticket == renderingUtteranceTicket, frameCount > 0 else { return [] }
         var commands = markSpeakingStartedIfNeeded()
         buffersWaitingToBeScheduled.append(BufferWaitingToBeScheduled(buffer: buffer, format: format, ticket: ticket))
         commands += scheduleWaitingBuffersThatCanPlayNow()
         return commands
     }
 
-    /// The utterance's last buffer arrived (the zero-length one). Starts the next
-    /// utterance rendering. An utterance that rendered no audio still counts as
-    /// speech starting and ending, so observers always see both.
+    /// The synthesizer finished (or cancelled) rendering the utterance. Starts
+    /// the next utterance rendering. Ignored for any ticket but the one
+    /// rendering, so a repeated or late end signal is harmless. An utterance
+    /// that rendered no audio still counts as speech starting and ending, so
+    /// observers always see both.
     public mutating func finishRendering(_ ticket: UtteranceTicket) -> [Command] {
         guard ticket == renderingUtteranceTicket else { return [] }
         var commands = markSpeakingStartedIfNeeded()
