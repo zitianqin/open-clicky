@@ -111,8 +111,8 @@ struct JobsAgentReplyParserTests {
         #expect(parsedReply.ending.pointTarget == AgentPointTarget(pixelX: 120, pixelY: 340, elementLabel: "export", screenNumber: 2))
     }
 
-    // The usual voice reply has no JOB tag: a lowercase POINT tag at its very end must
-    // still point (it used to be silent but leave the cursor where it was).
+    // The usual voice reply has no JOB tag. The app now reads its POINT target from
+    // this parser, so a lowercase tag at the very end of such a reply must point.
     @Test func aLowercasePointTagEndingAReplyWithoutAJobTagPoints() {
         let pointingReply = parse(["that's over on your other monitor. ", "[point:400,300:terminal:screen2]\n"])
         #expect(pointingReply.spokenSentences == ["that's over on your other monitor."])

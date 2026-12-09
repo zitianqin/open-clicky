@@ -689,7 +689,16 @@ final class CompanionManager: ObservableObject {
     /// and nothing is started. The parser never returns the brief as speech.
     private static func logIgnoredJobDirective(in agentReplyEnding: AgentReplyEnding) {
         guard let jobDirective = agentReplyEnding.jobDirective else { return }
-        print("🧰 Ignoring JOB directive, jobs aren't wired up yet: \(jobDirective)")
+        // Only the kind of directive is printed: a start directive's brief can
+        // carry the user's screen content.
+        let directiveDescription: String
+        switch jobDirective {
+        case .success(.start): directiveDescription = "start"
+        case .success(.continueJob): directiveDescription = "continue"
+        case .success(.cancel): directiveDescription = "cancel"
+        case .failure(let rejection): directiveDescription = "rejected (\(rejection))"
+        }
+        print("🧰 Ignoring JOB directive (\(directiveDescription)), jobs aren't wired up yet")
     }
 
     /// Labels each screenshot with its pixel dimensions so the agent's
