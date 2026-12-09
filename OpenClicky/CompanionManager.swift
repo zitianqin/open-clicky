@@ -82,7 +82,11 @@ final class CompanionManager: ObservableObject {
 
     let buddyDictationManager = BuddyDictationManager()
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
-    let overlayWindowManager = OverlayWindowManager()
+    /// Lazy so it can subscribe to `isShownInScreenRecordings`, which isn't
+    /// available to a stored property's initial value.
+    private(set) lazy var overlayWindowManager = OverlayWindowManager(
+        isShownInScreenRecordingsPublisher: $isShownInScreenRecordings
+    )
     let localSpeechSynthesizer = LocalSpeechSynthesizer()
     /// The local agent CLI that answers. It keeps the conversation's memory
     /// itself, so nothing here stores earlier exchanges.
@@ -162,6 +166,10 @@ final class CompanionManager: ObservableObject {
     /// leaves out of ScreenCaptureKit captures and streams and of
     /// `screencapture` (measured on macOS 27.2). The settings window itself
     /// stays capturable. Persisted to UserDefaults; on by default.
+    ///
+    /// Each window that can show user content subscribes to this (the
+    /// overlay manager and the menu bar panel manager); the setter only
+    /// stores, so there's one route from the setting to the windows.
     @Published private(set) var isShownInScreenRecordings: Bool = UserDefaults.standard.object(forKey: "isShownInScreenRecordings") == nil
         ? true
         : UserDefaults.standard.bool(forKey: "isShownInScreenRecordings")
@@ -169,9 +177,6 @@ final class CompanionManager: ObservableObject {
     func setShownInScreenRecordings(_ isShownInScreenRecordings: Bool) {
         self.isShownInScreenRecordings = isShownInScreenRecordings
         UserDefaults.standard.set(isShownInScreenRecordings, forKey: "isShownInScreenRecordings")
-        overlayWindowManager.applyWindowSharingType(
-            Self.windowSharingType(isShownInScreenRecordings: isShownInScreenRecordings)
-        )
     }
 
     /// The `sharingType` for OpenClicky's floating windows: `.readOnly` is
@@ -780,7 +785,7 @@ final class CompanionManager: ObservableObject {
         scheduleTransientHideIfNeeded()
     }
 
-    /// If the cursor is in transient mode (user toggled "Show OpenClicky" off),
+    /// If the cursor is in transient mode (user toggled "Always show cursor" off),
     /// fades out the overlay once the interaction is completely over: nothing
     /// being recorded, no agent response in flight, nothing queued or being
     /// spoken, no pointing flight and no onboarding run. Speech is checked

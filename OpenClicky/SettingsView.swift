@@ -270,7 +270,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 2) {
             SettingsToggleRow(
                 systemImageName: "cursorarrow",
-                title: "Show OpenClicky",
+                title: "Always show cursor",
                 isOn: Binding(
                     get: { companionManager.isCursorOverlayEnabled },
                     set: { companionManager.setCursorOverlayEnabled($0) }
@@ -278,7 +278,11 @@ struct SettingsView: View {
             )
 
             // Covers the menu bar panel too, so a screen share or recording
-            // shows none of OpenClicky's floating UI.
+            // shows none of OpenClicky's floating UI. Not covered: an open
+            // pop-up menu (like the agent or model picker) and tooltips are
+            // separate system windows that AppKit draws, so they may still
+            // appear in a capture while open. Accepted: they're brief and
+            // only appear while the user is using them.
             SettingsToggleRow(
                 systemImageName: "rectangle.dashed.badge.record",
                 title: "Show in screen recordings",
