@@ -410,8 +410,12 @@ struct BlueCursorView: View {
 
     private func startTrackingCursor() {
         timer = Timer.scheduledTimer(withTimeInterval: 0.016, repeats: true) { _ in
+            // Runs at 60 Hz per screen, so only write state when it changes.
             let mouseLocation = NSEvent.mouseLocation
-            self.isCursorOnThisScreen = self.screenFrame.contains(mouseLocation)
+            let isMouseOnThisScreen = self.screenFrame.contains(mouseLocation)
+            if self.isCursorOnThisScreen != isMouseOnThisScreen {
+                self.isCursorOnThisScreen = isMouseOnThisScreen
+            }
 
             // During forward flight or pointing, the buddy is NOT interrupted by
             // mouse movement — it completes its full animation and return flight.
@@ -438,7 +442,10 @@ struct BlueCursorView: View {
             let swiftUIPosition = self.convertScreenPointToSwiftUICoordinates(mouseLocation)
             let buddyX = swiftUIPosition.x + 35
             let buddyY = swiftUIPosition.y + 25
-            self.cursorPosition = CGPoint(x: buddyX, y: buddyY)
+            let newCursorPosition = CGPoint(x: buddyX, y: buddyY)
+            if self.cursorPosition != newCursorPosition {
+                self.cursorPosition = newCursorPosition
+            }
         }
     }
 

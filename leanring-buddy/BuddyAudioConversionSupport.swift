@@ -11,7 +11,7 @@ import Foundation
 final class BuddyPCM16AudioConverter {
     private let targetAudioFormat: AVAudioFormat
     private var audioConverter: AVAudioConverter?
-    private var currentInputFormatDescription: String?
+    private var currentInputFormat: AVAudioFormat?
 
     init(targetSampleRate: Double) {
         self.targetAudioFormat = AVAudioFormat(
@@ -23,11 +23,11 @@ final class BuddyPCM16AudioConverter {
     }
 
     func convertToPCM16Data(from audioBuffer: AVAudioPCMBuffer) -> Data? {
-        let inputFormatDescription = audioBuffer.format.settings.description
-
-        if currentInputFormatDescription != inputFormatDescription {
+        // Runs on the audio thread for every buffer, so compare formats directly
+        // instead of building a settings string each time.
+        if currentInputFormat != audioBuffer.format {
             audioConverter = AVAudioConverter(from: audioBuffer.format, to: targetAudioFormat)
-            currentInputFormatDescription = inputFormatDescription
+            currentInputFormat = audioBuffer.format
         }
 
         guard let audioConverter else { return nil }
