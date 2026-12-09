@@ -7,7 +7,7 @@ import Foundation
 /// the app performs the returned commands in order and owns no state of its own
 /// about the queue.
 ///
-/// Why each rule exists (measured on macOS 26 with `write`):
+/// Why each rule exists (measured on macOS 27.2 with `write`):
 /// - **One utterance renders at a time.** Two `write` calls made back to back
 ///   render out of order (the second came out first), so the next utterance is
 ///   only handed to the synthesizer once the previous one's last buffer arrived.
