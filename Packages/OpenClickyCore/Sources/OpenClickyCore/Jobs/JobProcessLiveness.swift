@@ -9,6 +9,12 @@ public protocol JobProcessLivenessChecking: Sendable {
 
 // Reads process start times from the kernel (`sysctl` KERN_PROC_PID). Never sends a
 // signal: deciding to end a process is the app's job.
+//
+// Stage 2 must spawn each job's CLI as the leader of a new process group
+// (`posix_spawnattr_setpgroup(0)`), so the commands it runs (Bash children) share the
+// group and a leftover can be ended together with them (`killpg(processGroupID)`). The
+// recorded `processGroupID` must equal the process id before any group is signalled:
+// otherwise the CLI is in OpenClicky's own group.
 public struct SystemJobProcessLivenessChecker: JobProcessLivenessChecking {
     public init() {}
 
@@ -38,13 +44,17 @@ public struct SystemJobProcessLivenessChecker: JobProcessLivenessChecking {
         let microsecondsPerSecond: Int64 = 1_000_000
         return JobProcessIdentity(
             processIdentifier: processIdentifier,
-            startTimeMicrosecondsSince1970: Int64(startTime.tv_sec) * microsecondsPerSecond + Int64(startTime.tv_usec)
+            startTimeMicrosecondsSince1970: Int64(startTime.tv_sec) * microsecondsPerSecond + Int64(startTime.tv_usec),
+            processGroupID: processInformation.kp_eproc.e_pgid
         )
     }
 
     public func isProcessRunning(_ processIdentity: JobProcessIdentity) -> Bool {
         // A different start time means the process id was reused by an unrelated process.
-        Self.identityOfRunningProcess(processIdentifier: processIdentity.processIdentifier) == processIdentity
+        // The group isn't compared: a process that changed group is still alive and still
+        // on the session.
+        Self.identityOfRunningProcess(processIdentifier: processIdentity.processIdentifier)?.startTimeMicrosecondsSince1970
+            == processIdentity.startTimeMicrosecondsSince1970
     }
 }
 
@@ -65,26 +75,36 @@ enum JobLaunchRecovery {
         processLivenessChecker: any JobProcessLivenessChecking
     ) -> [JobLeftoverProcess] {
         jobRecords.compactMap { jobRecord in
-            guard let runningProcess = jobRecord.runningProcess,
-                  processLivenessChecker.isProcessRunning(runningProcess) else {
+            guard case .running(let processIdentity) = jobRecord.sessionProcess,
+                  processLivenessChecker.isProcessRunning(processIdentity) else {
                 return nil
             }
-            return JobLeftoverProcess(jobID: jobRecord.id, processIdentity: runningProcess)
+            return JobLeftoverProcess(jobID: jobRecord.id, processIdentity: processIdentity)
         }
     }
 
-    // The record as it should be after launch. A process that is somehow still alive
-    // keeps its claim on the session, so the job can't be resumed into a second process
-    // until that one is gone.
+    // The record as it should be after launch. A recorded process that is somehow still
+    // alive keeps its claim on the session, so the job can't be resumed into a second
+    // process until that one is gone. A spawn that was in progress is forgotten (there is
+    // no process to wait for), and the job is interrupted in a way that needs the user's
+    // confirmation to resume.
     static func recoveredRecord(
         _ jobRecord: JobRecord,
         processLivenessChecker: any JobProcessLivenessChecking,
         recoveryDate: Date
     ) -> JobRecord {
         var recoveredJobRecord = jobRecord
-        recoveredJobRecord.recoverLifecycleStateAfterAppLaunch(at: recoveryDate)
-        if let runningProcess = jobRecord.runningProcess, !processLivenessChecker.isProcessRunning(runningProcess) {
-            recoveredJobRecord.runningProcess = nil
+        switch jobRecord.sessionProcess {
+        case .spawnInProgress:
+            recoveredJobRecord.sessionProcess = nil
+            recoveredJobRecord.recoverLifecycleStateAfterAppLaunch(agentProcessMayBeUntracked: true, at: recoveryDate)
+        case .running(let processIdentity):
+            if !processLivenessChecker.isProcessRunning(processIdentity) {
+                recoveredJobRecord.sessionProcess = nil
+            }
+            recoveredJobRecord.recoverLifecycleStateAfterAppLaunch(agentProcessMayBeUntracked: false, at: recoveryDate)
+        case nil:
+            recoveredJobRecord.recoverLifecycleStateAfterAppLaunch(agentProcessMayBeUntracked: false, at: recoveryDate)
         }
         return recoveredJobRecord
     }

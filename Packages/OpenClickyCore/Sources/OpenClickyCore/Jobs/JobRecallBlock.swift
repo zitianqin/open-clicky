@@ -12,8 +12,9 @@ import Foundation
 // accepts for continue and cancel on this turn.
 public struct JobRecallBlock: Hashable, Sendable {
     // Enough to cover "the job I just asked for" and a few before it, while keeping
-    // every chat turn short.
-    public static let maximumRecalledJobCount = 5
+    // every chat turn short. Only this type bounds the recalled jobs.
+    static let maximumRecalledJobCount = 5
+    // Records keep a job's details in full; this is all of them a chat turn quotes.
     static let maximumRecalledDetailsCharacterCount = 600
     static let openingFence = "<openclicky_jobs>"
     static let closingFence = "</openclicky_jobs>"
@@ -30,10 +31,11 @@ public struct JobRecallBlock: Hashable, Sendable {
         let details: String?
     }
 
-    // `recentJobRecords` most recent first (`JobStore.recentRecords`). Throws only if a
-    // job can't be encoded as JSON.
-    public init(recentJobRecords: [JobRecord]) throws {
-        let recalledJobRecords = recentJobRecords.prefix(Self.maximumRecalledJobCount)
+    // `jobRecordsMostRecentFirst` as `JobStore.recordsMostRecentFirst` returns them; the
+    // first `maximumRecalledJobCount` are recalled. Throws only if a job can't be encoded
+    // as JSON.
+    public init(jobRecordsMostRecentFirst: [JobRecord]) throws {
+        let recalledJobRecords = jobRecordsMostRecentFirst.prefix(Self.maximumRecalledJobCount)
         jobShortIDs = Set(recalledJobRecords.map(\.id.shortID))
         guard !recalledJobRecords.isEmpty else {
             promptText = ""
@@ -87,14 +89,35 @@ public struct JobRecallBlock: Hashable, Sendable {
             return "waiting for the user to approve something"
         case .cancelling:
             return "being cancelled"
-        case .finished(.completed):
-            return "done"
-        case .finished(.failed(let failureReason)):
-            return "failed: \(failureReason)"
-        case .finished(.cancelled):
-            return "cancelled"
-        case .finished(.interrupted):
-            return "interrupted (can be resumed)"
+        case .finished(let outcome):
+            return outcomeDescription(outcome) + resumabilityNote(outcome)
         }
+    }
+
+    private static func outcomeDescription(_ outcome: JobOutcome) -> String {
+        switch outcome {
+        case .completed:
+            return "done"
+        case .failed(let failureReason):
+            return "failed: \(failureReason)"
+        case .cancelled:
+            return "cancelled"
+        case .interrupted:
+            return "interrupted"
+        }
+    }
+
+    // Said for every outcome but done, which always takes a follow-up.
+    private static func resumabilityNote(_ outcome: JobOutcome) -> String {
+        if case .completed = outcome {
+            return ""
+        }
+        guard outcome.isResumable else {
+            return " (can't be resumed)"
+        }
+        if case .interrupted(let interruptionReason) = outcome, interruptionReason.requiresUserConfirmationBeforeResume {
+            return " (can be resumed once the user confirms)"
+        }
+        return " (can be resumed)"
     }
 }

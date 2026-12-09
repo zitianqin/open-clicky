@@ -9,6 +9,7 @@ struct JobLifecycleTests {
             toolName: "Bash",
             displayName: "Bash",
             inputSummary: "make build",
+            toolInput: .object(["command": .string("make build")]),
             target: .command(commandLine: "make build", workingDirectoryPath: nil)
         )
     }
@@ -39,11 +40,11 @@ struct JobLifecycleTests {
     // ends the job as cancelled. Force stop is offered once, by the user, not a timer.
     @Test func cancellingEndsAsCancelledWhateverTheTurnReports() throws {
         let cancellingState = try state(after: [.slotGranted, .sessionStarted, .cancelRequested])
-        #expect(cancellingState == .cancelling(forceStopRequested: false))
+        #expect(cancellingState == .cancelling(pendingApprovalRequestIDs: [], forceStopRequested: false))
         #expect(try cancellingState.applying(.turnFinished(.completed)) == .finished(outcome: .cancelled))
 
         let forceStoppingState = try cancellingState.applying(.forceStopRequested)
-        #expect(forceStoppingState == .cancelling(forceStopRequested: true))
+        #expect(forceStoppingState == .cancelling(pendingApprovalRequestIDs: [], forceStopRequested: true))
         #expect(throws: JobLifecycleTransitionError.illegalTransition(from: forceStoppingState, event: .forceStopRequested)) {
             try forceStoppingState.applying(.forceStopRequested)
         }
@@ -54,10 +55,30 @@ struct JobLifecycleTests {
         #expect(try JobLifecycleState.queued.applying(.cancelRequested) == .finished(outcome: .cancelled))
     }
 
-    @Test func onlyCompletedAndInterruptedJobsCanBeResumed() throws {
-        #expect(try JobLifecycleState.finished(outcome: .interrupted).applying(.resumeRequested) == .queued)
-        for unresumableOutcome in [JobOutcome.cancelled, .failed(reason: .agentReportedError(message: "usage limit"))] {
-            let finishedState = JobLifecycleState.finished(outcome: unresumableOutcome)
+    // The runner must deny every waiting request before it interrupts, so cancelling
+    // (and force stopping) keeps their ids.
+    @Test func cancellingWhileApprovalsWaitKeepsTheirIDsForTheRunnerToDeny() throws {
+        let needsYouState = try state(after: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("a")), .approvalRequested(approvalRequest("b"))])
+        let cancellingState = try needsYouState.applying(.cancelRequested)
+        #expect(cancellingState == .cancelling(pendingApprovalRequestIDs: ["a", "b"], forceStopRequested: false))
+        #expect(try cancellingState.applying(.forceStopRequested) == .cancelling(pendingApprovalRequestIDs: ["a", "b"], forceStopRequested: true))
+    }
+
+    // A usage-limit failure or a cancel can be continued; a missing folder or an
+    // untrustworthy record can't.
+    @Test func finishedJobsResumeUnlessTheirFolderOrRecordIsGone() throws {
+        let resumableOutcomes: [JobOutcome] = [
+            .completed, .cancelled,
+            .interrupted(reason: .appStoppedWhileAgentWasWorking), .interrupted(reason: .appStoppedWhileStartingAgent),
+            .failed(reason: .agentReportedError(message: "usage limit")),
+            .failed(reason: .couldNotStart(detail: "missing")),
+            .failed(reason: .processExitedUnexpectedly(detail: "SIGKILL")),
+        ]
+        for resumableOutcome in resumableOutcomes {
+            #expect(try JobLifecycleState.finished(outcome: resumableOutcome).applying(.resumeRequested) == .queued, "\(resumableOutcome)")
+        }
+        for unresumableReason in [JobFailureReason.workspaceFolderMissing(path: "/jobs/x"), .recordSaveFailed(detail: "disk full")] {
+            let finishedState = JobLifecycleState.finished(outcome: .failed(reason: unresumableReason))
             #expect(throws: JobLifecycleTransitionError.illegalTransition(from: finishedState, event: .resumeRequested)) {
                 try finishedState.applying(.resumeRequested)
             }
@@ -70,9 +91,10 @@ struct JobLifecycleTests {
         let allStates: [JobLifecycleState] = [
             .queued, .starting, .running,
             .needsYou(pendingApprovalRequests: [approvalRequest("a")]),
-            .cancelling(forceStopRequested: false), .cancelling(forceStopRequested: true),
-            .finished(outcome: .completed), .finished(outcome: .cancelled), .finished(outcome: .interrupted),
+            .cancelling(pendingApprovalRequestIDs: [], forceStopRequested: false), .cancelling(pendingApprovalRequestIDs: ["a"], forceStopRequested: true),
+            .finished(outcome: .completed), .finished(outcome: .cancelled), .finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking)),
             .finished(outcome: .failed(reason: .couldNotStart(detail: "missing"))),
+            .finished(outcome: .failed(reason: .workspaceFolderMissing(path: "/jobs/x"))),
         ]
         let allEvents: [JobLifecycleEvent] = [
             .slotGranted, .sessionStarted, .approvalRequested(approvalRequest("b")), .approvalAnswered(requestID: "a"),
@@ -86,7 +108,8 @@ struct JobLifecycleTests {
             "needsYou approvalRequested", "needsYou approvalAnswered", "needsYou turnFinished(completed)", "needsYou turnFinished(failed)", "needsYou cancelRequested",
             "cancelling(false) turnFinished(completed)", "cancelling(false) turnFinished(failed)", "cancelling(false) forceStopRequested",
             "cancelling(true) turnFinished(completed)", "cancelling(true) turnFinished(failed)",
-            "finished(completed) resumeRequested", "finished(interrupted) resumeRequested",
+            "finished(completed) resumeRequested", "finished(cancelled) resumeRequested", "finished(interrupted) resumeRequested",
+            "finished(failed, resumable) resumeRequested",
         ]
         for startState in allStates {
             for event in allEvents {
@@ -98,11 +121,18 @@ struct JobLifecycleTests {
     }
 
     @Test func relaunchInterruptsWorkingJobsAndCompletesCancellations() {
-        #expect(JobLifecycleState.running.recoveredAfterAppLaunch == .finished(outcome: .interrupted))
-        #expect(JobLifecycleState.needsYou(pendingApprovalRequests: [approvalRequest("a")]).recoveredAfterAppLaunch == .finished(outcome: .interrupted))
-        #expect(JobLifecycleState.cancelling(forceStopRequested: false).recoveredAfterAppLaunch == .finished(outcome: .cancelled))
-        #expect(JobLifecycleState.queued.recoveredAfterAppLaunch == .queued)
-        #expect(JobLifecycleState.finished(outcome: .completed).recoveredAfterAppLaunch == .finished(outcome: .completed))
+        let interruptedWhileWorking = JobLifecycleState.finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking))
+        let cancellingState = JobLifecycleState.cancelling(pendingApprovalRequestIDs: [], forceStopRequested: false)
+        #expect(JobLifecycleState.running.recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == interruptedWhileWorking)
+        #expect(JobLifecycleState.needsYou(pendingApprovalRequests: [approvalRequest("a")]).recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == interruptedWhileWorking)
+        #expect(cancellingState.recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == .finished(outcome: .cancelled))
+        #expect(JobLifecycleState.queued.recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == .queued)
+        #expect(JobLifecycleState.finished(outcome: .completed).recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == .finished(outcome: .completed))
+
+        // A spawn was in progress: even a job being cancelled needs confirmation to resume.
+        let interruptedWhileStarting = JobLifecycleState.finished(outcome: .interrupted(reason: .appStoppedWhileStartingAgent))
+        #expect(JobLifecycleState.starting.recoveredAfterAppLaunch(agentProcessMayBeUntracked: true) == interruptedWhileStarting)
+        #expect(cancellingState.recoveredAfterAppLaunch(agentProcessMayBeUntracked: true) == interruptedWhileStarting)
     }
 
     private static func shortName(_ lifecycleState: JobLifecycleState) -> String {
@@ -111,9 +141,9 @@ struct JobLifecycleTests {
         case .starting: "starting"
         case .running: "running"
         case .needsYou: "needsYou"
-        case .cancelling(let forceStopRequested): "cancelling(\(forceStopRequested))"
+        case .cancelling(_, let forceStopRequested): "cancelling(\(forceStopRequested))"
         case .finished(.completed): "finished(completed)"
-        case .finished(.failed): "finished(failed)"
+        case .finished(.failed(let failureReason)): failureReason.allowsResume ? "finished(failed, resumable)" : "finished(failed, not resumable)"
         case .finished(.cancelled): "finished(cancelled)"
         case .finished(.interrupted): "finished(interrupted)"
         }

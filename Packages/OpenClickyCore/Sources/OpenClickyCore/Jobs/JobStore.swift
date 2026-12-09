@@ -12,8 +12,8 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
     // `recordSessionProcess` without a claim from `claimSession`.
     case sessionNotClaimed(JobID)
     case couldNotDelete(path: String, detail: String)
-    // The record's folder path doesn't end in the job's own folder name, so deleting it
-    // could remove something that isn't the job's.
+    // The record's folder name isn't the job's own, or the folder leads outside the agent
+    // folder, so using it could touch something that isn't the job's.
     case workspaceFolderDoesNotBelongToJob(path: String)
 
     public var description: String {
@@ -49,9 +49,14 @@ public struct JobRecordLoadFailure: Hashable, Sendable {
 
 // Owns every job record and keeps it on disk:
 //   <rootDirectory>/<job UUID>/job.json
-// The app passes `~/Library/Application Support/OpenClicky/Jobs`. Each record is
-// written atomically (a temporary file renamed over the old one), so a crash mid-write
-// leaves the previous version, never half a file.
+// The app passes `~/Library/Application Support/OpenClicky/Jobs`, which must stay
+// outside every folder a job's CLI may write (see `JobRecord`). Each record is written
+// atomically (a temporary file renamed over the old one), so a crash mid-write leaves
+// the previous version, never half a file.
+//
+// Job folders live in `agentFolderURL`. A record holds only its folder's name, and the
+// store checks it before every use (`workspace(for:)`), so a corrupt or edited record
+// can't point the store at anything outside the agent folder.
 //
 // The in-memory copy is the source of truth while the app runs; every change goes
 // through this actor on the latest copy, so two callers can't overwrite each other's
@@ -61,14 +66,23 @@ public actor JobStore {
     static let recordFileName = "job.json"
 
     private let rootDirectoryURL: URL
+    private let agentFolderURL: URL
     private let processLivenessChecker: any JobProcessLivenessChecking
+    private let pathResolver: any JobFileSystemPathResolving
     private var recordsByJobID: [JobID: JobRecord] = [:]
     // Jobs whose session a process of this app owns or is about to own.
     private var claimedJobIDs: Set<JobID> = []
 
-    public init(rootDirectoryURL: URL, processLivenessChecker: any JobProcessLivenessChecking = SystemJobProcessLivenessChecker()) {
+    public init(
+        rootDirectoryURL: URL,
+        agentFolderURL: URL,
+        processLivenessChecker: any JobProcessLivenessChecking = SystemJobProcessLivenessChecker(),
+        pathResolver: any JobFileSystemPathResolving = SystemJobFileSystemPathResolver()
+    ) {
         self.rootDirectoryURL = rootDirectoryURL
+        self.agentFolderURL = agentFolderURL
         self.processLivenessChecker = processLivenessChecker
+        self.pathResolver = pathResolver
     }
 
     // MARK: Loading
@@ -115,15 +129,24 @@ public actor JobStore {
         recordsByJobID[jobID]
     }
 
-    // The most recently changed jobs first, for the panel's list and the chat's recall block.
-    public func recentRecords(limit: Int) -> [JobRecord] {
-        let mostRecentFirst = recordsByJobID.values.sorted { firstRecord, secondRecord in
+    // Every job, the most recently changed first, for the panel's list and the chat's
+    // recall block (which bounds how many it quotes).
+    public func recordsMostRecentFirst() -> [JobRecord] {
+        recordsByJobID.values.sorted { firstRecord, secondRecord in
             if firstRecord.updatedAt != secondRecord.updatedAt {
                 return firstRecord.updatedAt > secondRecord.updatedAt
             }
             return firstRecord.createdAt > secondRecord.createdAt
         }
-        return Array(mostRecentFirst.prefix(limit))
+    }
+
+    // The job's folder, after checking that the record names the job's own folder and
+    // that it leads, links resolved, to a folder directly inside the agent folder.
+    public func workspace(for jobID: JobID) throws(JobStoreError) -> JobWorkspace {
+        guard let jobRecord = recordsByJobID[jobID] else {
+            throw .unknownJob(jobID)
+        }
+        return try checkedWorkspace(of: jobRecord)
     }
 
     // A new id whose short id no stored job uses, so `[JOB:continue:<shortID>]` names
@@ -173,8 +196,8 @@ public actor JobStore {
     }
 
     // Removes the job's record and its workspace folder. Refused while a process owns
-    // the job's session. The workspace goes first, so a failure there leaves the record
-    // for the user to retry.
+    // the job's session, and when the record's folder isn't the job's own. The workspace
+    // goes first, so a failure there leaves the record for the user to retry.
     public func deleteJob(_ jobID: JobID) throws(JobStoreError) {
         guard let jobRecord = recordsByJobID[jobID] else {
             throw .unknownJob(jobID)
@@ -182,11 +205,7 @@ public actor JobStore {
         guard !isSessionInUse(jobRecord) else {
             throw .sessionInUse(jobID)
         }
-        // Records hold absolute paths; a damaged one must not delete an unrelated folder.
-        let workspaceFolderURL = jobRecord.workspaceFolderURL
-        guard workspaceFolderURL.lastPathComponent.hasSuffix(JobWorkspaceLayout.slugAndShortIDSeparator + jobID.shortID.rawValue) else {
-            throw .workspaceFolderDoesNotBelongToJob(path: workspaceFolderURL.path)
-        }
+        let workspaceFolderURL = try checkedWorkspace(of: jobRecord).folderURL
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: workspaceFolderURL.path) {
             try removeItem(at: workspaceFolderURL)
@@ -204,12 +223,20 @@ public actor JobStore {
     // Call before spawning (or resuming) the job's CLI. Refused while another process of
     // this app owns the session, or a process recorded by an earlier launch is still
     // alive. A recorded process that has since exited no longer counts.
+    //
+    // Saves a spawn-in-progress marker before returning, so a crash between the spawn and
+    // `recordSessionProcess` can't leave an agent nobody knows about. If that save fails
+    // (a thrown `.saveFailed`), nothing may be spawned: the caller fails the job and calls
+    // `releaseSession`.
     public func claimSession(for jobID: JobID) throws(JobStoreError) {
         guard let jobRecord = recordsByJobID[jobID] else {
             throw .unknownJob(jobID)
         }
         guard !isSessionInUse(jobRecord) else {
             throw .sessionInUse(jobID)
+        }
+        try update(jobID) { jobRecord in
+            jobRecord.sessionProcess = .spawnInProgress
         }
         claimedJobIDs.insert(jobID)
     }
@@ -220,15 +247,15 @@ public actor JobStore {
             throw .sessionNotClaimed(jobID)
         }
         try update(jobID) { jobRecord in
-            jobRecord.runningProcess = processIdentity
+            jobRecord.sessionProcess = .running(processIdentity)
         }
     }
 
-    // Call once the job's process has exited (or failed to spawn).
+    // Call once the job's process has exited, or when it was never spawned.
     public func releaseSession(for jobID: JobID) throws(JobStoreError) {
         claimedJobIDs.remove(jobID)
         try update(jobID) { jobRecord in
-            jobRecord.runningProcess = nil
+            jobRecord.sessionProcess = nil
         }
     }
 
@@ -241,9 +268,12 @@ public actor JobStore {
     }
 
     // Step 2: marks jobs that were working as interrupted (or cancelled, if they were
-    // being cancelled) and forgets processes that have exited.
-    public func finishLaunchRecovery(at recoveryDate: Date) throws(JobStoreError) {
-        for jobRecord in recordsByJobID.values {
+    // being cancelled) and forgets processes that have exited. Every record is recovered
+    // in memory even when some can't be saved; returns one `.saveFailed` per record that
+    // couldn't be written, for the caller to fail those jobs visibly.
+    public func finishLaunchRecovery(at recoveryDate: Date) -> [JobStoreError] {
+        var saveFailures: [JobStoreError] = []
+        for jobRecord in recordsByJobID.values.sorted(by: { $0.createdAt < $1.createdAt }) {
             let recoveredJobRecord = JobLaunchRecovery.recoveredRecord(
                 jobRecord,
                 processLivenessChecker: processLivenessChecker,
@@ -251,31 +281,43 @@ public actor JobStore {
             )
             guard recoveredJobRecord != jobRecord else { continue }
             recordsByJobID[jobRecord.id] = recoveredJobRecord
-            try write(recoveredJobRecord)
+            do {
+                try write(recoveredJobRecord)
+            } catch {
+                saveFailures.append(error)
+            }
         }
+        return saveFailures
     }
 
     // MARK: Disk
 
+    // Reads a record written by this version or an older one. Migration rule: fields
+    // added after the first format are optional (or decode with a default), so an older
+    // record decodes as it is; a version bump is only for a field that changes meaning,
+    // and then this is where the older format is converted. A newer record is refused
+    // rather than guessed at.
     static func decodeRecord(from recordData: Data) throws -> JobRecord {
-        // Checked before decoding the rest: a record from another version may not decode
+        // Checked before decoding the rest: a record from a newer version may not decode
         // as this one, and must not be read as if it did.
         struct SchemaVersionOnly: Decodable {
             let schemaVersion: Int
         }
         let recordDecoder = JSONDecoder()
         let storedSchemaVersion = try recordDecoder.decode(SchemaVersionOnly.self, from: recordData).schemaVersion
-        guard storedSchemaVersion == JobRecord.currentSchemaVersion else {
+        guard (JobRecord.firstSchemaVersion...JobRecord.currentSchemaVersion).contains(storedSchemaVersion) else {
             throw UnsupportedSchemaVersionError(storedSchemaVersion: storedSchemaVersion)
         }
-        return try recordDecoder.decode(JobRecord.self, from: recordData)
+        var jobRecord = try recordDecoder.decode(JobRecord.self, from: recordData)
+        jobRecord.schemaVersion = JobRecord.currentSchemaVersion
+        return jobRecord
     }
 
     struct UnsupportedSchemaVersionError: Error, CustomStringConvertible {
         let storedSchemaVersion: Int
 
         var description: String {
-            "Record schema version \(storedSchemaVersion) isn't supported (this version reads \(JobRecord.currentSchemaVersion))"
+            "Record schema version \(storedSchemaVersion) isn't supported (this version reads \(JobRecord.firstSchemaVersion) to \(JobRecord.currentSchemaVersion))"
         }
     }
 
@@ -283,10 +325,34 @@ public actor JobStore {
         if claimedJobIDs.contains(jobRecord.id) {
             return true
         }
-        guard let runningProcess = jobRecord.runningProcess else {
+        switch jobRecord.sessionProcess {
+        case nil:
             return false
+        // Only seen before launch recovery (or after a failed claim): an unrecorded
+        // process may be on the session.
+        case .spawnInProgress:
+            return true
+        case .running(let processIdentity):
+            return processLivenessChecker.isProcessRunning(processIdentity)
         }
-        return processLivenessChecker.isProcessRunning(runningProcess)
+    }
+
+    // The record's name must be exactly the job's own folder name, and the folder must
+    // resolve (links followed) to that name directly inside the resolved agent folder: a
+    // folder replaced by a link out of the agent folder fails too.
+    private func checkedWorkspace(of jobRecord: JobRecord) throws(JobStoreError) -> JobWorkspace {
+        let standardizedAgentFolderURL = agentFolderURL.standardizedFileURL
+        let workspaceFolderURL = standardizedAgentFolderURL.appending(path: jobRecord.workspaceFolderName, directoryHint: .isDirectory)
+        let expectedWorkspaceFolderName = JobWorkspaceLayout.folderName(forJobID: jobRecord.id, title: jobRecord.title)
+        guard jobRecord.workspaceFolderName == expectedWorkspaceFolderName,
+              let resolvedAgentFolderPath = pathResolver.resolvingSymbolicLinks(inAbsolutePath: standardizedAgentFolderURL.path),
+              let resolvedWorkspaceFolderPath = pathResolver.resolvingSymbolicLinks(inAbsolutePath: workspaceFolderURL.standardizedFileURL.path),
+              resolvedWorkspaceFolderPath == URL(filePath: resolvedAgentFolderPath, directoryHint: .isDirectory)
+                .appending(path: expectedWorkspaceFolderName, directoryHint: .isDirectory)
+                .path else {
+            throw .workspaceFolderDoesNotBelongToJob(path: workspaceFolderURL.path)
+        }
+        return JobWorkspace(folderURL: workspaceFolderURL)
     }
 
     private func recordFolderURL(for jobID: JobID) -> URL {

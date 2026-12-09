@@ -28,8 +28,8 @@ public struct JobWorkspace: Hashable, Sendable {
         folderURL.appending(path: Self.memoryFileName, directoryHint: .notDirectory)
     }
 
-    // False once the user has moved or deleted the folder. Records keep absolute paths
-    // (the agent's session is tied to that folder), so such a job can't be resumed.
+    // False once the user has moved or deleted the folder. The agent's session is tied to
+    // that folder (Claude keys sessions by working folder), so such a job can't be resumed.
     public var isFolderPresent: Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: folderURL.path, isDirectory: &isDirectory) && isDirectory.boolValue

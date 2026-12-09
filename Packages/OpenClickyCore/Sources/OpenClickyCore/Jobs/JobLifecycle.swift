@@ -6,7 +6,8 @@ import Foundation
 //
 //   queued → starting → running ⇄ needsYou → finished(completed | failed | cancelled | interrupted)
 //   starting, running, needsYou → cancelling → finished(cancelled)
-//   finished(completed | interrupted) → queued   (a follow-up or Resume: next turn, same session)
+//   finished(completed | cancelled | interrupted | most failures) → queued
+//       (a follow-up or Resume: next turn, same session; see `JobOutcome.isResumable`)
 //
 // Cancelling is user-driven throughout: Cancel interrupts the turn, and while the job
 // winds down the card offers Force stop, which ends the process group. No timer moves a
@@ -20,20 +21,12 @@ public enum JobLifecycleState: Codable, Hashable, Sendable {
     // Paused on the user's answer. Parallel tool calls can ask several things at once,
     // so the requests wait in arrival order; never empty.
     case needsYou(pendingApprovalRequests: [JobApprovalRequest])
-    // The user cancelled; the turn is being interrupted. `forceStopRequested` is true
-    // once the user chose Force stop.
-    case cancelling(forceStopRequested: Bool)
+    // The user cancelled; the turn is being interrupted. `pendingApprovalRequestIDs` are
+    // the requests that were still waiting when Cancel was pressed: the runner denies
+    // each one before interrupting, since an unanswered request leaves the CLI waiting.
+    // `forceStopRequested` is true once the user chose Force stop.
+    case cancelling(pendingApprovalRequestIDs: [String], forceStopRequested: Bool)
     case finished(outcome: JobOutcome)
-
-    // Whether a CLI process may be working on this job right now.
-    public var isActive: Bool {
-        switch self {
-        case .starting, .running, .needsYou, .cancelling:
-            return true
-        case .queued, .finished:
-            return false
-        }
-    }
 }
 
 public enum JobOutcome: Codable, Hashable, Sendable {
@@ -41,8 +34,40 @@ public enum JobOutcome: Codable, Hashable, Sendable {
     case completed
     case failed(reason: JobFailureReason)
     case cancelled
-    // OpenClicky quit or crashed while the job was working. It can be resumed.
-    case interrupted
+    // OpenClicky quit or crashed while the job was working.
+    case interrupted(reason: JobInterruptionReason)
+
+    // Whether a follow-up or Resume may start another turn in the same session. A
+    // usage-limit failure or a cancel can be continued; a job whose folder is gone or
+    // whose record couldn't be saved can't.
+    public var isResumable: Bool {
+        switch self {
+        case .completed, .cancelled, .interrupted:
+            return true
+        case .failed(let failureReason):
+            return failureReason.allowsResume
+        }
+    }
+}
+
+// Why a job was interrupted, which decides how carefully it can be resumed.
+public enum JobInterruptionReason: Codable, Hashable, Sendable {
+    // The agent's process was recorded, so launch recovery ended any leftover and
+    // resuming can't put a second process on the session.
+    case appStoppedWhileAgentWasWorking
+    // OpenClicky stopped after deciding to start the agent but before recording its
+    // process, so an agent nobody tracks may still be working on the session. Resume
+    // only after the user confirms (two processes on one session lose turns).
+    case appStoppedWhileStartingAgent
+
+    public var requiresUserConfirmationBeforeResume: Bool {
+        switch self {
+        case .appStoppedWhileAgentWasWorking:
+            return false
+        case .appStoppedWhileStartingAgent:
+            return true
+        }
+    }
 }
 
 // Why a job failed, in words the card can show.
@@ -57,6 +82,17 @@ public enum JobFailureReason: Codable, Hashable, Sendable, CustomStringConvertib
     case recordSaveFailed(detail: String)
     // The job folder was moved or deleted, so the session can't carry on there.
     case workspaceFolderMissing(path: String)
+
+    // A missing folder can't host the session, and a record that couldn't be saved
+    // can't be trusted to hold the session's real state.
+    var allowsResume: Bool {
+        switch self {
+        case .couldNotStart, .agentReportedError, .processExitedUnexpectedly:
+            return true
+        case .recordSaveFailed, .workspaceFolderMissing:
+            return false
+        }
+    }
 
     public var description: String {
         switch self {
@@ -86,7 +122,7 @@ public enum JobLifecycleEvent: Hashable, Sendable {
     case turnFinished(JobOutcome)
     case cancelRequested
     case forceStopRequested
-    // A follow-up from the user, or Resume on an interrupted job.
+    // A follow-up from the user, or Resume on a finished job.
     case resumeRequested
 }
 
@@ -140,12 +176,14 @@ extension JobLifecycleState {
         // Nothing is running yet, so there is nothing to interrupt.
         case (.queued, .cancelRequested):
             return .finished(outcome: .cancelled)
-        case (.starting, .cancelRequested), (.running, .cancelRequested), (.needsYou, .cancelRequested):
-            return .cancelling(forceStopRequested: false)
-        case (.cancelling(forceStopRequested: false), .forceStopRequested):
-            return .cancelling(forceStopRequested: true)
+        case (.starting, .cancelRequested), (.running, .cancelRequested):
+            return .cancelling(pendingApprovalRequestIDs: [], forceStopRequested: false)
+        case (.needsYou(let pendingApprovalRequests), .cancelRequested):
+            return .cancelling(pendingApprovalRequestIDs: pendingApprovalRequests.map(\.requestID), forceStopRequested: false)
+        case (.cancelling(let pendingApprovalRequestIDs, forceStopRequested: false), .forceStopRequested):
+            return .cancelling(pendingApprovalRequestIDs: pendingApprovalRequestIDs, forceStopRequested: true)
 
-        case (.finished(.completed), .resumeRequested), (.finished(.interrupted), .resumeRequested):
+        case (.finished(let outcome), .resumeRequested) where outcome.isResumable:
             return .queued
 
         default:
@@ -156,15 +194,20 @@ extension JobLifecycleState {
     // The state to show after OpenClicky launches: no session object survives a quit,
     // so a job that was working can't still be. A job being cancelled counts as
     // cancelled (that is what the user asked for); any other working job becomes
-    // interrupted and can be resumed. Queued and finished jobs are unchanged.
-    public var recoveredAfterAppLaunch: JobLifecycleState {
+    // interrupted. `agentProcessMayBeUntracked` is true when the record says a spawn was
+    // in progress but no process was recorded: the job is then interrupted with a reason
+    // that needs the user's confirmation to resume, even if it was being cancelled,
+    // because a cancelled job resumes without asking. Queued and finished jobs are
+    // unchanged.
+    func recoveredAfterAppLaunch(agentProcessMayBeUntracked: Bool) -> JobLifecycleState {
         switch self {
-        case .cancelling:
-            return .finished(outcome: .cancelled)
-        case .starting, .running, .needsYou:
-            return .finished(outcome: .interrupted)
         case .queued, .finished:
             return self
+        case .cancelling where !agentProcessMayBeUntracked:
+            return .finished(outcome: .cancelled)
+        case .starting, .running, .needsYou, .cancelling:
+            let interruptionReason: JobInterruptionReason = agentProcessMayBeUntracked ? .appStoppedWhileStartingAgent : .appStoppedWhileAgentWasWorking
+            return .finished(outcome: .interrupted(reason: interruptionReason))
         }
     }
 }
