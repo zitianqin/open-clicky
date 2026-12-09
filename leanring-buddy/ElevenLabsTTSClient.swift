@@ -2,9 +2,9 @@
 //  ElevenLabsTTSClient.swift
 //  leanring-buddy
 //
-//  Streams text-to-speech audio from ElevenLabs and plays it back
-//  through the system audio output. Uses the streaming endpoint so
-//  playback begins before the full audio has been generated.
+//  Fetches text-to-speech audio from ElevenLabs (via the Worker proxy) and
+//  plays it through the system audio output. Downloads the complete MP3
+//  before playback starts; it does not stream.
 //
 
 import AVFoundation
