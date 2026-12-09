@@ -11,10 +11,13 @@ import AppKit
 import AVFoundation
 import Combine
 import Foundation
+import OpenClickyCore
 import Speech
 
-/// Why push-to-talk couldn't start listening. Reported to the caller so the
-/// hotkey is never a silent no-op; the panel shows the same problem.
+/// Why push-to-talk couldn't start listening, or stopped listening. Reported to
+/// the caller so the hotkey is never a silent no-op; the panel shows the same
+/// problem. `audioCaptureFailed` is also reported mid-recording when the
+/// microphone goes away.
 enum DictationStartFailure: Equatable {
     case microphoneOrSpeechRecognitionPermissionMissing
     case onDeviceRecognitionUnavailable
@@ -24,6 +27,7 @@ enum DictationStartFailure: Equatable {
 private struct BuddyDictationDraftCallbacks {
     let updateDraftText: (String) -> Void
     let submitDraftText: (String) -> Void
+    let reportDictationFailure: (DictationStartFailure) -> Void
 }
 
 @MainActor
@@ -36,8 +40,19 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
     @Published private(set) var isRecordingFromKeyboardShortcut = false
     @Published private(set) var isFinalizingTranscript = false
-    @Published private(set) var isPreparingToRecord = false
+    /// Changing it re-checks the microphone level meter, which must not hold
+    /// the microphone while push-to-talk does.
+    @Published private(set) var isPreparingToRecord = false {
+        didSet { if oldValue != isPreparingToRecord { updateMicrophoneLevelMeterEngine() } }
+    }
     @Published private(set) var currentAudioPowerLevel: CGFloat = 0
+
+    /// The live level of the chosen microphone for the meter in Settings ›
+    /// Voice, from 0 to 1. Zero while the meter isn't running.
+    @Published private(set) var microphoneLevelMeterAudioLevel: CGFloat = 0
+    /// Why the level meter couldn't start, or nil. Shown under the
+    /// Microphone row.
+    @Published private(set) var microphoneLevelMeterFailureExplanation: String?
 
     /// Whether the user's language can be transcribed on this Mac. Refreshed
     /// on every push-to-talk and whenever the panel opens, because the user
@@ -62,9 +77,34 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         "SwiftUI",
     ]
 
-    private let audioEngine = AVAudioEngine()
+    /// The tap's buffer size in frames: about 20 ms at 48 kHz, small enough
+    /// for a responsive waveform and meter.
+    private static let microphoneTapBufferSize: AVAudioFrameCount = 1024
+
+    private let audioDeviceCatalog: AudioDeviceCatalog
+
+    /// The engine push-to-talk records with, bound to the microphone in
+    /// `dictationAudioEngineInputDevice`. Kept between recordings, and
+    /// replaced by a fresh one when the chosen microphone changes or the
+    /// engine stops by itself, so its input format is always read after the
+    /// device was set (a reused engine can report the old device's format).
+    private var dictationAudioEngine: AVAudioEngine?
+    private var dictationAudioEngineInputDevice: AudioDevice?
+    private var dictationAudioEngineConfigurationObserver: NSObjectProtocol?
+
+    /// The level meter's own short-lived engine, running only while the
+    /// Voice tab is on screen and push-to-talk isn't using the microphone.
+    private var microphoneLevelMeterAudioEngine: AVAudioEngine?
+    private var microphoneLevelMeterConfigurationObserver: NSObjectProtocol?
+    private var isMicrophoneLevelMeterWanted = false
+    private var microphoneResolutionCancellable: AnyCancellable?
+
     private var activeTranscriptionSession: AppleSpeechTranscriptionSession?
-    private var hasActiveDictationSession = false
+    /// Changing it re-checks the microphone level meter (see
+    /// `isPreparingToRecord`).
+    private var hasActiveDictationSession = false {
+        didSet { if oldValue != hasActiveDictationSession { updateMicrophoneLevelMeterEngine() } }
+    }
     private var draftCallbacks: BuddyDictationDraftCallbacks?
     private var draftTextBeforeCurrentDictation = ""
     private var latestRecognizedText = ""
@@ -73,6 +113,20 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private var finalizeFallbackWorkItem: DispatchWorkItem?
     private var pendingStartRequestIdentifier = UUID()
     private var activePermissionRequestTask: Task<Bool, Never>?
+
+    init(audioDeviceCatalog: AudioDeviceCatalog) {
+        self.audioDeviceCatalog = audioDeviceCatalog
+        super.init()
+        // The sink receives the new value before the catalog's property holds
+        // it, so the meter restarts on the next main-queue turn, when it does.
+        microphoneResolutionCancellable = audioDeviceCatalog.$microphoneResolution
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.restartMicrophoneLevelMeterOnTheChosenMicrophone()
+            }
+    }
 
     func refreshOnDeviceSpeechRecognitionAvailability() {
         let isAvailableNow = AppleSpeechTranscriptionProvider.isOnDeviceRecognitionAvailableForCurrentLocale
@@ -112,8 +166,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         isRecordingFromKeyboardShortcut = false
         isFinalizingTranscript = true
 
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        stopDictationAudioCapture()
         activeTranscriptionSession?.requestFinalTranscript()
 
         finalizeFallbackWorkItem?.cancel()
@@ -145,8 +198,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             draftCallbacks?.updateDraftText(currentDraftText)
         }
 
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        stopDictationAudioCapture()
         activeTranscriptionSession?.cancel()
 
         resetSessionState()
@@ -193,7 +245,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         latestRecognizedText = ""
         draftCallbacks = BuddyDictationDraftCallbacks(
             updateDraftText: updateDraftText,
-            submitDraftText: submitDraftText
+            submitDraftText: submitDraftText,
+            reportDictationFailure: reportDictationStartFailure
         )
         hasActiveDictationSession = true
         shouldAutomaticallySubmitFinalDraft = shouldAutomaticallySubmitFinalDraftOnStop
@@ -214,8 +267,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             try startRecognitionSession()
             guard !Task.isCancelled else {
                 print("🎙️ BuddyDictationManager: start cancelled (shortcut released during session start)")
-                audioEngine.stop()
-                audioEngine.inputNode.removeTap(onBus: 0)
+                stopDictationAudioCapture()
                 activeTranscriptionSession?.cancel()
                 resetSessionState()
                 return
@@ -228,8 +280,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             reportDictationStartFailure(.onDeviceRecognitionUnavailable)
         } catch {
             print("❌ BuddyDictationManager: failed to start recognition session: \(error)")
-            audioEngine.stop()
-            audioEngine.inputNode.removeTap(onBus: 0)
+            stopDictationAudioCapture()
             activeTranscriptionSession?.cancel()
             resetSessionState()
             reportDictationStartFailure(.audioCaptureFailed)
@@ -269,17 +320,191 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         self.activeTranscriptionSession = activeTranscriptionSession
         print("🎙️ BuddyDictationManager: recognizer ready, starting audio engine")
 
+        let audioEngine = try dictationAudioEngineBoundToChosenMicrophone()
         let inputNode = audioEngine.inputNode
+        // Read after the device was bound: the format is the device's own.
         let inputFormat = inputNode.outputFormat(forBus: 0)
 
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: Self.microphoneTapBufferSize, format: inputFormat) { [weak self] buffer, _ in
             self?.activeTranscriptionSession?.appendAudioBuffer(buffer)
             self?.updateAudioPowerLevel(from: buffer)
         }
 
         audioEngine.prepare()
         try audioEngine.start()
+    }
+
+    // MARK: - Microphone device
+
+    /// The dictation engine, bound to the microphone chosen right now. A new
+    /// engine is made when the choice differs from the one the current engine
+    /// was bound to (a reconnected device counts as different: it has a new
+    /// `AudioObjectID`).
+    private func dictationAudioEngineBoundToChosenMicrophone() throws -> AVAudioEngine {
+        let microphoneToUse = audioDeviceCatalog.microphoneResolution.deviceToUse
+        if let dictationAudioEngine, dictationAudioEngineInputDevice == microphoneToUse {
+            return dictationAudioEngine
+        }
+        discardDictationAudioEngine()
+
+        let audioEngine = try Self.makeInputAudioEngine(boundTo: microphoneToUse)
+        dictationAudioEngine = audioEngine
+        dictationAudioEngineInputDevice = microphoneToUse
+        dictationAudioEngineConfigurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: audioEngine,
+            queue: .main
+        ) { [weak self, weak audioEngine] _ in
+            MainActor.assumeIsolated {
+                guard let audioEngine else { return }
+                self?.dictationAudioEngineConfigurationDidChange(audioEngine)
+            }
+        }
+        return audioEngine
+    }
+
+    private func stopDictationAudioCapture() {
+        guard let dictationAudioEngine else { return }
+        dictationAudioEngine.stop()
+        dictationAudioEngine.inputNode.removeTap(onBus: 0)
+    }
+
+    private func discardDictationAudioEngine() {
+        stopDictationAudioCapture()
+        if let dictationAudioEngineConfigurationObserver {
+            NotificationCenter.default.removeObserver(dictationAudioEngineConfigurationObserver)
+        }
+        dictationAudioEngineConfigurationObserver = nil
+        dictationAudioEngine = nil
+        dictationAudioEngineInputDevice = nil
+    }
+
+    /// The engine stops itself when its microphone goes away or changes format
+    /// (unplugged, AirPods switching to their call profile). A recording in
+    /// progress then ends with the same spoken capture failure as a microphone
+    /// that couldn't start, rather than going silently deaf. Binding the device
+    /// also posts this notification, but the engine keeps running through it
+    /// (measured), so a running engine is left alone. A stopped one is
+    /// discarded either way, so the next recording starts on a fresh engine.
+    private func dictationAudioEngineConfigurationDidChange(_ audioEngine: AVAudioEngine) {
+        guard audioEngine === dictationAudioEngine, !audioEngine.isRunning else { return }
+        let wasRecording = isRecordingFromKeyboardShortcut
+        let reportDictationFailure = draftCallbacks?.reportDictationFailure
+        discardDictationAudioEngine()
+        guard wasRecording else { return }
+
+        print("❌ BuddyDictationManager: the microphone stopped mid-recording after an audio configuration change")
+        cancelCurrentDictation(preserveDraftText: false)
+        reportDictationFailure?(.audioCaptureFailed)
+    }
+
+    /// A new engine whose input unit is bound to `microphone` (or left on the
+    /// system default when Core Audio reports no device). Used by dictation and
+    /// the level meter; callers read the input format only after this.
+    private static func makeInputAudioEngine(boundTo microphone: AudioDevice?) throws -> AVAudioEngine {
+        let audioEngine = AVAudioEngine()
+        if let microphone {
+            try AudioDeviceCatalog.bindAudioUnit(audioEngine.inputNode.audioUnit, to: microphone)
+        }
+        return audioEngine
+    }
+
+    // MARK: - Microphone level meter
+
+    /// Called while the Voice tab of Settings is on screen. The meter runs on
+    /// its own engine so the user can see the chosen microphone working.
+    func startMicrophoneLevelMeter() {
+        isMicrophoneLevelMeterWanted = true
+        updateMicrophoneLevelMeterEngine()
+    }
+
+    func stopMicrophoneLevelMeter() {
+        isMicrophoneLevelMeterWanted = false
+        updateMicrophoneLevelMeterEngine()
+    }
+
+    /// Whether the meter should run: wanted, microphone access already granted
+    /// (the meter never shows the permission prompt; the panel does), and
+    /// push-to-talk isn't using the microphone. The rule is simply that the two
+    /// never hold the microphone together: a press stops the meter before
+    /// dictation starts its own engine, and the meter comes back once the
+    /// dictation session is over.
+    private var shouldMicrophoneLevelMeterRun: Bool {
+        isMicrophoneLevelMeterWanted
+            && !isPreparingToRecord
+            && !hasActiveDictationSession
+            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
+
+    private func updateMicrophoneLevelMeterEngine() {
+        guard shouldMicrophoneLevelMeterRun else {
+            stopMicrophoneLevelMeterEngine()
+            return
+        }
+        guard microphoneLevelMeterAudioEngine == nil else { return }
+
+        let microphoneToUse = audioDeviceCatalog.microphoneResolution.deviceToUse
+        do {
+            let audioEngine = try Self.makeInputAudioEngine(boundTo: microphoneToUse)
+            let inputNode = audioEngine.inputNode
+            let inputFormat = inputNode.outputFormat(forBus: 0)
+            inputNode.installTap(onBus: 0, bufferSize: Self.microphoneTapBufferSize, format: inputFormat) { [weak self] buffer, _ in
+                let audioPowerLevel = Self.audioPowerLevel(of: buffer)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.microphoneLevelMeterAudioEngine != nil else { return }
+                    self.microphoneLevelMeterAudioLevel = Self.smoothedAudioPowerLevel(
+                        newLevel: audioPowerLevel,
+                        previousLevel: self.microphoneLevelMeterAudioLevel
+                    )
+                }
+            }
+            audioEngine.prepare()
+            try audioEngine.start()
+
+            microphoneLevelMeterAudioEngine = audioEngine
+            microphoneLevelMeterConfigurationObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange,
+                object: audioEngine,
+                queue: .main
+            ) { [weak self, weak audioEngine] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let audioEngine, audioEngine === self.microphoneLevelMeterAudioEngine else { return }
+                    // Same rule as dictation: only a stopped engine means the
+                    // microphone really changed. It's rebuilt on whatever
+                    // microphone is chosen now.
+                    guard !audioEngine.isRunning else { return }
+                    self.restartMicrophoneLevelMeterOnTheChosenMicrophone()
+                }
+            }
+            if microphoneLevelMeterFailureExplanation != nil {
+                microphoneLevelMeterFailureExplanation = nil
+            }
+        } catch {
+            let microphoneName = microphoneToUse?.name ?? "the microphone"
+            print("❌ BuddyDictationManager: couldn't start the level meter on \(microphoneName): \(error.localizedDescription)")
+            microphoneLevelMeterFailureExplanation = "Couldn't listen to \(microphoneName): \(error.localizedDescription)"
+        }
+    }
+
+    private func stopMicrophoneLevelMeterEngine() {
+        if let microphoneLevelMeterAudioEngine {
+            microphoneLevelMeterAudioEngine.stop()
+            microphoneLevelMeterAudioEngine.inputNode.removeTap(onBus: 0)
+        }
+        if let microphoneLevelMeterConfigurationObserver {
+            NotificationCenter.default.removeObserver(microphoneLevelMeterConfigurationObserver)
+        }
+        microphoneLevelMeterConfigurationObserver = nil
+        microphoneLevelMeterAudioEngine = nil
+        if microphoneLevelMeterAudioLevel != 0 {
+            microphoneLevelMeterAudioLevel = 0
+        }
+    }
+
+    private func restartMicrophoneLevelMeterOnTheChosenMicrophone() {
+        stopMicrophoneLevelMeterEngine()
+        updateMicrophoneLevelMeterEngine()
     }
 
     private func handleRecognitionError(_ error: Error) {
@@ -312,8 +537,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             currentDraftCallbacks?.updateDraftText(finalDraftText)
         }
 
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        stopDictationAudioCapture()
         activeTranscriptionSession?.cancel()
 
         resetSessionState()
@@ -361,11 +585,26 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     }
 
     private func updateAudioPowerLevel(from audioBuffer: AVAudioPCMBuffer) {
-        guard let channelData = audioBuffer.floatChannelData else { return }
+        let audioPowerLevel = Self.audioPowerLevel(of: audioBuffer)
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.currentAudioPowerLevel = Self.smoothedAudioPowerLevel(
+                newLevel: audioPowerLevel,
+                previousLevel: self.currentAudioPowerLevel
+            )
+        }
+    }
+
+    /// The buffer's loudness from 0 to 1: the first channel's root mean
+    /// square, boosted so ordinary speech fills most of the range. Shared by
+    /// the cursor's waveform and the Settings level meter.
+    private nonisolated static func audioPowerLevel(of audioBuffer: AVAudioPCMBuffer) -> CGFloat {
+        guard let channelData = audioBuffer.floatChannelData else { return 0 }
 
         let channelSamples = channelData[0]
         let frameCount = Int(audioBuffer.frameLength)
-        guard frameCount > 0 else { return }
+        guard frameCount > 0 else { return 0 }
 
         var summedSquares: Float = 0
         for sampleIndex in 0..<frameCount {
@@ -374,17 +613,13 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
 
         let rootMeanSquare = sqrt(summedSquares / Float(frameCount))
-        let boostedLevel = min(max(rootMeanSquare * 10.2, 0), 1)
+        return CGFloat(min(max(rootMeanSquare * 10.2, 0), 1))
+    }
 
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-
-            let smoothedAudioPowerLevel = max(
-                CGFloat(boostedLevel),
-                self.currentAudioPowerLevel * 0.72
-            )
-            self.currentAudioPowerLevel = smoothedAudioPowerLevel
-        }
+    /// Rises at once and falls off gradually, so the level reads as a smooth
+    /// meter rather than flickering with every buffer.
+    private static func smoothedAudioPowerLevel(newLevel: CGFloat, previousLevel: CGFloat) -> CGFloat {
+        max(newLevel, previousLevel * 0.72)
     }
 
     private func requestMicrophoneAndSpeechPermissionsIfNeeded() async -> Bool {

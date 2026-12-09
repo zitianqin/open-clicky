@@ -82,7 +82,12 @@ final class CompanionManager: ObservableObject {
     /// hotkey, after which it gets out of the way if the user ignores it.
     private static let onboardingPromptAutoDismissDelay: Duration = .seconds(10)
 
-    let buddyDictationManager = BuddyDictationManager()
+    /// The microphones and speakers, and the ones picked in Settings › Voice.
+    /// Dictation and speech bind their audio engines through it.
+    let audioDeviceCatalog = AudioDeviceCatalog()
+    /// Lazy so it can be given
+    /// `audioDeviceCatalog`, which a stored property's initial value can't use.
+    private(set) lazy var buddyDictationManager = BuddyDictationManager(audioDeviceCatalog: audioDeviceCatalog)
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
     /// Lazy so it can subscribe to `isShownInScreenRecordings`, which isn't
     /// available to a stored property's initial value.
