@@ -156,6 +156,30 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    /// User preference for whether OpenClicky's cursor overlay and menu bar
+    /// panel appear in screenshots, screen recordings and screen sharing.
+    /// Turned off, their windows get `sharingType = .none`, which macOS
+    /// leaves out of ScreenCaptureKit captures and streams and of
+    /// `screencapture` (measured on macOS 27.2). The settings window itself
+    /// stays capturable. Persisted to UserDefaults; on by default.
+    @Published private(set) var isShownInScreenRecordings: Bool = UserDefaults.standard.object(forKey: "isShownInScreenRecordings") == nil
+        ? true
+        : UserDefaults.standard.bool(forKey: "isShownInScreenRecordings")
+
+    func setShownInScreenRecordings(_ isShownInScreenRecordings: Bool) {
+        self.isShownInScreenRecordings = isShownInScreenRecordings
+        UserDefaults.standard.set(isShownInScreenRecordings, forKey: "isShownInScreenRecordings")
+        overlayWindowManager.applyWindowSharingType(
+            Self.windowSharingType(isShownInScreenRecordings: isShownInScreenRecordings)
+        )
+    }
+
+    /// The `sharingType` for OpenClicky's floating windows: `.readOnly` is
+    /// AppKit's default (capturable), `.none` hides them from captures.
+    static func windowSharingType(isShownInScreenRecordings: Bool) -> NSWindow.SharingType {
+        isShownInScreenRecordings ? .readOnly : .none
+    }
+
     /// Whether the user has completed onboarding at least once. Persisted
     /// to UserDefaults so the Start button only appears on first launch.
     var hasCompletedOnboarding: Bool {

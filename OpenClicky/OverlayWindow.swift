@@ -815,6 +815,9 @@ class OverlayWindowManager {
         // Create one overlay window per screen
         for screen in screens {
             let window = OverlayWindow(screen: screen)
+            window.sharingType = CompanionManager.windowSharingType(
+                isShownInScreenRecordings: companionManager.isShownInScreenRecordings
+            )
 
             let contentView = BlueCursorView(
                 screenFrame: screen.frame,
@@ -828,6 +831,14 @@ class OverlayWindowManager {
 
             overlayWindows.append(window)
             window.orderFrontRegardless()
+        }
+    }
+
+    /// Applies the user's "Show in screen recordings" choice to the overlays
+    /// already on screen; new ones read it when they're created.
+    func applyWindowSharingType(_ windowSharingType: NSWindow.SharingType) {
+        for window in overlayWindows {
+            window.sharingType = windowSharingType
         }
     }
 

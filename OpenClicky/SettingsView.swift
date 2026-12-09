@@ -200,6 +200,17 @@ struct SettingsView: View {
                     set: { companionManager.setCursorOverlayEnabled($0) }
                 )
             )
+
+            // Covers the menu bar panel too, so a screen share or recording
+            // shows none of OpenClicky's floating UI.
+            SettingsToggleRow(
+                systemImageName: "rectangle.dashed.badge.record",
+                title: "Show in screen recordings",
+                isOn: Binding(
+                    get: { companionManager.isShownInScreenRecordings },
+                    set: { companionManager.setShownInScreenRecordings($0) }
+                )
+            )
         }
     }
 }

@@ -11,6 +11,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 extension Notification.Name {
@@ -29,6 +30,7 @@ final class MenuBarPanelManager: NSObject {
     private var panel: NSPanel?
     private var clickOutsideMonitor: Any?
     private var dismissPanelObserver: NSObjectProtocol?
+    private var screenRecordingVisibilityCancellable: AnyCancellable?
 
     private let companionManager: CompanionManager
     /// Opens the settings window (owned by the app delegate, which also
@@ -50,6 +52,16 @@ final class MenuBarPanelManager: NSObject {
         ) { [weak self] _ in
             self?.hidePanel()
         }
+
+        // The settings window can change this while the panel exists (even
+        // while it's open), so the panel follows every change. `@Published`
+        // emits before the property changes, hence the emitted value is used.
+        screenRecordingVisibilityCancellable = companionManager.$isShownInScreenRecordings
+            .sink { [weak self] isShownInScreenRecordings in
+                self?.panel?.sharingType = CompanionManager.windowSharingType(
+                    isShownInScreenRecordings: isShownInScreenRecordings
+                )
+            }
     }
 
     deinit {
@@ -197,6 +209,9 @@ final class MenuBarPanelManager: NSObject {
         menuBarPanel.isMovableByWindowBackground = false
         menuBarPanel.titleVisibility = .hidden
         menuBarPanel.titlebarAppearsTransparent = true
+        menuBarPanel.sharingType = CompanionManager.windowSharingType(
+            isShownInScreenRecordings: companionManager.isShownInScreenRecordings
+        )
 
         menuBarPanel.contentView = hostingView
         panel = menuBarPanel
