@@ -49,4 +49,23 @@ struct SpokenSentenceChunkerTests {
     @Test func fullWidthTerminatorsEndSentencesWithoutASpace() {
         #expect(allSentences(["打开设置。然后点击保存！"]) == ["打开设置。", "然后点击保存！"])
     }
+
+    @Test func lowercaseSentencesEndAsSoonAsTheNextOneStarts() {
+        let spokenOutput = speak([
+            "you'll want to open the color inspector — it's right up in the top right area of the toolbar.",
+            " click that and you'll get all the color wheels and curves.",
+            " [POINT:1100,42:color inspector]",
+        ])
+        #expect(spokenOutput.sentencesPerDelta == [
+            [],
+            ["you'll want to open the color inspector — it's right up in the top right area of the toolbar."],
+            ["click that and you'll get all the color wheels and curves."],
+        ])
+        #expect(spokenOutput.sentencesAtEnd.isEmpty)
+    }
+
+    @Test func lowercaseAbbreviationsDoNotEndSentences() {
+        #expect(allSentences(["try cmd vs. ctrl, e.g. the one dr. smith uses. it takes approx. two seconds. done."])
+            == ["try cmd vs. ctrl, e.g. the one dr. smith uses.", "it takes approx. two seconds.", "done."])
+    }
 }

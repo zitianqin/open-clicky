@@ -13,17 +13,21 @@ import Foundation
 // Sentence boundaries: ".", "!", "?" or "…" (plus any closing quotes or parentheses)
 // followed by whitespace, a line break, or a full-width "。！？" (CJK text puts no space
 // after them). A "." is not a boundary when:
-// - it is followed by a lowercase letter ("e.g. the", "approx. two")
 // - it is followed directly by a non-space character ("3.5", "file.txt")
-// - it ends a single letter or a dotted abbreviation ("J. Smith", "U.S. Army")
-// - it ends one of a few title abbreviations that are always followed by a capitalised
-//   name (`titleAbbreviationsFollowedByNames`)
+// - it ends a single letter or a dotted abbreviation ("J. Smith", "e.g. the", "U.S. Army")
+// - it ends one of a few common abbreviations (`abbreviationsThatRarelyEndASentence`)
+// The case of the next word is deliberately ignored: the app's persona writes in all
+// lowercase, so a lowercase word after a "." is usually a new sentence.
 // A boundary is also skipped if the text before it has no letters, so list numbering
 // such as "1." stays attached to its item.
 public struct SpokenSentenceChunker: Sendable {
-    // Titles that precede a capitalised name, so the lowercase rule can't catch them.
-    // Kept deliberately short: a wrong split here only adds a brief pause.
-    static let titleAbbreviationsFollowedByNames: Set<String> = ["Mr", "Mrs", "Ms", "Dr", "Prof", "St", "Jr", "Sr"]
+    // Lowercased words that are almost always abbreviations rather than the end of a
+    // sentence: titles before a name, and "vs", "etc", "approx". Compared case-insensitively.
+    // Kept deliberately short: a missed split only delays speech until the next boundary,
+    // and a wrong split only adds a brief pause.
+    static let abbreviationsThatRarelyEndASentence: Set<String> = [
+        "mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "etc", "approx",
+    ]
 
     private static let sentenceTerminators: Set<Character> = [".", "!", "?", "…"]
     private static let fullWidthSentenceTerminators: Set<Character> = ["。", "！", "？"]
@@ -157,26 +161,14 @@ public struct SpokenSentenceChunker: Sendable {
         guard characters[sentenceEndIndex].isWhitespace else {
             return .notBoundary
         }
-        let terminator = characters[terminatorIndex]
-        guard terminator == "." || terminator == "…" else {
+        guard characters[terminatorIndex] == "." else {
             return .boundary
         }
-
-        var nextVisibleCharacterIndex = sentenceEndIndex
-        while nextVisibleCharacterIndex < characters.count, characters[nextVisibleCharacterIndex].isWhitespace {
-            if characters[nextVisibleCharacterIndex].isNewline {
-                // A line break ends the sentence whatever comes next.
-                return .boundary
-            }
-            nextVisibleCharacterIndex += 1
+        if characters[sentenceEndIndex].isNewline {
+            // A line break ends the sentence whatever word came before the ".".
+            return .boundary
         }
-        guard nextVisibleCharacterIndex < characters.count else {
-            return isEndOfText ? .boundary : .needsMoreText
-        }
-        if characters[nextVisibleCharacterIndex].isLowercase {
-            return .notBoundary
-        }
-        if terminator == ".", Self.isAbbreviation(wordEndingAt: terminatorIndex, in: characters) {
+        if Self.isAbbreviation(wordEndingAt: terminatorIndex, in: characters) {
             return .notBoundary
         }
         return .boundary
@@ -191,7 +183,7 @@ public struct SpokenSentenceChunker: Sendable {
         let word = String(characters[wordStartIndex..<periodIndex])
         let isSingleLetter = word.count == 1 && word.first?.isLetter == true
         let isDottedAbbreviation = word.contains(".") && word.allSatisfy { $0.isLetter || $0 == "." }
-        return isSingleLetter || isDottedAbbreviation || titleAbbreviationsFollowedByNames.contains(word)
+        return isSingleLetter || isDottedAbbreviation || abbreviationsThatRarelyEndASentence.contains(word.lowercased())
     }
 
     private static func containsLetter(_ characters: ArraySlice<Character>) -> Bool {
