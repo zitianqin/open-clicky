@@ -45,6 +45,17 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Quitting waits for the agent CLI's process to exit, so it is never
+    /// left running after OpenClicky is gone. `applicationWillTerminate`
+    /// can't wait for async work, hence the deferred reply here.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await companionManager.shutDownAgent()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         companionManager.stop()
     }

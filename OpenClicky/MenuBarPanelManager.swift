@@ -134,6 +134,8 @@ final class MenuBarPanelManager: NSObject {
         // The user may have changed Login Items in System Settings while the
         // panel was hidden, so re-read it before the panel is shown.
         launchAtLoginManager.refreshRegistrationStatusWhenPanelOpens()
+        // Likewise the agent's setup and Dictation may have been fixed.
+        companionManager.refreshWhenPanelOpens()
 
         positionPanelBelowStatusItem(panelContentHeight: panel?.contentView?.fittingSize.height ?? panelHeight)
 
