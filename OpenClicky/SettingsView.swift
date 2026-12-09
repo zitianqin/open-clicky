@@ -50,6 +50,10 @@ struct SettingsView: View {
     /// on one line beside its label.
     private static let settingsContentWidth: CGFloat = 420
 
+    /// Leaves room beside the slider for its Default button within the
+    /// content width.
+    private static let speechSpeedSliderWidth: CGFloat = 150
+
     /// System Settings › Accessibility › Spoken Content, where more and
     /// better voices are downloaded.
     private static let spokenContentSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.universalaccess?SpeakableItems")
@@ -161,6 +165,8 @@ struct SettingsView: View {
                 }
             }
 
+            speechSpeedRow
+
             PanelLinkButton(title: "Get better voices in Spoken Content", color: DS.Colors.blue400) {
                 if let spokenContentSettingsURL = Self.spokenContentSettingsURL {
                     NSWorkspace.shared.open(spokenContentSettingsURL)
@@ -168,6 +174,73 @@ struct SettingsView: View {
             }
             .padding(.leading, SettingsRowLayout.hintLeadingInset)
         }
+    }
+
+    /// A slider over the synthesizer's whole supported range, from slowest
+    /// to fastest. "Default" goes back to the system speed; it's disabled
+    /// while no speed has been chosen.
+    private var speechSpeedRow: some View {
+        SettingsRow(systemImageName: "gauge.with.dots.needle.50percent", title: "Speech speed") {
+            HStack(spacing: 8) {
+                Slider(
+                    value: speechRateBinding,
+                    in: LocalSpeechSynthesizer.selectableSpeechRateRange
+                ) {
+                    Text("Speech speed")
+                } minimumValueLabel: {
+                    Image(systemName: "tortoise")
+                        .foregroundColor(DS.Colors.textTertiary)
+                        .accessibilityHidden(true)
+                } maximumValueLabel: {
+                    Image(systemName: "hare")
+                        .foregroundColor(DS.Colors.textTertiary)
+                        .accessibilityHidden(true)
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .tint(DS.Colors.accent)
+                .frame(width: Self.speechSpeedSliderWidth)
+                .pointerCursor()
+                .accessibilityValue(speechSpeedAccessibilityValue)
+
+                SettingsSecondaryButton(
+                    title: "Default",
+                    isEnabled: localSpeechSynthesizer.userChosenSpeechRate != nil
+                ) {
+                    localSpeechSynthesizer.resetSpeechRateToSystemDefault()
+                }
+                .accessibilityLabel("Reset speech speed to default")
+            }
+        }
+    }
+
+    private var speechRateBinding: Binding<Float> {
+        Binding(
+            get: { localSpeechSynthesizer.speechRate },
+            set: { localSpeechSynthesizer.chooseSpeechRate($0) }
+        )
+    }
+
+    /// VoiceOver reads where the slider sits and how that compares with the
+    /// system default, rather than the raw rate number.
+    private var speechSpeedAccessibilityValue: String {
+        let speechRate = localSpeechSynthesizer.speechRate
+        let selectableSpeechRateRange = LocalSpeechSynthesizer.selectableSpeechRateRange
+        let sliderPositionPercent = Int((
+            (speechRate - selectableSpeechRateRange.lowerBound)
+                / (selectableSpeechRateRange.upperBound - selectableSpeechRateRange.lowerBound)
+                * 100
+        ).rounded())
+
+        let comparisonWithDefault: String
+        if speechRate == AVSpeechUtteranceDefaultSpeechRate {
+            comparisonWithDefault = "default"
+        } else if speechRate < AVSpeechUtteranceDefaultSpeechRate {
+            comparisonWithDefault = "slower than default"
+        } else {
+            comparisonWithDefault = "faster than default"
+        }
+        return "\(sliderPositionPercent) percent, \(comparisonWithDefault)"
     }
 
     private var selectedVoiceIdentifierBinding: Binding<String> {
