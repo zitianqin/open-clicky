@@ -27,7 +27,7 @@ final class LaunchAtLoginManager: ObservableObject {
     /// `.requiresApproval`, so the approval hint answers that attempt. A user
     /// who switched the login item off in System Settings also reads as
     /// `.requiresApproval`, and must not get a permanent hint for it. Cleared
-    /// by the next status read that isn't `.requiresApproval`, and by unregister.
+    /// by the next status read that isn't `.requiresApproval`.
     @Published private(set) var isAwaitingApprovalAfterRegisterAttempt = false
 
     var isLaunchAtLoginEnabled: Bool {
@@ -80,10 +80,6 @@ final class LaunchAtLoginManager: ObservableObject {
             }
         } catch {
             registrationFailureMessage = error.localizedDescription
-        }
-
-        if !shouldLaunchAtLogin {
-            isAwaitingApprovalAfterRegisterAttempt = false
         }
 
         refreshRegistrationStatus()

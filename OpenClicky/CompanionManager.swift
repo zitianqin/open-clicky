@@ -611,13 +611,18 @@ final class CompanionManager: ObservableObject {
                         // speakText returns after player.play() — audio is now playing
                         voiceState = .responding
                     } catch {
+                        // A cancelled task surfaces as URLError(.cancelled) from
+                        // URLSession, not CancellationError, so check the task itself.
+                        guard !Task.isCancelled else { return }
                         print("⚠️ ElevenLabs TTS error: \(error)")
                         speakResponseErrorFallback()
                     }
                 }
-            } catch is CancellationError {
-                // User spoke again — response was interrupted
             } catch {
+                // The user pressed the hotkey again or onboarding (re)started.
+                // URLSession reports that as URLError(.cancelled) rather than
+                // CancellationError, so the task's own flag is the reliable check.
+                guard !Task.isCancelled else { return }
                 print("⚠️ Companion response error: \(error)")
                 speakResponseErrorFallback()
             }
