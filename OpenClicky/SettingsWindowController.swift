@@ -33,7 +33,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Brings the settings window to the front, creating it the first time.
+    /// The one way in, for the panel's button and cmd+,: the menu bar panel
+    /// steps aside so it doesn't float over the window.
     func showSettingsWindow() {
+        NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
+
         let settingsWindow = settingsWindow ?? makeSettingsWindow()
         self.settingsWindow = settingsWindow
 
@@ -42,9 +46,26 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         // OpenClicky has no Dock icon and is usually not the active app, so
-        // without activating it the window would open behind the user's app.
+        // it asks to be activated, or the window would open behind the
+        // user's app. Since macOS 14 activation is cooperative: `activate()`
+        // is only a request the system may decline (Apple's docs: it
+        // "doesn't guarantee app activation"), and the old
+        // `activate(ignoringOtherApps:)` is deprecated. So the window is also
+        // ordered front regardless of activation: if the request is
+        // declined, the window still appears above the user's app and
+        // becomes key on the first click.
         NSApp.activate()
         settingsWindow.makeKeyAndOrderFront(nil)
+        settingsWindow.orderFrontRegardless()
+    }
+
+    /// Replays the onboarding tour and closes this window, so the tour and
+    /// the demo's pointing aren't hidden behind it (the demo's screenshot
+    /// leaves OpenClicky's own windows out, so the agent can point at
+    /// something this window covers).
+    private func replayOnboardingAndCloseSettingsWindow() {
+        companionManager.replayOnboarding()
+        settingsWindow?.performClose(nil)
     }
 
     /// The user may have changed Login Items in System Settings while this
@@ -58,7 +79,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let settingsView = SettingsView(
             companionManager: companionManager,
             launchAtLoginManager: launchAtLoginManager,
-            localSpeechSynthesizer: companionManager.localSpeechSynthesizer
+            localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
+            replayOnboarding: { [weak self] in
+                self?.replayOnboardingAndCloseSettingsWindow()
+            }
         )
         // The hosting controller sizes the window to the SwiftUI content, so
         // switching tabs or showing a hint line re-fits the window.
@@ -88,7 +112,12 @@ private final class KeyboardClosableSettingsWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let pressedModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Caps Lock is a held state, not part of the shortcut, so it's
+        // removed before comparing; otherwise cmd+W would do nothing while
+        // Caps Lock is on.
+        let pressedModifierFlags = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting(.capsLock)
         if pressedModifierFlags == .command && event.charactersIgnoringModifiers == "w" {
             performClose(nil)
             return true

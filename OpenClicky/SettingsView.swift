@@ -40,6 +40,9 @@ struct SettingsView: View {
     /// becomes key; this view is created once and kept between openings.
     @ObservedObject var launchAtLoginManager: LaunchAtLoginManager
     @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
+    /// Replays the onboarding tour; the window controller also closes this
+    /// window so the tour isn't hidden behind it.
+    let replayOnboarding: () -> Void
 
     @State private var selectedSettingsTab: SettingsTab = .general
 
@@ -128,7 +131,7 @@ struct SettingsView: View {
             hintText: canReplayOnboarding ? nil : "Finish setup in the menu bar first"
         ) {
             SettingsSecondaryButton(title: "Replay", isEnabled: canReplayOnboarding) {
-                companionManager.replayOnboarding()
+                replayOnboarding()
             }
             .accessibilityLabel("Replay onboarding tour")
         }

@@ -34,7 +34,7 @@ final class MenuBarPanelManager: NSObject {
 
     private let companionManager: CompanionManager
     /// Opens the settings window (owned by the app delegate, which also
-    /// opens it for cmd+,).
+    /// opens it for cmd+,). Opening it also dismisses this panel.
     private let openSettingsWindow: () -> Void
     private let panelWidth: CGFloat = 320
     private let panelHeight: CGFloat = 380
@@ -162,18 +162,10 @@ final class MenuBarPanelManager: NSObject {
         removeClickOutsideMonitor()
     }
 
-    /// The panel's "Settings…" button: the panel steps aside for the window.
-    private func openSettingsWindowFromPanel() {
-        hidePanel()
-        openSettingsWindow()
-    }
-
     private func createPanel() {
         let companionPanelView = CompanionPanelView(
             companionManager: companionManager,
-            openSettingsWindow: { [weak self] in
-                self?.openSettingsWindowFromPanel()
-            }
+            openSettingsWindow: openSettingsWindow
         )
             .frame(width: panelWidth)
             // Report the content's own height, not the panel's current one,
