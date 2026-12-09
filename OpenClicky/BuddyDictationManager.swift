@@ -3,8 +3,8 @@
 //  OpenClicky
 //
 //  Push-to-talk dictation manager.
-//  Captures microphone audio with AVAudioEngine, routes it into the active
-//  transcription provider, and hands the final transcript back to the caller.
+//  Captures microphone audio with AVAudioEngine, routes it into on-device
+//  Apple speech recognition, and hands the final transcript back to the caller.
 //
 
 import AppKit
@@ -140,6 +140,14 @@ enum BuddyPushToTalkShortcut {
     }
 }
 
+/// Why push-to-talk couldn't start listening. Reported to the caller so the
+/// hotkey is never a silent no-op; the panel shows the same problem.
+enum DictationStartFailure: Equatable {
+    case microphoneOrSpeechRecognitionPermissionMissing
+    case onDeviceRecognitionUnavailable
+    case audioCaptureFailed
+}
+
 private struct BuddyDictationDraftCallbacks {
     let updateDraftText: (String) -> Void
     let submitDraftText: (String) -> Void
@@ -147,29 +155,42 @@ private struct BuddyDictationDraftCallbacks {
 
 @MainActor
 final class BuddyDictationManager: NSObject, ObservableObject {
-    private static let defaultFinalTranscriptFallbackDelaySeconds: TimeInterval = 2.4
+    /// After the shortcut is released the recognizer normally reports the
+    /// final transcript within a few hundred milliseconds. If it never does,
+    /// the session finishes with the latest partial transcript after this
+    /// long, so a stuck recognizer can't leave push-to-talk unusable.
+    private static let finalTranscriptFallbackDelaySeconds: TimeInterval = 1.8
 
     @Published private(set) var isRecordingFromKeyboardShortcut = false
     @Published private(set) var isFinalizingTranscript = false
     @Published private(set) var isPreparingToRecord = false
     @Published private(set) var currentAudioPowerLevel: CGFloat = 0
 
+    /// Whether the user's language can be transcribed on this Mac. Refreshed
+    /// on every push-to-talk and whenever the panel opens, because the user
+    /// fixes it in System Settings (turning on Dictation, downloading the
+    /// language) and macOS posts no notification for it.
+    @Published private(set) var isOnDeviceSpeechRecognitionAvailable = AppleSpeechTranscriptionProvider.isOnDeviceRecognitionAvailableForCurrentLocale
+
     var isDictationInProgress: Bool {
         isPreparingToRecord || isRecordingFromKeyboardShortcut || isFinalizingTranscript
     }
 
-    var needsInitialPermissionPrompt: Bool {
-        if transcriptionProvider.requiresSpeechRecognitionPermission {
-            return AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
-                || SFSpeechRecognizer.authorizationStatus() == .notDetermined
-        }
+    /// Words the recognizer is biased towards (`contextualStrings`): names it
+    /// would otherwise mishear in questions about this app and its agent.
+    private static let transcriptionKeyterms = [
+        "OpenClicky",
+        "Claude",
+        "Claude Code",
+        "Codex",
+        "Anthropic",
+        "OpenAI",
+        "Xcode",
+        "SwiftUI",
+    ]
 
-        return AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
-    }
-
-    private let transcriptionProvider: any BuddyTranscriptionProvider
     private let audioEngine = AVAudioEngine()
-    private var activeTranscriptionSession: (any BuddyStreamingTranscriptionSession)?
+    private var activeTranscriptionSession: AppleSpeechTranscriptionSession?
     private var hasActiveDictationSession = false
     private var draftCallbacks: BuddyDictationDraftCallbacks?
     private var draftTextBeforeCurrentDictation = ""
@@ -179,24 +200,25 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private var finalizeFallbackWorkItem: DispatchWorkItem?
     private var pendingStartRequestIdentifier = UUID()
     private var activePermissionRequestTask: Task<Bool, Never>?
-    /// Timestamp of the last completed permission request, used to debounce
-    /// rapid follow-up requests that arrive before macOS updates its cache.
-    private var lastPermissionRequestCompletedAt: Date?
 
-    override init() {
-        self.transcriptionProvider = BuddyTranscriptionProviderFactory.makeDefaultProvider()
-        super.init()
+    func refreshOnDeviceSpeechRecognitionAvailability() {
+        let isAvailableNow = AppleSpeechTranscriptionProvider.isOnDeviceRecognitionAvailableForCurrentLocale
+        if isOnDeviceSpeechRecognitionAvailable != isAvailableNow {
+            isOnDeviceSpeechRecognitionAvailable = isAvailableNow
+        }
     }
 
     func startPushToTalkFromKeyboardShortcut(
         currentDraftText: String,
         updateDraftText: @escaping (String) -> Void,
-        submitDraftText: @escaping (String) -> Void
+        submitDraftText: @escaping (String) -> Void,
+        reportDictationStartFailure: @escaping (DictationStartFailure) -> Void
     ) async {
         await startPushToTalk(
             currentDraftText: currentDraftText,
             updateDraftText: updateDraftText,
             submitDraftText: submitDraftText,
+            reportDictationStartFailure: reportDictationStartFailure,
             shouldAutomaticallySubmitFinalDraftOnStop: currentDraftText
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty
@@ -217,9 +239,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         isRecordingFromKeyboardShortcut = false
         isFinalizingTranscript = true
 
-        let finalTranscriptFallbackDelaySeconds = activeTranscriptionSession?.finalTranscriptFallbackDelaySeconds
-            ?? Self.defaultFinalTranscriptFallbackDelaySeconds
-
         audioEngine.stop()
         audioEngine.inputNode.removeTap(onBus: 0)
         activeTranscriptionSession?.requestFinalTranscript()
@@ -235,7 +254,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
         finalizeFallbackWorkItem = fallbackWorkItem
         DispatchQueue.main.asyncAfter(
-            deadline: .now() + finalTranscriptFallbackDelaySeconds,
+            deadline: .now() + Self.finalTranscriptFallbackDelaySeconds,
             execute: fallbackWorkItem
         )
     }
@@ -264,24 +283,17 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         currentDraftText: String,
         updateDraftText: @escaping (String) -> Void,
         submitDraftText: @escaping (String) -> Void,
+        reportDictationStartFailure: @escaping (DictationStartFailure) -> Void,
         shouldAutomaticallySubmitFinalDraftOnStop: Bool
     ) async {
         guard !isDictationInProgress else { return }
 
         print("🎙️ BuddyDictationManager: start requested")
 
-        if needsInitialPermissionPrompt {
-            print("🎙️ BuddyDictationManager: requesting initial permissions")
-            NSApplication.shared.activate(ignoringOtherApps: true)
-
-            do {
-                try await Task.sleep(for: .milliseconds(200))
-            } catch {
-                // If the task is cancelled while the app is being activated,
-                // we can safely continue into the permission request.
-            }
-        }
-
+        // The microphone and speech recognition prompts are not windows of
+        // this app: macOS's privacy service (TCC) shows them as system alerts,
+        // which is why command-line tools with no UI at all get them too. So
+        // OpenClicky doesn't need to come to the front before asking.
         let startRequestIdentifier = UUID()
         pendingStartRequestIdentifier = startRequestIdentifier
 
@@ -290,6 +302,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         guard await requestMicrophoneAndSpeechPermissionsWithoutDuplicatePrompts() else {
             print("🎙️ BuddyDictationManager: permissions missing or denied")
             isPreparingToRecord = false
+            reportDictationStartFailure(.microphoneOrSpeechRecognitionPermissionMissing)
             return
         }
         guard !Task.isCancelled else {
@@ -322,8 +335,10 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             return
         }
 
+        refreshOnDeviceSpeechRecognitionAvailability()
+
         do {
-            try await startRecognitionSession()
+            try startRecognitionSession()
             guard !Task.isCancelled else {
                 print("🎙️ BuddyDictationManager: start cancelled (shortcut released during session start)")
                 audioEngine.stop()
@@ -334,21 +349,26 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             }
             isPreparingToRecord = false
             print("🎙️ BuddyDictationManager: recognition session started")
-        } catch {
-            isPreparingToRecord = false
-            print("❌ BuddyDictationManager: failed to start recognition session (\(transcriptionProvider.displayName)): \(error)")
+        } catch AppleSpeechTranscriptionProviderError.onDeviceRecognitionUnavailable {
+            print("❌ BuddyDictationManager: on-device speech recognition is unavailable for this locale")
             resetSessionState()
+            reportDictationStartFailure(.onDeviceRecognitionUnavailable)
+        } catch {
+            print("❌ BuddyDictationManager: failed to start recognition session: \(error)")
+            audioEngine.stop()
+            audioEngine.inputNode.removeTap(onBus: 0)
+            activeTranscriptionSession?.cancel()
+            resetSessionState()
+            reportDictationStartFailure(.audioCaptureFailed)
         }
     }
 
-    private func startRecognitionSession() async throws {
+    private func startRecognitionSession() throws {
         activeTranscriptionSession?.cancel()
         activeTranscriptionSession = nil
 
-        print("🎙️ BuddyDictationManager: opening transcription provider \(transcriptionProvider.displayName)")
-
-        let activeTranscriptionSession = try await transcriptionProvider.startStreamingSession(
-            keyterms: buildTranscriptionKeyterms(),
+        let activeTranscriptionSession = try AppleSpeechTranscriptionProvider.startStreamingSession(
+            keyterms: Self.transcriptionKeyterms,
             onTranscriptUpdate: { [weak self] transcriptText in
                 Task { @MainActor in
                     self?.latestRecognizedText = transcriptText
@@ -374,7 +394,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         )
 
         self.activeTranscriptionSession = activeTranscriptionSession
-        print("🎙️ BuddyDictationManager: provider ready, starting audio engine")
+        print("🎙️ BuddyDictationManager: recognizer ready, starting audio engine")
 
         let inputNode = audioEngine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
@@ -399,7 +419,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                 shouldSubmitFinalDraft: shouldAutomaticallySubmitFinalDraft
             )
         } else {
-            print("❌ Buddy dictation error (\(transcriptionProvider.displayName)): \(error)")
+            print("❌ Buddy dictation error: \(error)")
             cancelCurrentDictation(preserveDraftText: false)
         }
     }
@@ -467,38 +487,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         currentAudioPowerLevel = 0
     }
 
-    private func buildTranscriptionKeyterms() -> [String] {
-        let baseKeyterms = [
-            "OpenClicky",
-            "Claude",
-            "Claude Code",
-            "Codex",
-            "Anthropic",
-            "OpenAI",
-            "Xcode",
-            "SwiftUI"
-        ]
-
-        let combinedKeyterms = baseKeyterms
-        var uniqueNormalizedKeyterms = Set<String>()
-        var orderedKeyterms: [String] = []
-
-        for keyterm in combinedKeyterms {
-            let trimmedKeyterm = keyterm.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedKeyterm.isEmpty else { continue }
-
-            let normalizedKeyterm = trimmedKeyterm.lowercased()
-            if uniqueNormalizedKeyterms.contains(normalizedKeyterm) {
-                continue
-            }
-
-            uniqueNormalizedKeyterms.insert(normalizedKeyterm)
-            orderedKeyterms.append(trimmedKeyterm)
-        }
-
-        return orderedKeyterms
-    }
-
     private func updateAudioPowerLevel(from audioBuffer: AVAudioPCMBuffer) {
         guard let channelData = audioBuffer.floatChannelData else { return }
 
@@ -527,36 +515,18 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     }
 
     private func requestMicrophoneAndSpeechPermissionsIfNeeded() async -> Bool {
-        let hasMicrophonePermission = await requestMicrophonePermissionIfNeeded()
+        let hasMicrophonePermission = await Self.requestMicrophonePermissionIfNeeded()
         guard hasMicrophonePermission else { return false }
-
-        guard transcriptionProvider.requiresSpeechRecognitionPermission else {
-            return true
-        }
-
-        return await requestSpeechRecognitionPermissionIfNeeded()
+        return await Self.requestSpeechRecognitionPermissionIfNeeded()
     }
 
-    /// macOS can show the microphone/speech sheet again if we accidentally fan out
-    /// multiple permission requests before the first one finishes. We keep exactly
-    /// one in-flight request task so rapid repeat presses all await the same result.
-    ///
-    /// After the task completes, we skip re-requesting for a short cooldown period
-    /// so macOS has time to update its authorization cache. This prevents the
-    /// permission dialog from popping up again on rapid follow-up presses.
+    /// Rapid repeat presses while a prompt is still on screen all await the
+    /// one in-flight request instead of asking again. Once the user has
+    /// answered, asking again shows nothing: the system returns the stored
+    /// answer, so no cooldown is needed after the request completes.
     private func requestMicrophoneAndSpeechPermissionsWithoutDuplicatePrompts() async -> Bool {
-        // If a permission request is already in-flight, reuse it.
         if let activePermissionRequestTask {
             return await activePermissionRequestTask.value
-        }
-
-        // If we just finished a permission request very recently, skip re-requesting.
-        // macOS can briefly report .notDetermined even after the user tapped Allow,
-        // so we trust the cached result for a short window.
-        if let lastPermissionRequestCompletedAt,
-           Date().timeIntervalSince(lastPermissionRequestCompletedAt) < 1.0 {
-            return AVCaptureDevice.authorizationStatus(for: .audio) != .denied
-                && AVCaptureDevice.authorizationStatus(for: .audio) != .restricted
         }
 
         let permissionRequestTask = Task { @MainActor in
@@ -567,11 +537,12 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
         let hasPermissions = await permissionRequestTask.value
         activePermissionRequestTask = nil
-        lastPermissionRequestCompletedAt = Date()
         return hasPermissions
     }
 
-    private func requestMicrophonePermissionIfNeeded() async -> Bool {
+    /// Shows the system microphone prompt if the user hasn't answered it yet.
+    /// Also used by the panel's Microphone row.
+    static func requestMicrophonePermissionIfNeeded() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
             return true
@@ -586,7 +557,9 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
     }
 
-    private func requestSpeechRecognitionPermissionIfNeeded() async -> Bool {
+    /// Shows the system speech recognition prompt if the user hasn't answered
+    /// it yet. Also used by the panel's Speech Recognition row.
+    static func requestSpeechRecognitionPermissionIfNeeded() async -> Bool {
         switch SFSpeechRecognizer.authorizationStatus() {
         case .authorized:
             return true

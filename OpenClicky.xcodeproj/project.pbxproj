@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		28F22D012F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D032F56440300A0FC59 /* OpenClickyCore */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		28F22CCD2F56440300A0FC59 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -39,6 +43,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				28F22D012F56440300A0FC59 /* OpenClickyCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -90,6 +95,7 @@
 			);
 			name = OpenClicky;
 			packageProductDependencies = (
+				28F22D032F56440300A0FC59 /* OpenClickyCore */,
 			);
 			productName = OpenClicky;
 			productReference = 28F22CBF2F56440300A0FC59 /* OpenClicky.app */;
@@ -146,6 +152,9 @@
 			);
 			mainGroup = 28F22CB62F56440300A0FC59;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				28F22D022F56440300A0FC59 /* XCLocalSwiftPackageReference "Packages/OpenClickyCore" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 28F22CC02F56440300A0FC59 /* Products */;
 			projectDirPath = "";
@@ -332,7 +341,6 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -340,7 +348,6 @@
 				INFOPLIST_KEY_CFBundleDisplayName = OpenClicky;
 				INFOPLIST_KEY_CFBundleName = OpenClicky;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				INFOPLIST_KEY_NSScreenCaptureUsageDescription = "OpenClicky needs screen recording access to see your screen and help you.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -370,7 +377,6 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -378,7 +384,6 @@
 				INFOPLIST_KEY_CFBundleDisplayName = OpenClicky;
 				INFOPLIST_KEY_CFBundleName = OpenClicky;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				INFOPLIST_KEY_NSScreenCaptureUsageDescription = "OpenClicky needs screen recording access to see your screen and help you.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -469,6 +474,20 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		28F22D022F56440300A0FC59 /* XCLocalSwiftPackageReference "Packages/OpenClickyCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/OpenClickyCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		28F22D032F56440300A0FC59 /* OpenClickyCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenClickyCore;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 28F22CB72F56440300A0FC59 /* Project object */;
 }

@@ -1,163 +1,48 @@
-## Get HeyClicky for Mac and Windows
+# OpenClicky
 
-The official app is **[HeyClicky](https://www.heyclicky.com/)**, an AI buddy for Mac and Windows, made by me and the team.
+OpenClicky is a small blue cursor that lives next to yours on macOS. Hold **Control + Option**, ask a question out loud, and it looks at your screen, answers in a spoken voice, and can fly over to point at the button, menu or line you need.
 
-- **Mac:** [download HeyClicky for Mac](https://www.heyclicky.com/for-mac) (macOS 14.2 or later)
-- **Windows:** [download HeyClicky for Windows](https://www.heyclicky.com/for-windows) (Windows 10 and 11)
+Its brain is the agent CLI you already have on your Mac, signed in with your own account. Today that's [Claude Code](https://docs.claude.com/en/docs/claude-code); Codex support is coming. Speech recognition and the voice run on-device. There is no OpenClicky server, account or API key.
 
-Those are the only official downloads. Other Windows apps built from this repo are community ports, not made by us.
+## Requirements
 
----
+- macOS 14.2 or later
+- Claude Code installed and logged in (run `claude` in Terminal once to log in)
+- Xcode, to build the app
 
-Update: April 27, 2026.
+## Build and run
 
-Hi there! I'm Farza, the guy that made Clicky.
+1. Open `OpenClicky.xcodeproj` in Xcode.
+2. Select the **OpenClicky** scheme, choose your signing team, and press **Cmd+R**.
+3. Click the triangle in the menu bar. Grant the permissions the panel asks for (Microphone, Speech Recognition, Accessibility, Screen Recording, Screen Content), check that the Agent section says **Ready**, then press **Start**.
 
-The existing codebase remains open source. Tinker with it, make it yours, start a company out of it, do whatever you want I don't mind. But, for all the new stuff I'm hacking on, gonna keep it private. To get the latest version, HeyClicky for Mac or Windows, go to [heyclicky.com](https://www.heyclicky.com/).
+The Agent section also shows how Claude Code is signed in, lets you pick any model your Claude Code offers, and lets you choose the voice. Better voices can be downloaded in System Settings › Accessibility › Spoken Content.
 
-I also tweeted about this [here](https://x.com/FarzaTV/status/2043402737828962489).
+## How it works
 
-Go crazy with this repo!! It's an MIT license.
+1. A system-wide shortcut monitor notices Control + Option being held and starts recording.
+2. Apple's Speech framework transcribes what you say on your Mac. If your language can't be recognised on-device, OpenClicky tells you to turn on Dictation and download your language, rather than falling back to a server.
+3. When you let go, OpenClicky takes a screenshot of each screen and sends it with your words to a long-running Claude Code session started with no tools, none of your own hooks, plugins or CLAUDE.md files (admin-managed policy still applies), and no session saved to disk. Claude Code can look and talk; it can't act on your computer.
+4. The answer streams back and each sentence is spoken as soon as it's complete, using the Mac's built-in speech synthesizer.
+5. If the answer ends with a `[POINT:x,y:label]` tag, the cursor flies to that spot (on whichever screen it names) and points at it.
 
-# Hi, this is Clicky.
-It's an AI teacher that lives as a buddy next to your cursor. It can see your screen, talk to you, and even point at stuff. Kinda like having a real teacher next to you.
+The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has its own tests (`swift test`).
 
-Download HeyClicky for free for [Mac](https://www.heyclicky.com/for-mac) or [Windows](https://www.heyclicky.com/for-windows).
+## Privacy
 
-Here's the [original tweet](https://x.com/FarzaTV/status/2041314633978659092) that kinda blew up for a demo for more context.
+- **Screenshots** are only taken when you use the hotkey, plus one screenshot of the screen your cursor is on during the onboarding demo, after you press Start.
+- Screenshots and your words go **only to the agent you chose**, through its CLI, under your own account. That vendor's own policies apply, including any analytics their CLI collects.
+- **Speech** is recognised and spoken on your Mac.
+- OpenClicky has **no server, no telemetry and no keys**. The app itself makes no network requests.
 
-This is the open-source version of Clicky for those that want to hack on it, build their own features, or just see how it works under the hood.
+## Terms
 
-## Get started with Claude Code
+OpenClicky runs your own, unmodified copy of Claude Code on your Mac, signed in to your own account. OpenClicky never sees or handles your credentials. Anthropic's terms apply to how you use Claude Code through it, including what a consumer subscription may be used for.
 
-The fastest way to get this running is with [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
+## Credit
 
-Once you get Claude running, paste this:
+Built from [Clicky](https://github.com/farzaa/clicky) by Farza (MIT).
 
-```
-Hi Claude.
+## License
 
-Clone https://github.com/zitianqin/openclicky.git into my current directory.
-
-Then read the CLAUDE.md. I want to get Clicky running locally on my Mac.
-
-Help me set up everything — the Cloudflare Worker with my own API keys, the proxy URLs, and getting it building in Xcode. Walk me through it.
-```
-
-That's it. It'll clone the repo, read the docs, and walk you through the whole setup. Once you're running you can just keep talking to it — build features, fix bugs, whatever. Go crazy.
-
-## Manual setup
-
-If you want to do it yourself, here's the deal.
-
-### Prerequisites
-
-- macOS 14.2+ (for ScreenCaptureKit)
-- Xcode 15+
-- Node.js 18+ (for the Cloudflare Worker)
-- A [Cloudflare](https://cloudflare.com) account (free tier works)
-- API keys for: [Anthropic](https://console.anthropic.com), [AssemblyAI](https://www.assemblyai.com), [ElevenLabs](https://elevenlabs.io)
-
-### 1. Set up the Cloudflare Worker
-
-The Worker is a tiny proxy that holds your API keys. The app talks to the Worker, the Worker talks to the APIs. This way your keys never ship in the app binary.
-
-```bash
-cd worker
-npm install
-```
-
-Now add your secrets. Wrangler will prompt you to paste each one:
-
-```bash
-npx wrangler secret put ANTHROPIC_API_KEY
-npx wrangler secret put ASSEMBLYAI_API_KEY
-npx wrangler secret put ELEVENLABS_API_KEY
-```
-
-For the ElevenLabs voice ID, open `wrangler.toml` and set it there (it's not sensitive):
-
-```toml
-[vars]
-ELEVENLABS_VOICE_ID = "your-voice-id-here"
-```
-
-Deploy it:
-
-```bash
-npx wrangler deploy
-```
-
-It'll give you a URL like `https://your-worker-name.your-subdomain.workers.dev`. Copy that.
-
-### 2. Run the Worker locally (for development)
-
-If you want to test changes to the Worker without deploying:
-
-```bash
-cd worker
-npx wrangler dev
-```
-
-This starts a local server (usually `http://localhost:8787`) that behaves exactly like the deployed Worker. You'll need to create a `.dev.vars` file in the `worker/` directory with your keys:
-
-```
-ANTHROPIC_API_KEY=sk-ant-...
-ASSEMBLYAI_API_KEY=...
-ELEVENLABS_API_KEY=...
-ELEVENLABS_VOICE_ID=...
-```
-
-Then point `workerBaseURL` in `CompanionManager.swift` at `http://localhost:8787` instead of the deployed Worker URL while developing.
-
-### 3. Update the proxy URLs in the app
-
-The Worker URL lives in one place: `workerBaseURL` in `CompanionManager.swift`. Replace `https://your-worker-name.your-subdomain.workers.dev` with your Worker URL. Chat, TTS and the AssemblyAI token endpoint all build on it.
-
-### 4. Open in Xcode and run
-
-```bash
-open OpenClicky.xcodeproj
-```
-
-In Xcode:
-1. Select the `OpenClicky` scheme
-2. Set your signing team under Signing & Capabilities
-3. Hit **Cmd + R** to build and run
-
-The app will appear in your menu bar (not the dock). Click the icon to open the panel, grant the permissions it asks for, and you're good.
-
-### Permissions the app needs
-
-- **Microphone** — for push-to-talk voice capture
-- **Accessibility** — for the global keyboard shortcut (Control + Option)
-- **Screen Recording** — for taking screenshots when you use the hotkey
-- **Screen Content** — for ScreenCaptureKit access
-
-## Architecture
-
-If you want the full technical breakdown, read `CLAUDE.md`. But here's the short version:
-
-**Menu bar app** (no dock icon) with two `NSPanel` windows — one for the control panel dropdown, one for the full-screen transparent cursor overlay. Push-to-talk streams audio over a websocket to AssemblyAI, sends the transcript + screenshot to Claude via streaming SSE, and plays the response through ElevenLabs TTS. Claude can embed `[POINT:x,y:label:screenN]` tags in its responses to make the cursor fly to specific UI elements across multiple monitors. All three APIs are proxied through a Cloudflare Worker.
-
-## Project structure
-
-```
-OpenClicky/              # Swift source
-  CompanionManager.swift    # Central state machine
-  CompanionPanelView.swift  # Menu bar panel UI
-  ClaudeAPI.swift           # Claude streaming client
-  ElevenLabsTTSClient.swift # Text-to-speech playback
-  OverlayWindow.swift       # Blue cursor overlay
-  AssemblyAI*.swift         # Real-time transcription
-  BuddyDictation*.swift     # Push-to-talk pipeline
-worker/                  # Cloudflare Worker proxy
-  src/index.ts              # Three routes: /chat, /tts, /transcribe-token
-CLAUDE.md                # Full architecture doc (agents read this)
-```
-
-## Contributing
-
-PRs welcome. If you're using Claude Code, it already knows the codebase — just tell it what you want to build and point it at `CLAUDE.md`.
-
-Got feedback? DM me on X [@farzatv](https://x.com/farzatv).
+MIT. See [LICENSE](LICENSE).

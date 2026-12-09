@@ -1,0 +1,17 @@
+{
+  "loggedIn": true,
+  "authMethod": "claude.ai",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/private/tmp/openclicky-fixture-home/.claude/projects",
+  "configDirectory": "/private/tmp/openclicky-fixture-home/.claude",
+  "loginExpiresAt": "2027-01-01T00:00:00.000Z",
+  "consoleProfileSignInOffered": true,
+  "email": "user@example.com",
+  "orgId": "00000000-0000-4000-8000-000000000000",
+  "orgName": "Example Organization",
+  "subscriptionType": "pro",
+  "storedClaudeAiLogin": true,
+  "planTier": "pro",
+  "storedLoginOrganizationUuid": "00000000-0000-4000-8000-000000000000"
+}

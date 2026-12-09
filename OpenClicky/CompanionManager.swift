@@ -3,14 +3,17 @@
 //  OpenClicky
 //
 //  Central state manager for the companion voice mode. Owns the push-to-talk
-//  pipeline (dictation manager + global shortcut monitor + overlay) and
-//  exposes observable voice state for the panel UI.
+//  pipeline (dictation manager + global shortcut monitor + overlay), sends
+//  each question and screenshot to the local agent, speaks the answer as it
+//  streams in, and exposes observable voice state for the panel UI.
 //
 
 import AVFoundation
 import Combine
 import Foundation
+import OpenClickyCore
 import ScreenCaptureKit
+import Speech
 import SwiftUI
 
 enum CompanionVoiceState {
@@ -27,10 +30,11 @@ final class CompanionManager: ObservableObject {
     @Published private(set) var hasAccessibilityPermission = false
     @Published private(set) var hasScreenRecordingPermission = false
     @Published private(set) var hasMicrophonePermission = false
+    @Published private(set) var hasSpeechRecognitionPermission = false
     @Published private(set) var hasScreenContentPermission = false
 
     /// Screen location (global AppKit coords) of a detected UI element the
-    /// buddy should fly to and point at. Parsed from Claude's response;
+    /// buddy should fly to and point at. Parsed from the agent's answer;
     /// observed by BlueCursorView to trigger the flight animation.
     @Published var detectedElementScreenLocation: CGPoint?
     /// The display frame (global AppKit coords) of the screen the detected
@@ -49,7 +53,7 @@ final class CompanionManager: ObservableObject {
     /// older run's view carries a stale identifier and is ignored.
     private var activeOnboardingSequenceIdentifier: UUID?
 
-    /// The onboarding demo's screenshot + Claude request. Cancelled when the
+    /// The onboarding demo's screenshot + agent turn. Cancelled when the
     /// user presses the hotkey or the onboarding sequence restarts.
     private var onboardingDemoTask: Task<Void, Never>?
 
@@ -79,56 +83,49 @@ final class CompanionManager: ObservableObject {
     let buddyDictationManager = BuddyDictationManager()
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
     let overlayWindowManager = OverlayWindowManager()
-    // Response text is now displayed inline on the cursor overlay via
-    // streamingResponseText, so no separate response overlay manager is needed.
+    let localSpeechSynthesizer = LocalSpeechSynthesizer()
+    /// The local agent CLI that answers. It keeps the conversation's memory
+    /// itself, so nothing here stores earlier exchanges.
+    let agentSetupManager = AgentSetupManager(baseSystemPrompt: CompanionManager.companionVoiceResponseSystemPrompt)
 
-    /// Base URL for the Cloudflare Worker proxy. All API requests route
-    /// through this so keys never ship in the app binary.
-    static let workerBaseURL = "https://your-worker-name.your-subdomain.workers.dev"
-
-    private lazy var claudeAPI: ClaudeAPI = {
-        return ClaudeAPI(proxyURL: "\(Self.workerBaseURL)/chat", model: selectedModel)
-    }()
-
-    private lazy var elevenLabsTTSClient: ElevenLabsTTSClient = {
-        return ElevenLabsTTSClient(proxyURL: "\(Self.workerBaseURL)/tts")
-    }()
-
-    /// Conversation history so Claude remembers prior exchanges within a session.
-    /// Each entry is the user's transcript and Claude's response.
-    private var conversationHistory: [(userTranscript: String, assistantResponse: String)] = []
-
-    /// The currently running AI response task, if any. Cancelled when the user
-    /// speaks again so a new response can begin immediately.
+    /// The currently running agent response task, if any. Cancelled when the
+    /// user speaks again (which interrupts the agent) so a new response can
+    /// begin immediately; nil once a response has finished.
     private var currentResponseTask: Task<Void, Never>?
+
+    /// When the current response started, for logging the time from the end
+    /// of the question to the first spoken audio.
+    private var currentResponseStartInstant: ContinuousClock.Instant?
 
     private var shortcutTransitionCancellable: AnyCancellable?
     private var voiceStateCancellable: AnyCancellable?
     private var audioPowerCancellable: AnyCancellable?
+    private var speechSynthesizerSpeakingCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
     private var pendingKeyboardShortcutStartTask: Task<Void, Never>?
     /// Scheduled hide for transient cursor mode — cancelled if the user
     /// speaks again before the delay elapses.
     private var transientHideTask: Task<Void, Never>?
 
-    /// True when all three required permissions (accessibility, screen recording,
-    /// microphone) are granted. Used by the panel to show a single "all good" state.
+    /// In transient cursor mode, how long the cursor stays after an
+    /// interaction is completely over before it fades out, so it doesn't
+    /// vanish the instant the last word is spoken.
+    private static let transientOverlayLingerDuration: Duration = .seconds(1)
+
+    /// True when every required permission (accessibility, screen recording,
+    /// microphone, speech recognition, screen content) is granted. Used by
+    /// the panel to show a single "all good" state.
     var allPermissionsGranted: Bool {
-        hasAccessibilityPermission && hasScreenRecordingPermission && hasMicrophonePermission && hasScreenContentPermission
+        hasAccessibilityPermission
+            && hasScreenRecordingPermission
+            && hasMicrophonePermission
+            && hasSpeechRecognitionPermission
+            && hasScreenContentPermission
     }
 
     /// Whether the blue cursor overlay is currently visible on screen.
     /// Used by the panel to show accurate status text ("Active" vs "Ready").
     @Published private(set) var isOverlayVisible: Bool = false
-
-    /// The Claude model used for voice responses. Persisted to UserDefaults.
-    @Published var selectedModel: String = UserDefaults.standard.string(forKey: "selectedClaudeModel") ?? "claude-sonnet-4-6"
-
-    func setSelectedModel(_ model: String) {
-        selectedModel = model
-        UserDefaults.standard.set(model, forKey: "selectedClaudeModel")
-        claudeAPI.model = model
-    }
 
     /// User preference for whether the OpenClicky cursor should be shown.
     /// When toggled off, the overlay is hidden and push-to-talk is disabled.
@@ -168,9 +165,10 @@ final class CompanionManager: ObservableObject {
         bindVoiceStateObservation()
         bindAudioPowerLevel()
         bindShortcutTransitions()
-        // Eagerly touch the Claude API so its TLS warmup handshake completes
-        // before the onboarding demo fires after the welcome animation.
-        _ = claudeAPI
+        bindSpeechSynthesizerSpeakingState()
+        // Checks the agent CLI and starts its session now, so the first
+        // question (or the onboarding demo) doesn't wait for it.
+        agentSetupManager.start()
 
         // If the user already completed onboarding AND all permissions are
         // still granted, show the cursor overlay immediately. If permissions
@@ -228,16 +226,32 @@ final class CompanionManager: ObservableObject {
     }
 
     /// Ends the current voice response so something else can take over the
-    /// cursor: cancels the Claude request, stops speech, returns to idle and
-    /// drops any pointing target. Used when the user presses the hotkey again
-    /// and when onboarding starts or replays; otherwise a response finishing
-    /// later would set a pointing target the new welcome overlay ignores,
-    /// leaving the cursor hidden while it waits for that target.
+    /// cursor: cancels the agent turn (the agent is interrupted), stops
+    /// speech, returns to idle and drops any pointing target. Used when the
+    /// user presses the hotkey again and when onboarding starts or replays;
+    /// otherwise a response finishing later would set a pointing target the
+    /// new welcome overlay ignores, leaving the cursor hidden while it waits
+    /// for that target.
     private func endInFlightVoiceInteraction() {
         currentResponseTask?.cancel()
-        elevenLabsTTSClient.stopPlayback()
+        currentResponseTask = nil
+        localSpeechSynthesizer.stopSpeaking()
         voiceState = .idle
         clearDetectedElementLocation()
+    }
+
+    /// Called by MenuBarPanelManager each time the panel opens. The user may
+    /// have fixed the agent's setup or their Dictation settings meanwhile,
+    /// and neither posts a notification.
+    func refreshWhenPanelOpens() {
+        agentSetupManager.refreshWhenPanelOpens()
+        buddyDictationManager.refreshOnDeviceSpeechRecognitionAvailability()
+    }
+
+    /// Ends the agent's session when OpenClicky quits, waiting for its
+    /// process to exit so it isn't left running.
+    func shutDownAgent() async {
+        await agentSetupManager.shutDown()
     }
 
     func clearDetectedElementLocation() {
@@ -253,7 +267,10 @@ final class CompanionManager: ObservableObject {
     func detectedElementPointingDidFinish() {
         clearDetectedElementLocation()
 
-        guard isOnboardingDemoPointingInProgress else { return }
+        guard isOnboardingDemoPointingInProgress else {
+            scheduleTransientHideIfNeeded()
+            return
+        }
         isOnboardingDemoPointingInProgress = false
         startOnboardingPromptStream()
     }
@@ -267,9 +284,11 @@ final class CompanionManager: ObservableObject {
 
         currentResponseTask?.cancel()
         currentResponseTask = nil
+        localSpeechSynthesizer.stopSpeaking()
         shortcutTransitionCancellable?.cancel()
         voiceStateCancellable?.cancel()
         audioPowerCancellable?.cancel()
+        speechSynthesizerSpeakingCancellable?.cancel()
         accessibilityCheckTimer?.invalidate()
         accessibilityCheckTimer = nil
     }
@@ -278,6 +297,7 @@ final class CompanionManager: ObservableObject {
         let previouslyHadAccessibility = hasAccessibilityPermission
         let previouslyHadScreenRecording = hasScreenRecordingPermission
         let previouslyHadMicrophone = hasMicrophonePermission
+        let previouslyHadSpeechRecognition = hasSpeechRecognitionPermission
 
         // Assign only on change: every @Published write re-renders the panel and
         // every per-screen overlay, and this runs on a 1.5s timer.
@@ -302,11 +322,17 @@ final class CompanionManager: ObservableObject {
             hasMicrophonePermission = currentlyHasMicrophone
         }
 
+        let currentlyHasSpeechRecognition = SFSpeechRecognizer.authorizationStatus() == .authorized
+        if hasSpeechRecognitionPermission != currentlyHasSpeechRecognition {
+            hasSpeechRecognitionPermission = currentlyHasSpeechRecognition
+        }
+
         // Debug: log permission state on changes
         if previouslyHadAccessibility != hasAccessibilityPermission
             || previouslyHadScreenRecording != hasScreenRecordingPermission
-            || previouslyHadMicrophone != hasMicrophonePermission {
-            print("🔑 Permissions — accessibility: \(hasAccessibilityPermission), screen: \(hasScreenRecordingPermission), mic: \(hasMicrophonePermission), screenContent: \(hasScreenContentPermission)")
+            || previouslyHadMicrophone != hasMicrophonePermission
+            || previouslyHadSpeechRecognition != hasSpeechRecognitionPermission {
+            print("🔑 Permissions — accessibility: \(hasAccessibilityPermission), screen: \(hasScreenRecordingPermission), mic: \(hasMicrophonePermission), speech: \(hasSpeechRecognitionPermission), screenContent: \(hasScreenContentPermission)")
         }
 
         // Screen content permission is persisted — once the user has approved the
@@ -403,14 +429,49 @@ final class CompanionManager: ObservableObject {
                     // If the user pressed and released the hotkey without
                     // saying anything, no response task runs — schedule the
                     // transient hide here so the overlay doesn't get stuck.
-                    // Only do this when no response is in flight, otherwise
-                    // the brief idle gap between recording and processing
-                    // would prematurely hide the overlay.
-                    if self.currentResponseTask == nil {
-                        self.scheduleTransientHideIfNeeded()
-                    }
+                    // It does nothing while a response is in flight, so the
+                    // brief idle gap between recording and processing can't
+                    // hide the overlay prematurely.
+                    self.scheduleTransientHideIfNeeded()
                 }
             }
+    }
+
+    /// Follows the synthesizer's delegate-driven speaking state: the spinner
+    /// gives way to the speaking cursor when the first sentence starts, and
+    /// the response is over once the last one has been spoken.
+    private func bindSpeechSynthesizerSpeakingState() {
+        // Delivered on the next main-queue turn so `isSpeaking` already holds
+        // the new value (a @Published sink otherwise runs before the change).
+        speechSynthesizerSpeakingCancellable = localSpeechSynthesizer.$isSpeaking
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] isSpeaking in
+                self?.speechSynthesizerSpeakingStateDidChange(isSpeaking: isSpeaking)
+            }
+    }
+
+    private func speechSynthesizerSpeakingStateDidChange(isSpeaking: Bool) {
+        if isSpeaking {
+            // A fade scheduled before this speech was queued may still be
+            // lingering; it must not hide the cursor while it talks.
+            transientHideTask?.cancel()
+            transientHideTask = nil
+            guard voiceState == .processing else { return }
+            voiceState = .responding
+            if let currentResponseStartInstant {
+                print("⏱️ Time to first audio: \(ContinuousClock.now - currentResponseStartInstant)")
+                self.currentResponseStartInstant = nil
+            }
+        } else {
+            // Between streamed sentences speech pauses while the agent is
+            // still writing; only the end of the whole response counts.
+            guard currentResponseTask == nil else { return }
+            if voiceState == .responding {
+                voiceState = .idle
+            }
+            scheduleTransientHideIfNeeded()
+        }
     }
 
     private func bindShortcutTransitions() {
@@ -439,7 +500,7 @@ final class CompanionManager: ObservableObject {
             // Dismiss the menu bar panel so it doesn't cover the screen
             NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
 
-            // Cancel any in-progress response and TTS from a previous utterance
+            // Cancel any in-progress agent response and speech from a previous question
             endInFlightVoiceInteraction()
             // The user is already talking, so the rest of onboarding (demo
             // request, pointing follow-up and "press control + option"
@@ -447,7 +508,9 @@ final class CompanionManager: ObservableObject {
             cancelOnboardingSequence()
 
             pendingKeyboardShortcutStartTask?.cancel()
-            pendingKeyboardShortcutStartTask = Task {
+            // Captures self weakly like the callbacks inside it, so a
+            // recording that outlives the manager doesn't keep it alive.
+            pendingKeyboardShortcutStartTask = Task { [weak self, buddyDictationManager] in
                 await buddyDictationManager.startPushToTalkFromKeyboardShortcut(
                     currentDraftText: "",
                     updateDraftText: { _ in
@@ -455,7 +518,10 @@ final class CompanionManager: ObservableObject {
                     },
                     submitDraftText: { [weak self] finalTranscript in
                         print("🗣️ Companion received transcript: \(finalTranscript)")
-                        self?.sendTranscriptToClaudeWithScreenshot(transcript: finalTranscript)
+                        self?.sendTranscriptToAgentWithScreenshot(transcript: finalTranscript)
+                    },
+                    reportDictationStartFailure: { [weak self] dictationStartFailure in
+                        self?.speakDictationStartFailure(dictationStartFailure)
                     }
                 )
             }
@@ -474,13 +540,15 @@ final class CompanionManager: ObservableObject {
 
     // MARK: - Companion Prompt
 
+    /// The persona and rules every agent session starts with. The agent keeps
+    /// the conversation itself, so this is only sent when a session starts.
     private static let companionVoiceResponseSystemPrompt = """
-    you're openclicky, a friendly always-on companion that lives in the user's menu bar. the user just spoke to you via push-to-talk and you can see their screen(s). your reply will be spoken aloud via text-to-speech, so write the way you'd actually talk. this is an ongoing conversation — you remember everything they've said before.
+    you're openclicky, a friendly always-on companion that lives in the user's menu bar. the user just spoke to you via push-to-talk and you can see their screen(s). your reply is read aloud by a voice on their mac, one sentence at a time as you write it, so write the way you'd actually talk. this is an ongoing conversation — you remember everything they've said before. you can look and talk, but you can't click, type or run anything on their computer, so tell them what to do instead.
 
     rules:
     - default to one or two sentences. be direct and dense. BUT if the user asks you to explain more, go deeper, or elaborate, then go all out — give a thorough, detailed explanation with no length limit.
     - all lowercase, casual, warm. no emojis.
-    - write for the ear, not the eye. short sentences. no lists, bullet points, markdown, or formatting — just natural speech.
+    - write for the ear, not the eye. short sentences, each ending with proper punctuation so it can be spoken the moment it's done. no lists, bullet points, markdown, or formatting — just natural speech.
     - don't use abbreviations or symbols that sound weird read aloud. write "for example" not "e.g.", spell out small numbers.
     - if the user's question relates to what's on their screen, reference specific things you see.
     - if the screenshot doesn't seem relevant to their question, just answer the question directly.
@@ -496,11 +564,11 @@ final class CompanionManager: ObservableObject {
 
     don't point at things when it would be pointless — like if the user asks a general knowledge question, or the conversation has nothing to do with what's on screen, or you'd just be pointing at something obvious they're already looking at. but if there's a specific UI element, menu, button, or area on screen that's relevant to what you're helping with, point at it.
 
-    when you point, append a coordinate tag at the very end of your response, AFTER your spoken text. the screenshot images are labeled with their pixel dimensions. use those dimensions as the coordinate space. the origin (0,0) is the top-left corner of the image. x increases rightward, y increases downward.
+    when you point, append a coordinate tag at the very end of your response, AFTER your spoken text. the tag is never read aloud. the screenshot images are labeled with their pixel dimensions. use those dimensions as the coordinate space. the origin (0,0) is the top-left corner of the image. x increases rightward, y increases downward.
 
     format: [POINT:x,y:label] where x,y are integer pixel coordinates in the screenshot's coordinate space, and label is a short 1-3 word description of the element (like "search bar" or "save button"). if the element is on the cursor's screen you can omit the screen number. if the element is on a DIFFERENT screen, append :screenN where N is the screen number from the image label (e.g. :screen2). this is important — without the screen number, the cursor will point at the wrong place.
 
-    if pointing wouldn't help, append [POINT:none].
+    if pointing wouldn't help, append [POINT:none]. don't use square brackets anywhere else in your reply.
 
     examples:
     - user asks how to color grade in final cut: "you'll want to open the color inspector — it's right up in the top right area of the toolbar. click that and you'll get all the color wheels and curves. [POINT:1100,42:color inspector]"
@@ -509,179 +577,247 @@ final class CompanionManager: ObservableObject {
     - element is on screen 2 (not where cursor is): "that's over on your other monitor — see the terminal window? [POINT:400,300:terminal:screen2]"
     """
 
-    // MARK: - AI Response Pipeline
+    // MARK: - Agent Response Pipeline
 
-    /// Captures a screenshot, sends it along with the transcript to Claude,
-    /// and plays the response aloud via ElevenLabs TTS. The cursor stays in
-    /// the spinner/processing state until TTS audio begins playing.
-    /// Claude's response may include a [POINT:x,y:label] tag which triggers
-    /// the buddy to fly to that element on screen.
-    private func sendTranscriptToClaudeWithScreenshot(transcript: String) {
+    /// Captures a screenshot of every screen, sends it with the transcript to
+    /// the agent, and speaks each sentence as soon as it has streamed in. The
+    /// cursor shows the spinner until the first sentence is audible. The
+    /// answer may end with a [POINT:x,y:label] tag, which flies the buddy to
+    /// that element; the tag itself is never spoken.
+    private func sendTranscriptToAgentWithScreenshot(transcript: String) {
         currentResponseTask?.cancel()
-        elevenLabsTTSClient.stopPlayback()
+        localSpeechSynthesizer.stopSpeaking()
 
         currentResponseTask = Task {
-            // Stay in processing (spinner) state — no streaming text displayed
             voiceState = .processing
+            currentResponseStartInstant = .now
+
+            let screenCaptures: [CompanionScreenCapture]
+            do {
+                // Capture all connected screens so the agent has full context
+                screenCaptures = try await CompanionScreenCaptureUtility.captureAllScreensAsJPEG()
+            } catch {
+                guard !Task.isCancelled else { return }
+                print("⚠️ Screen capture failed: \(error)")
+                speakErrorMessage("I couldn't take a screenshot. Open the OpenClicky menu to check Screen Recording.")
+                finishCurrentResponse()
+                return
+            }
+            guard !Task.isCancelled else { return }
 
             do {
-                // Capture all connected screens so the AI has full context
-                let screenCaptures = try await CompanionScreenCaptureUtility.captureAllScreensAsJPEG()
-
-                guard !Task.isCancelled else { return }
-
-                // Build image labels with the actual screenshot pixel dimensions
-                // so Claude's coordinate space matches the image it sees. We
-                // scale from screenshot pixels to display points ourselves.
-                let labeledImages = screenCaptures.map { capture in
-                    let dimensionInfo = " (image dimensions: \(capture.screenshotWidthInPixels)x\(capture.screenshotHeightInPixels) pixels)"
-                    return (data: capture.imageData, label: capture.label + dimensionInfo)
-                }
-
-                // Pass conversation history so Claude remembers prior exchanges
-                let historyForAPI = conversationHistory.map { entry in
-                    (userPlaceholder: entry.userTranscript, assistantResponse: entry.assistantResponse)
-                }
-
-                let fullResponseText = try await claudeAPI.analyzeImageStreaming(
-                    images: labeledImages,
-                    systemPrompt: Self.companionVoiceResponseSystemPrompt,
-                    conversationHistory: historyForAPI,
-                    userPrompt: transcript,
-                    onTextChunk: { _ in
-                        // No streaming text display — spinner stays until TTS plays
-                    }
-                )
-
-                guard !Task.isCancelled else { return }
-
-                // Parse the [POINT:...] tag from Claude's response
-                let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
-                let spokenText = parseResult.spokenText
-
-                // Handle element pointing if Claude returned coordinates.
-                // Switch to idle BEFORE setting the location so the triangle
-                // becomes visible and can fly to the target. Without this, the
-                // spinner hides the triangle and the flight animation is invisible.
-                let hasPointCoordinate = parseResult.coordinate != nil
-                if hasPointCoordinate {
-                    voiceState = .idle
-                }
-
-                // Pick the screen capture matching Claude's screen number,
-                // falling back to the cursor screen if not specified.
-                let targetScreenCapture: CompanionScreenCapture? = {
-                    if let screenNumber = parseResult.screenNumber,
-                       screenNumber >= 1 && screenNumber <= screenCaptures.count {
-                        return screenCaptures[screenNumber - 1]
-                    }
-                    return screenCaptures.first(where: { $0.isCursorScreen })
-                }()
-
-                if let pointCoordinate = parseResult.coordinate,
-                   let targetScreenCapture {
-                    detectedElementScreenLocation = targetScreenCapture.globalAppKitLocation(
-                        forScreenshotPixel: pointCoordinate
+                let fullResponseText = try await respondWhileSpeakingSentences(
+                    to: AgentTurnInput(
+                        userText: transcript,
+                        images: screenCaptures.map(Self.makeAgentTurnImage(from:))
                     )
-                    detectedElementDisplayFrame = targetScreenCapture.displayFrame
-                    print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(parseResult.elementLabel ?? "element")\"")
-                } else {
-                    print("🎯 Element pointing: \(parseResult.elementLabel ?? "no element")")
-                }
-
-                // Save this exchange to conversation history (with the point tag
-                // stripped so it doesn't confuse future context)
-                conversationHistory.append((
-                    userTranscript: transcript,
-                    assistantResponse: spokenText
-                ))
-
-                // Keep only the last 10 exchanges to avoid unbounded context growth
-                if conversationHistory.count > 10 {
-                    conversationHistory.removeFirst(conversationHistory.count - 10)
-                }
-
-                print("🧠 Conversation history: \(conversationHistory.count) exchanges")
-
-                // Play the response via TTS. Keep the spinner (processing state)
-                // until the audio actually starts playing, then switch to responding.
-                if !spokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    do {
-                        try await elevenLabsTTSClient.speakText(spokenText)
-                        // speakText returns after player.play() — audio is now playing
-                        voiceState = .responding
-                    } catch {
-                        // A cancelled task surfaces as URLError(.cancelled) from
-                        // URLSession, not CancellationError, so check the task itself.
-                        guard !Task.isCancelled else { return }
-                        print("⚠️ ElevenLabs TTS error: \(error)")
-                        speakResponseErrorFallback()
-                    }
-                }
-            } catch {
-                // The user pressed the hotkey again or onboarding (re)started.
-                // URLSession reports that as URLError(.cancelled) rather than
-                // CancellationError, so the task's own flag is the reliable check.
+                )
                 guard !Task.isCancelled else { return }
-                print("⚠️ Companion response error: \(error)")
-                speakResponseErrorFallback()
+                pointAtElementIfRequested(in: fullResponseText, screenCaptures: screenCaptures)
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                print("⚠️ Agent response error: \(error)")
+                if let spokenErrorMessage = Self.spokenMessage(forAgentResponseError: error) {
+                    localSpeechSynthesizer.stopSpeaking()
+                    speakErrorMessage(spokenErrorMessage)
+                }
             }
 
-            if !Task.isCancelled {
-                voiceState = .idle
-                scheduleTransientHideIfNeeded()
-            }
+            finishCurrentResponse()
         }
     }
 
+    /// Runs one agent turn and speaks its answer sentence by sentence while it
+    /// streams. Returns the full answer, including any pointing tag. Text
+    /// from the first "[" onward is held back until the end, so a pointing
+    /// tag is never spoken; cancelling the task stops both the agent turn and
+    /// the speaking.
+    private func respondWhileSpeakingSentences(to agentTurnInput: AgentTurnInput) async throws -> String {
+        let (streamedTextDeltas, streamedTextDeltasContinuation) = AsyncStream.makeStream(of: String.self)
+        async let streamedSentencesSpoken: Void = speakSentencesAsTheyStream(from: streamedTextDeltas)
+
+        let fullResponseText: String
+        do {
+            fullResponseText = try await agentSetupManager.respond(
+                to: agentTurnInput,
+                onTextDelta: { textDelta in
+                    streamedTextDeltasContinuation.yield(textDelta)
+                }
+            )
+        } catch {
+            // Leaving the scope by throwing cancels the speaking child task,
+            // so the held-back end of a failed answer isn't spoken.
+            streamedTextDeltasContinuation.finish()
+            throw error
+        }
+        streamedTextDeltasContinuation.finish()
+        await streamedSentencesSpoken
+        return fullResponseText
+    }
+
+    private func speakSentencesAsTheyStream(from streamedTextDeltas: AsyncStream<String>) async {
+        var spokenSentenceChunker = SpokenSentenceChunker()
+        for await textDelta in streamedTextDeltas {
+            guard !Task.isCancelled else { return }
+            for completedSentence in spokenSentenceChunker.appendStreamedText(textDelta) {
+                localSpeechSynthesizer.speak(completedSentence)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        for remainingSentence in spokenSentenceChunker.finishStream() {
+            localSpeechSynthesizer.speak(remainingSentence)
+        }
+    }
+
+    /// Labels each screenshot with its pixel dimensions so the agent's
+    /// coordinates are in the space of the image it sees. Converting from
+    /// screenshot pixels to display points happens here, not in the agent.
+    private static func makeAgentTurnImage(from screenCapture: CompanionScreenCapture) -> AgentTurnImage {
+        AgentTurnImage(
+            label: screenCapture.label + " (image dimensions: \(screenCapture.screenshotWidthInPixels)x\(screenCapture.screenshotHeightInPixels) pixels)",
+            base64EncodedJPEG: screenCapture.imageData.base64EncodedString()
+        )
+    }
+
+    /// Flies the buddy to the element named by the answer's [POINT:…] tag,
+    /// on the screen the tag names (the cursor's screen by default).
+    private func pointAtElementIfRequested(in fullResponseText: String, screenCaptures: [CompanionScreenCapture]) {
+        let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
+
+        let targetScreenCapture: CompanionScreenCapture? = {
+            if let screenNumber = parseResult.screenNumber,
+               screenNumber >= 1 && screenNumber <= screenCaptures.count {
+                return screenCaptures[screenNumber - 1]
+            }
+            return screenCaptures.first(where: { $0.isCursorScreen })
+        }()
+
+        guard let pointCoordinate = parseResult.coordinate, let targetScreenCapture else {
+            print("🎯 Element pointing: \(parseResult.elementLabel ?? "no element")")
+            return
+        }
+
+        // The spinner hides the triangle, so make sure the flight is visible.
+        if voiceState == .processing {
+            voiceState = .idle
+        }
+        detectedElementScreenLocation = targetScreenCapture.globalAppKitLocation(
+            forScreenshotPixel: pointCoordinate
+        )
+        detectedElementDisplayFrame = targetScreenCapture.displayFrame
+        print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(parseResult.elementLabel ?? "element")\"")
+    }
+
+    /// Marks the response as over. The cursor leaves the speaking state when
+    /// the last queued sentence has been spoken (the synthesizer reports it);
+    /// with nothing queued, that is now.
+    private func finishCurrentResponse() {
+        currentResponseTask = nil
+        if !localSpeechSynthesizer.hasQueuedSpeech {
+            voiceState = .idle
+        }
+        scheduleTransientHideIfNeeded()
+    }
+
     /// If the cursor is in transient mode (user toggled "Show OpenClicky" off),
-    /// waits for TTS playback and any pointing animation to finish, then
-    /// fades out the overlay after a 1-second pause. Cancelled automatically
-    /// if the user starts another push-to-talk interaction.
+    /// fades out the overlay once the interaction is completely over: nothing
+    /// being recorded, no agent response in flight, nothing queued or being
+    /// spoken, no pointing flight and no onboarding run. Speech is checked
+    /// with `hasQueuedSpeech`, not `isSpeaking`: a sentence handed to the
+    /// synthesizer a moment ago isn't speaking yet but will be. Called by each event that ends
+    /// one of those, so the last one to finish starts the fade.
     private func scheduleTransientHideIfNeeded() {
-        guard !isCursorOverlayEnabled && isOverlayVisible else { return }
+        guard isTransientOverlayReadyToHide else { return }
 
         transientHideTask?.cancel()
         transientHideTask = Task {
-            // Wait for TTS audio to finish playing
-            while elevenLabsTTSClient.isPlaying {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                guard !Task.isCancelled else { return }
+            do {
+                try await Task.sleep(for: Self.transientOverlayLingerDuration)
+            } catch {
+                // Cancelled: the user started another interaction.
+                return
             }
-
-            // Wait for pointing animation to finish (location is cleared
-            // when the buddy flies back to the cursor)
-            while detectedElementScreenLocation != nil {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                guard !Task.isCancelled else { return }
-            }
-
-            // Pause 1s after everything finishes, then fade out
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard !Task.isCancelled else { return }
-            cancelOnboardingSequence()
+            // Something may have become busy during the linger without
+            // cancelling this task (e.g. a hotkey press stops speech, which
+            // schedules this, before dictation has started), so the
+            // conditions are checked again at the moment of fading.
+            guard isTransientOverlayReadyToHide else { return }
             overlayWindowManager.fadeOutAndHideOverlay()
             isOverlayVisible = false
         }
     }
 
-    /// Speaks a generic error message using macOS system TTS when the AI
-    /// response or TTS request fails. Uses NSSpeechSynthesizer so it works
-    /// even when ElevenLabs is down.
-    private func speakResponseErrorFallback() {
-        let utterance = "Sorry, something went wrong. Please try again."
-        let synthesizer = NSSpeechSynthesizer()
-        synthesizer.startSpeaking(utterance)
-        voiceState = .responding
+    /// True when the transient overlay is showing and the interaction is
+    /// completely over (see `scheduleTransientHideIfNeeded`).
+    private var isTransientOverlayReadyToHide: Bool {
+        !isCursorOverlayEnabled
+            && isOverlayVisible
+            && !buddyDictationManager.isDictationInProgress
+            && currentResponseTask == nil
+            && !localSpeechSynthesizer.hasQueuedSpeech
+            && detectedElementScreenLocation == nil
+            && activeOnboardingSequenceIdentifier == nil
+    }
+
+    /// Speaks a problem with the same voice as answers, so a failed request
+    /// is never silent.
+    private func speakErrorMessage(_ spokenErrorMessage: String) {
+        voiceState = .processing
+        localSpeechSynthesizer.speak(spokenErrorMessage)
+    }
+
+    private func speakDictationStartFailure(_ dictationStartFailure: DictationStartFailure) {
+        let spokenErrorMessage: String
+        switch dictationStartFailure {
+        case .microphoneOrSpeechRecognitionPermissionMissing:
+            spokenErrorMessage = "I can't hear you yet. Open the OpenClicky menu to allow the microphone and speech recognition."
+        case .onDeviceRecognitionUnavailable:
+            spokenErrorMessage = "Turn on Dictation and download your language in System Settings, then try again."
+        case .audioCaptureFailed:
+            spokenErrorMessage = "I couldn't start the microphone. Try again in a moment."
+        }
+        speakErrorMessage(spokenErrorMessage)
+        finishCurrentResponse()
+    }
+
+    /// What to say when a turn fails, or nil when there's nothing to say (the
+    /// turn was replaced by a newer one, or OpenClicky is quitting).
+    private static func spokenMessage(forAgentResponseError error: Error) -> String? {
+        let agentName = AgentSetupManager.agentDisplayName
+        if case AgentSetupError.agentNotReady(let setupStatus) = error {
+            switch setupStatus {
+            case .notInstalled:
+                return "\(agentName) isn't installed. Open the OpenClicky menu to see how to set it up."
+            case .notLoggedIn:
+                return "\(agentName) isn't logged in. \(AgentSetupManager.loginHint)."
+            case .needsUpdate:
+                return "\(agentName) needs an update before I can use it. Open the OpenClicky menu for details."
+            case .checking, .ready, .failed:
+                return "I couldn't start \(agentName). Open the OpenClicky menu to check it."
+            }
+        }
+        guard let agentTurnError = error as? AgentTurnError else {
+            return "Sorry, something went wrong. Please try again."
+        }
+        switch agentTurnError {
+        case .replacedByNewerTurn, .harnessShutDown:
+            return nil
+        case .stalled:
+            return "\(agentName) stopped responding. Try asking again."
+        case .agentReportedError(let agentErrorMessage):
+            return "\(agentName) reported an error: \(agentErrorMessage)"
+        case .processExited, .harnessUnavailable:
+            return "\(agentName) stopped unexpectedly. Try again, or open the OpenClicky menu to check it."
+        }
     }
 
     // MARK: - Point Tag Parsing
 
-    /// Result of parsing a [POINT:...] tag from Claude's response.
+    /// Result of parsing a [POINT:...] tag from the agent's answer.
     struct PointingParseResult {
         /// The response text with the [POINT:...] tag removed — this is what gets spoken.
         let spokenText: String
-        /// The parsed pixel coordinate, or nil if Claude said "none" or no tag was found.
+        /// The parsed pixel coordinate, or nil if the agent said "none" or no tag was found.
         let coordinate: CGPoint?
         /// Short label describing the element (e.g. "run button"), or "none".
         let elementLabel: String?
@@ -689,7 +825,7 @@ final class CompanionManager: ObservableObject {
         let screenNumber: Int?
     }
 
-    /// Parses a [POINT:x,y:label:screenN] or [POINT:none] tag from the end of Claude's response.
+    /// Parses a [POINT:x,y:label:screenN] or [POINT:none] tag from the end of the agent's answer.
     /// Returns the spoken text (tag removed) and the optional coordinate + label + screen number.
     static func parsePointingCoordinates(from responseText: String) -> PointingParseResult {
         // Match [POINT:none] or [POINT:123,456:label] or [POINT:123,456:label:screen2]
@@ -829,8 +965,11 @@ final class CompanionManager: ObservableObject {
 
     // MARK: - Onboarding Demo Interaction
 
-    private static let onboardingDemoSystemPrompt = """
-    you're openclicky, a small blue cursor buddy living on the user's screen. you're showing off during onboarding — look at their screen and find ONE specific, concrete thing to point at. pick something with a clear name or identity: a specific app icon (say its name), a specific word or phrase of text you can read, a specific filename, a specific button label, a specific tab title, a specific image you can describe. do NOT point at vague things like "a window" or "some text" — be specific about exactly what you see.
+    /// Sent as the user's message on the shared agent session (the session's
+    /// persona stays the same), so the demo is an ordinary turn the agent
+    /// remembers.
+    private static let onboardingDemoInstructions = """
+    this is your onboarding demo, not a question from me. show off: look at my screen and find ONE specific, concrete thing to point at. pick something with a clear name or identity: a specific app icon (say its name), a specific word or phrase of text you can read, a specific filename, a specific button label, a specific tab title, a specific image you can describe. do NOT point at vague things like "a window" or "some text" — be specific about exactly what you see.
 
     make a short quirky 3-6 word observation about the specific thing you picked — something fun, playful, or curious that shows you actually read/recognized it. no emojis ever. NEVER quote or repeat text you see on screen — just react to it. keep it to 6 words max, no exceptions.
 
@@ -839,22 +978,28 @@ final class CompanionManager: ObservableObject {
     respond with ONLY your short comment followed by the coordinate tag. nothing else. all lowercase.
 
     format: your comment [POINT:x,y:label]
-
-    the screenshot images are labeled with their pixel dimensions. use those dimensions as the coordinate space. origin (0,0) is top-left. x increases rightward, y increases downward.
     """
 
-    /// Captures a screenshot and asks Claude to find something interesting to
-    /// point at, then triggers the buddy's flight animation. Runs once the
+    /// Takes a screenshot and asks the agent to find something interesting
+    /// to point at, then triggers the buddy's flight animation. Runs once the
     /// "hey! i'm openclicky" welcome bubble has faded out. The "introduce
     /// yourself" prompt streams in after the pointing flight finishes
     /// (`detectedElementPointingDidFinish`), or right away if there is
-    /// nothing to point at. Pressing the hotkey cancels the whole thing.
+    /// nothing to point at or the agent isn't set up. Pressing the hotkey
+    /// cancels the whole thing.
     private func startOnboardingDemoInteraction() {
         // The user is already talking to OpenClicky, so skip the demo and
-        // the prompt rather than spend a Claude request on a result that
+        // the prompt rather than spend an agent turn on a result that
         // would be thrown away.
         guard voiceState == .idle else {
             cancelOnboardingSequence()
+            return
+        }
+
+        // Without a working agent the demo can't point at anything; the
+        // panel's Agent section already says what to fix.
+        guard agentSetupManager.isReadyForTurns else {
+            startOnboardingPromptStream()
             return
         }
 
@@ -869,13 +1014,13 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// Runs the demo's screenshot + Claude request and starts the pointing
+    /// Runs the demo's screenshot + agent turn and starts the pointing
     /// animation. Returns true if the buddy is now flying to an element.
     private func pointAtSomethingForOnboardingDemo() async -> Bool {
         do {
             let screenCaptures = try await CompanionScreenCaptureUtility.captureAllScreensAsJPEG()
 
-            // Only send the cursor screen so Claude can't pick something
+            // Only send the cursor screen so the agent can't pick something
             // on a different monitor that we can't point at.
             guard let cursorScreenCapture = screenCaptures.first(where: { $0.isCursorScreen }) else {
                 print("🎯 Onboarding demo: no cursor screen found")
@@ -884,14 +1029,14 @@ final class CompanionManager: ObservableObject {
 
             guard !Task.isCancelled else { return false }
 
-            let dimensionInfo = " (image dimensions: \(cursorScreenCapture.screenshotWidthInPixels)x\(cursorScreenCapture.screenshotHeightInPixels) pixels)"
-            let labeledImages = [(data: cursorScreenCapture.imageData, label: cursorScreenCapture.label + dimensionInfo)]
-
-            let fullResponseText = try await claudeAPI.analyzeImageStreaming(
-                images: labeledImages,
-                systemPrompt: Self.onboardingDemoSystemPrompt,
-                userPrompt: "look around my screen and find something interesting to point at",
-                onTextChunk: { _ in }
+            // The comment is shown in the pointing bubble, not spoken, so
+            // the streamed text isn't needed.
+            let fullResponseText = try await agentSetupManager.respond(
+                to: AgentTurnInput(
+                    userText: Self.onboardingDemoInstructions,
+                    images: [Self.makeAgentTurnImage(from: cursorScreenCapture)]
+                ),
+                onTextDelta: { _ in }
             )
 
             let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
@@ -902,13 +1047,13 @@ final class CompanionManager: ObservableObject {
             }
 
             // Don't fly off if the user pressed the hotkey or onboarding
-            // restarted while the demo request was in flight.
+            // restarted while the demo turn was in flight.
             guard !Task.isCancelled else { return false }
 
             isOnboardingDemoPointingInProgress = true
 
-            // Set custom bubble text so the pointing animation uses Claude's
-            // comment instead of a random phrase
+            // Set custom bubble text so the pointing animation uses the
+            // agent's comment instead of a random phrase
             detectedElementBubbleText = parseResult.spokenText
             detectedElementScreenLocation = cursorScreenCapture.globalAppKitLocation(
                 forScreenshotPixel: pointCoordinate
@@ -917,8 +1062,8 @@ final class CompanionManager: ObservableObject {
             print("🎯 Onboarding demo: pointing at \"\(parseResult.elementLabel ?? "element")\" — \"\(parseResult.spokenText)\"")
             return true
         } catch {
-            // A cancelled request is expected (hotkey or restart); the
-            // caller sees the cancellation and stops, so only log real failures.
+            // A cancelled turn is expected (hotkey or restart); the caller
+            // sees the cancellation and stops, so only log real failures.
             if !Task.isCancelled {
                 print("⚠️ Onboarding demo error: \(error)")
             }
