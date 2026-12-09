@@ -785,15 +785,12 @@ private struct BlueCursorSpinnerView: View {
 @MainActor
 class OverlayWindowManager {
     private var overlayWindows: [OverlayWindow] = []
-    var hasShownOverlayBefore = false
 
-    func showOverlay(onScreens screens: [NSScreen], companionManager: CompanionManager) {
+    /// Replaces any existing overlays with one per screen. Pass
+    /// `playWelcomeAnimation: true` to play the onboarding welcome and video.
+    func showOverlay(onScreens screens: [NSScreen], companionManager: CompanionManager, playWelcomeAnimation: Bool) {
         // Hide any existing overlays
         hideOverlay()
-
-        // Track if this is the first time showing overlay (welcome message)
-        let isFirstAppearance = !hasShownOverlayBefore
-        hasShownOverlayBefore = true
 
         // Create one overlay window per screen
         for screen in screens {
@@ -801,7 +798,7 @@ class OverlayWindowManager {
 
             let contentView = BlueCursorView(
                 screenFrame: screen.frame,
-                isFirstAppearance: isFirstAppearance,
+                isFirstAppearance: playWelcomeAnimation,
                 companionManager: companionManager
             )
 
