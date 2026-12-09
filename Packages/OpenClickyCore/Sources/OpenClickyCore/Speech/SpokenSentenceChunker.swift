@@ -66,11 +66,21 @@ public struct SpokenSentenceChunker: Sendable {
         return takeCompleteSentences(isEndOfText: true)
     }
 
-    // Removes complete `[POINT:…]` tags, and an unterminated one cut off by the end of the stream.
+    // Ends the stream like `finishStream`, but returns the held-back text (everything from
+    // the first "[", or nil if none arrived) as it streamed in instead of speaking it, for
+    // a caller that reads directives in it (`AgentReplyStreamParser`).
+    mutating func finishStreamReturningHeldBackText() -> (remainingSentences: [String], heldBackText: String?) {
+        let unspokenHeldBackText = heldBackText
+        heldBackText = nil
+        return (takeCompleteSentences(isEndOfText: true), unspokenHeldBackText)
+    }
+
+    // Removes complete `[POINT:…]` tags, and an unterminated one cut off by the end of the
+    // stream. In any case, like the JOB tag and the recall block's stripping.
     static func removingPointTags(from text: String) -> String {
         text
-            .replacing(/\[POINT:[^\]]*\]/, with: "")
-            .replacing(/\[POINT:[^\]]*$/, with: "")
+            .replacing(/\[POINT:[^\]]*\]/.ignoresCase(), with: "")
+            .replacing(/\[POINT:[^\]]*$/.ignoresCase(), with: "")
     }
 
     private mutating func takeCompleteSentences(isEndOfText: Bool) -> [String] {
