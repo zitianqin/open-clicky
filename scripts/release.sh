@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
 # Builds, signs, packages and publishes an OpenClicky release from this Mac.
 #
-#   scripts/release.sh <version> [--dry-run] [--allow-branch]
+#   scripts/release.sh <version> [--dry-run]
 #
-# <version> is plain semver (0.1.0). --dry-run builds the zip and release notes
-# but makes no commit or tag and publishes nothing. --allow-branch (dry-run only)
-# skips the "on main and in sync with origin/main" checks so the script can be
-# tested from a feature branch. See scripts/README.md.
+# See usage below and scripts/README.md.
 set -euo pipefail
 
 PROJECT_FILE="OpenClicky.xcodeproj/project.pbxproj"
@@ -14,24 +11,34 @@ SCHEME="OpenClicky"
 APP_NAME="OpenClicky"
 CORE_PACKAGE_DIR="Packages/OpenClickyCore"
 
+# The 1-minute load average must stay below this fraction of the core count
+# before the build starts, so a release never piles onto an already busy Mac.
+MAX_LOAD_PER_CORE=0.7
+
 die() { echo "error: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
+usage() {
+  cat <<'USAGE'
+usage: scripts/release.sh <version> [--dry-run]
+
+  <version>   plain semver, for example 0.2.0
+  --dry-run   build the zip and release notes, but commit, tag and publish nothing.
+              Allowed off main (with a warning); a real release must run on main.
+USAGE
+}
 
 version=""
 dry_run=false
-allow_branch=false
 for argument in "$@"; do
   case "$argument" in
     --dry-run) dry_run=true ;;
-    --allow-branch) allow_branch=true ;;
-    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
     -*) die "unknown option $argument" ;;
     *) [[ -z "$version" ]] || die "only one version allowed"; version="$argument" ;;
   esac
 done
-[[ -n "$version" ]] || die "usage: scripts/release.sh <version> [--dry-run] [--allow-branch]"
+[[ -n "$version" ]] || { usage >&2; exit 1; }
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must look like 1.2.3, got '$version'"
-if $allow_branch && ! $dry_run; then die "--allow-branch only works with --dry-run"; fi
 tag="v$version"
 
 cd "$(git rev-parse --show-toplevel)"
@@ -54,12 +61,16 @@ echo "Release repository: $release_repository"
 
 git fetch --quiet --tags origin main
 current_branch=$(git branch --show-current)
-if ! $allow_branch; then
-  [[ "$current_branch" == "main" ]] || die "releases are cut from main; you are on '$current_branch'"
-  [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] \
-    || die "local main differs from origin/main; pull or push first"
-else
-  echo "Dry run on branch '$current_branch' (--allow-branch): skipping main checks"
+# A dry run publishes nothing, so it only warns; a real release must be on main.
+branch_problem=""
+if [[ "$current_branch" != "main" ]]; then
+  branch_problem="releases are cut from main; you are on '$current_branch'"
+elif [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+  branch_problem="local main differs from origin/main; pull or push first"
+fi
+if [[ -n "$branch_problem" ]]; then
+  $dry_run || die "$branch_problem"
+  echo "warning: $branch_problem (continuing because this is a dry run)"
 fi
 
 git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null && die "tag $tag already exists locally"
@@ -75,15 +86,14 @@ fi
 
 # --- Version -------------------------------------------------------------------
 
-# Build number: one more than the previous release's, or (first release) the number
-# of v* tags + 1.
+# Build number: one more than the previous release's, or 1 for the first release.
 if [[ -n "$previous_tag" ]]; then
   previous_build_number=$(git show "$previous_tag:$PROJECT_FILE" \
     | sed -n 's/.*CURRENT_PROJECT_VERSION = \([0-9]*\);.*/\1/p' | sort -n | tail -n 1)
   [[ -n "$previous_build_number" ]] || die "could not read CURRENT_PROJECT_VERSION at $previous_tag"
   build_number=$((previous_build_number + 1))
 else
-  build_number=$(( $(git tag --list 'v*' | wc -l) + 1 ))
+  build_number=1
 fi
 
 # Scratch space for everything the build writes. It is deleted on exit, and the
@@ -112,24 +122,17 @@ sed -i '' \
 
 # --- Quality gates ---------------------------------------------------------------
 
+step "Checking load"
+core_count=$(sysctl -n hw.ncpu)
+load_average=$(sysctl -n vm.loadavg | awk '{print $2}')
+load_limit=$(awk -v cores="$core_count" -v factor="$MAX_LOAD_PER_CORE" 'BEGIN { printf "%.1f", cores * factor }')
+awk -v load="$load_average" -v limit="$load_limit" 'BEGIN { exit !(load < limit) }' \
+  || die "load $load_average on $core_count cores (limit $load_limit); retry later"
+echo "Load $load_average on $core_count cores (limit $load_limit)"
+
 step "Running OpenClickyCore tests"
 # Live CLI tests spend money on the logged-in account; a release never runs them.
 (cd "$CORE_PACKAGE_DIR" && env -u OPENCLICKY_LIVE_CLI_TESTS swift test --scratch-path "$build_scratch/swiftpm")
-
-wait_for_low_load() {
-  local core_count load_average attempt
-  core_count=$(sysctl -n hw.ncpu)
-  for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    load_average=$(sysctl -n vm.loadavg | awk '{print $2}')
-    if awk -v load="$load_average" -v cores="$core_count" 'BEGIN { exit !(load < cores) }'; then
-      return 0
-    fi
-    echo "1-minute load is $load_average on $core_count cores; waiting 60s ($attempt/10)"
-    sleep 60
-  done
-  die "load stayed at or above $core_count for 10 minutes; try again later"
-}
-wait_for_low_load
 
 developer_id_identity="${OPENCLICKY_DEVELOPER_ID_IDENTITY:-}"
 notary_profile="${OPENCLICKY_NOTARY_PROFILE:-}"
@@ -184,8 +187,9 @@ if [[ "$signing_mode" == "developer-id" ]]; then
   fi
   echo "$notary_result"
   notary_status=$(plutil -extract status raw - <<<"$notary_result")
+  notary_submission_id=$(plutil -extract id raw - <<<"$notary_result")
   [[ "$notary_status" == "Accepted" ]] \
-    || die "notarization finished with status '$notary_status'; see: xcrun notarytool log <id> --keychain-profile $notary_profile"
+    || die "notarization finished with status '$notary_status'; see: xcrun notarytool log $notary_submission_id --keychain-profile $notary_profile"
   xcrun stapler staple "$app_path"
   spctl --assess --type execute --verbose=2 "$app_path"
 else
@@ -198,6 +202,7 @@ built_version=$(plutil -extract CFBundleShortVersionString raw "$app_path/Conten
 built_build_number=$(plutil -extract CFBundleVersion raw "$app_path/Contents/Info.plist")
 [[ "$built_version" == "$version" && "$built_build_number" == "$build_number" ]] \
   || die "built app is $built_version ($built_build_number), expected $version ($build_number)"
+minimum_macos_version=$(plutil -extract LSMinimumSystemVersion raw "$app_path/Contents/Info.plist")
 
 # --- Package -------------------------------------------------------------------------
 
@@ -209,20 +214,24 @@ zip_sha256=$(cut -d ' ' -f 1 "$zip_path.sha256")
 # --- Release notes -----------------------------------------------------------------
 
 step "Writing release notes"
-# PRs merged after the previous release's commit, or every merged PR for the first release.
-merged_since_arguments=()
+# GitHub's generated notes (the same as the "Generate release notes" button). They
+# list the PRs since previous_tag_name, or every PR for the first release, and work
+# before the tag exists because target_commitish says where it will point.
+generate_notes_arguments=(-f tag_name="$tag" -f target_commitish=main)
 if [[ -n "$previous_tag" ]]; then
-  merged_since_arguments=(--search "merged:>$(git log -1 --format=%cI "$previous_tag")")
+  generate_notes_arguments+=(-f previous_tag_name="$previous_tag")
 fi
-merged_pull_requests=$(gh pr list --repo "$release_repository" --state merged --base main \
-  ${merged_since_arguments[@]+"${merged_since_arguments[@]}"} --limit 500 --json number,title \
-  --jq 'sort_by(.number) | .[] | "- \(.title) (#\(.number))"')
-[[ -n "$merged_pull_requests" ]] || merged_pull_requests="- No pull requests merged since $previous_tag."
+generated_notes=$(gh api "repos/$release_repository/releases/generate-notes" \
+  "${generate_notes_arguments[@]}" --jq .body)
 
 if [[ "$signing_mode" == "ad-hoc" ]]; then
   first_open_note="This build isn't notarized by Apple, so macOS blocks the first launch. On macOS 14, right-click OpenClicky in Applications and choose **Open**. On macOS 15 or later, open it once, then go to System Settings › Privacy & Security and click **Open Anyway**."
+  update_note="
+**Updating:** an ad-hoc build's identity to macOS is its code hash, so each update loses the Screen Recording, Accessibility and Microphone permissions. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone if asked). A Developer ID build avoids this.
+"
 else
   first_open_note="The app is signed with a Developer ID and notarized by Apple."
+  update_note=""
 fi
 
 notes_path="$output_dir/release-notes.md"
@@ -232,14 +241,12 @@ cat > "$notes_path" <<NOTES
 1. Download \`$zip_name\` below and unzip it.
 2. Move OpenClicky.app to your Applications folder.
 3. Open it. $first_open_note
-
-Requires macOS 14.2 or later and Claude Code installed and logged in (run \`claude\` in Terminal once to log in).
+$update_note
+Requires macOS $minimum_macos_version or later and a supported agent CLI installed and logged in. See the [requirements](https://github.com/$release_repository/blob/$tag/README.md#requirements).
 
 SHA-256 of \`$zip_name\`: \`$zip_sha256\`
 
-## Changes
-
-$merged_pull_requests
+$generated_notes
 NOTES
 
 # --- Publish -------------------------------------------------------------------------
@@ -254,19 +261,41 @@ if $dry_run; then
 fi
 
 step "Committing and tagging $tag"
+# The version can already be committed (0.1.0 was set by hand before the first
+# release). Then there is nothing to commit and the tag goes on HEAD.
+release_commit_made=false
 if git diff --quiet -- "$PROJECT_FILE"; then
   echo "Version and build number already set; tagging HEAD"
 else
   git commit --quiet -m "Release $tag" -- "$PROJECT_FILE"
+  release_commit_made=true
 fi
 project_file_modified=false
 git tag -a "$tag" -m "OpenClicky $version"
 
 step "Publishing"
-git push --atomic origin main "$tag"
-gh release create "$tag" --repo "$release_repository" --title "OpenClicky $version" \
-  --notes-file "$notes_path" "$zip_path" "$zip_path.sha256" \
-  || die "tag $tag is pushed but the release failed; rerun: gh release create $tag --repo $release_repository --title 'OpenClicky $version' --notes-file $notes_path $zip_path $zip_path.sha256"
+if ! git push --atomic origin main "$tag"; then
+  # Undo the local tag and release commit so a rerun starts clean.
+  git tag -d "$tag" >/dev/null
+  undone="the local tag"
+  if $release_commit_made; then
+    git reset --quiet --keep origin/main
+    undone="the local tag and release commit"
+  fi
+  die "push rejected (for example because origin/main moved); undid $undone; pull and rerun"
+fi
+if ! gh release create "$tag" --repo "$release_repository" --title "OpenClicky $version" \
+  --notes-file "$notes_path" "$zip_path" "$zip_path.sha256"; then
+  cat >&2 <<RECOVERY
+error: tag $tag is pushed but creating the GitHub release failed.
+If no release exists yet (gh release view $tag --repo $release_repository), create it:
+  gh release create $tag --repo $release_repository --title 'OpenClicky $version' --notes-file $notes_path $zip_path $zip_path.sha256
+If a partial or draft release was left behind, finish it:
+  gh release upload $tag --clobber --repo $release_repository $zip_path $zip_path.sha256
+  gh release edit $tag --draft=false --repo $release_repository
+RECOVERY
+  exit 1
+fi
 
 echo
 echo "Released $tag: https://github.com/$release_repository/releases/tag/$tag"

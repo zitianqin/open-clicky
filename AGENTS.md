@@ -126,9 +126,10 @@ scripts/release.sh <version> --dry-run   # check the build, zip and notes first
 scripts/release.sh <version>
 ```
 
-It bumps `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, runs the package tests, archives a Release build into a temporary folder, signs, zips, writes notes from the PRs merged since the last `v*` tag, then commits "Release v<version>", pushes the tag and creates the GitHub release (always with `--repo`, because this repo is a fork). Details in `scripts/README.md`.
+It bumps `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, runs the package tests, archives a Release build into a temporary folder, signs, zips, writes notes with GitHub's generated release notes since the last `v*` tag, then commits "Release v<version>", pushes the tag and creates the GitHub release (always with `--repo`, because this repo is a fork). Details in `scripts/README.md`.
 
-- **Signing**: set `OPENCLICKY_DEVELOPER_ID_IDENTITY` (`Developer ID Application: Name (TEAMID)`) and `OPENCLICKY_NOTARY_PROFILE` (an `xcrun notarytool store-credentials` profile) to sign with Developer ID, notarize and staple. Without them the app is signed ad hoc: macOS blocks the first launch, so downloaders must right-click → Open (macOS 14) or click Open Anyway in System Settings › Privacy & Security (macOS 15+).
+- **Signing**: set `OPENCLICKY_DEVELOPER_ID_IDENTITY` (`Developer ID Application: Name (TEAMID)`) and `OPENCLICKY_NOTARY_PROFILE` (an `xcrun notarytool store-credentials` profile) to sign with Developer ID, notarize and staple. Without them the app is signed ad hoc: macOS blocks the first launch, so downloaders must right-click → Open (macOS 14) or click Open Anyway in System Settings › Privacy & Security (macOS 15+). macOS identifies an ad-hoc build by its code hash, so each update loses the Screen Recording, Accessibility and Microphone grants. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone if asked). A Developer ID build avoids it.
+- `--dry-run` publishes nothing, so it runs from any branch (with a warning); a real release refuses anything but an up-to-date `main`.
 - This is the one allowed signed command-line build. It never launches the app.
 
 ## Code Style & Conventions

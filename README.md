@@ -16,6 +16,8 @@ Its brain is the agent CLI you already have on your Mac, signed in with your own
 2. Move OpenClicky.app to your Applications folder.
 3. Open it. If the release says it isn't notarized, macOS blocks the first launch: right-click the app and choose **Open** (macOS 14), or open it once and then click **Open Anyway** in System Settings › Privacy & Security (macOS 15 and later).
 
+Updating a build that isn't notarized (signed ad hoc) loses its permissions, because macOS identifies it by its code hash, which changes with every build. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone if asked). A Developer ID build avoids this.
+
 ## Build and run
 
 1. Open `OpenClicky.xcodeproj` in Xcode.
