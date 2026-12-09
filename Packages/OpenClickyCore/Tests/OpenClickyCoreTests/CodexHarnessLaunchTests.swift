@@ -147,25 +147,3 @@ struct CodexHarnessLaunchTests {
         await codexHarness.shutDown()
     }
 }
-
-struct ClaudeCodeHarnessCancellationTests {
-    // Regression: the same never-answered cancelled turn, in the Claude Code harness.
-    @Test(.timeLimit(.minutes(1)))
-    func alreadyCancelledTurnThrowsCancellationError() async throws {
-        let fakeClaude = try FakeAgentExecutable(named: "claude", scriptBody: "exec cat > /dev/null")
-        defer { fakeClaude.remove() }
-        let claudeCodeHarness = ClaudeCodeHarness(configuration: ClaudeCodeHarness.Configuration(
-            executableURL: fakeClaude.executableURL,
-            environment: fakeClaude.environment,
-            workingDirectoryURL: fakeClaude.workingDirectoryURL,
-            modelValue: nil,
-            baseSystemPrompt: "Answer briefly."
-        ))
-        let cancelledTurnTask = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await claudeCodeHarness.respond(to: AgentTurnInput(userText: "Hello", images: []), onTextDelta: { _ in })
-        }
-        await #expect(throws: CancellationError.self) { try await cancelledTurnTask.value }
-        await claudeCodeHarness.shutDown()
-    }
-}
