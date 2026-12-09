@@ -30,8 +30,8 @@ Click the agent's name in the Agent section to switch between Claude Code and Co
 
 **Settings…** in the panel (or Cmd+, while the panel is open) opens the Settings window:
 - **General:** launch at login, and replay the onboarding tour.
-- **Voice:** the voice that speaks answers. Better voices can be downloaded in System Settings › Accessibility › Spoken Content.
-- **Cursor:** whether the cursor stays on screen between questions, and whether the cursor and panel show up in screenshots, screen recordings and screen sharing.
+- **Voice:** the voice that speaks answers and its speed. Better voices can be downloaded in System Settings › Accessibility › Spoken Content.
+- **Cursor:** **Always show cursor** (off: the cursor only appears while you ask), and **Show in screen recordings**, whether the cursor and panel show up in screenshots, screen recordings and screen sharing. An open pop-up menu or tooltip may still show up in a capture.
 
 ## How it works
 
