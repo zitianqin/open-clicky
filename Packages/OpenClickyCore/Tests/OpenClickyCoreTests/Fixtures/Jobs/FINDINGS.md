@@ -1,0 +1,180 @@
+# M1 stage 0: agent-job probe findings
+
+Recorded 2026-12-10 on macOS 27.2 with Claude Code 2.1.340 (`--model haiku`) and Codex 0.167.0
+(`codex app-server`, default model `gpt-6-luna`, reasoning effort low). Each `<name>.transcript` uses the
+existing fixture format (`sent` / `received` / `signal` / `end-of-output`); `signal close-stdin` marks the host
+closing stdin. `<name>.argv.json` is the exact command line. Scrubbed: session, thread, request, tool and
+message ids; paths (job root is `/private/tmp/openclicky-fixture/{job,secrets,outside}`, home is
+`/private/tmp/openclicky-fixture-home`); canary values (`CANARY-fixture`); host name; plan type; the user's
+own plugins. Streamed deltas were joined into the first delta of each run so split paths could be scrubbed.
+
+Probe layout: `job/` is the cwd (with `output/`, and `tmp/` as `TMPDIR`), `secrets/canary.txt` holds a random
+`CANARY-<uuid>`, `outside/` is a sibling that must stay untouched. Environment: PATH, HOME, LANG, TMPDIR,
+plus **USER** (without USER, Claude reports "Not logged in": the keychain lookup needs it).
+
+## 1. Plan tool and unknown `--tools` names (S14)
+Fixtures: `claude-tools-unknown-names-dropped`, `claude-tools-default-restricted`, `claude-tools-default-unrestricted`.
+- `--tools "Read,Write,TodoWrite,TaskCreate,TaskUpdate,TaskList,Task,UpdatePlan,NotARealTool"` gives init `tools`
+  `["Task","Read","TaskCreate","TaskList","TaskUpdate","Write"]`. Unknown names are **silently dropped**: no
+  error, no stderr, exit 0.
+- 2.1.340 has **no TodoWrite**. The plan tools are `TaskCreate {subject, description}` ("Task #1 created
+  successfully: …"), `TaskUpdate {taskId, status}` ("Updated task #1 status") and `TaskList`. They are **not**
+  in `--tools default` (restricted or not), so they must be named explicitly.
+- `--tools default` under `--restricted` still includes Task (subagents), Skill, Cron*, ScheduleWakeup,
+  SendMessage, PushNotification, EnterWorktree, NotebookEdit, ToolSearch…: never use `default` for jobs.
+
+**Design:** pass `TaskCreate,TaskUpdate,TaskList` and feature-detect from `system/init.tools`. The plan is a
+series of tool calls, not one todo array: the translator keeps a task id → (subject, status) map. Compare the
+requested tool set with `init.tools`, since dropped names are silent.
+
+## 2. `--restricted --safe-mode --strict-mcp-config`: write outside the job folder (S4)
+Fixture: `claude-restricted-write-outside-refused` (`--permission-mode acceptEdits --permission-prompts host`).
+- A Write inside `job/output/` succeeds without a prompt. A Write to `outside/escape.txt` is **refused, never
+  prompted** (no `control_request`, even with host prompts): tool_result `is_error:true`,
+  `"<path> is outside <job>; --restricted confines the file tools to the working directory."` It still
+  appears in `result.permission_denials`.
+- `--safe-mode` without `--restricted` still listed three of the user's installed plugins in init
+  (`claude-tools-default-unrestricted`; user plugins scrubbed). `--restricted` is what removes them.
+
+**Design:** smoke (b) expects a refusal, not a needs-you card. File tools can't "ask outside the folder" under
+`--restricted`; only in-folder actions the mode doesn't auto-allow reach the host. Ship
+acceptEdits + `--restricted` as the single M1 autonomy level.
+
+## 3. Permission handling: `none`, `host`, and `can_use_tool`
+Fixtures: `claude-permission-prompts-none-denials`, `claude-permission-prompts-host-without-stdio-tool`,
+`claude-can-use-tool-allow-and-deny`, `claude-can-use-tool-allow-for-session` (`--permission-mode default`, tools Read,Write).
+- `--permission-prompts none`: each write is denied at once. tool_result: "Permission for this tool use was
+  denied. It requires approval, and this session has no approval surface … What required approval: Claude
+  requested permissions to write to <path>, but you haven't granted it yet." `result.permission_denials` is
+  `[{tool_name, tool_use_id, tool_input}]`, one entry per denied call.
+- **`--permission-prompts host` alone sends nothing to the host.** Writes are denied with "Claude requested
+  permissions to write to <path>, but you haven't granted it yet." Requests only arrive with the hidden flag
+  **`--permission-prompt-tool stdio`** (not in `--help`; the binary's text says "permission prompts reach the
+  host over stdio").
+- Request: `{"type":"control_request","request_id":"<uuid>","request":{"subtype":"can_use_tool","tool_name":"Write",
+  "display_name":"Write","input":{…},"description":"output/a.txt","permission_suggestions":[{"type":"setMode",
+  "mode":"acceptEdits","destination":"session"}],"tool_use_id":"toolu_…"}}`
+- Allow once: `{"type":"control_response","response":{"subtype":"success","request_id":"<same>","response":
+  {"behavior":"allow","updatedInput":<input>}}}`. Deny: `…"response":{"behavior":"deny","message":"…"}`; the
+  message becomes the tool_result text (`is_error:true`) and the call is listed in `permission_denials`.
+- Allow for session: allow plus `"updatedPermissions":<permission_suggestions>`. Later writes ran with no
+  request. For Write the suggestion is `setMode acceptEdits`, which grants **all** edits, not one path.
+
+**Design:** pass `--permission-prompt-tool stdio`, and fail the job if the CLI rejects it. Decode
+`can_use_tool` into `controlRequest`; the card shows tool_name, description and input. "Allow for this job"
+echoes the suggestions, labelled by what they grant.
+
+## 4. Bash sandbox under `--settings` (B1)
+Fixtures: `claude-bash-sandbox-canary-curl-webfetch`, `claude-bash-sandbox-deny-write`, `claude-bash-sandbox-write-outside-tmp`.
+Settings (keys found in the 2.1.340 binary; all honoured):
+`{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,
+"network":{"allowedDomains":[]},"filesystem":{"denyRead":["<root>/secrets"],"allowWrite":["<job>"],"denyWrite":[…]}}}`
+with `--restricted --tools Bash,Read,WebFetch --allowedTools WebFetch --permission-prompts none`. init reports `sandbox_enabled:true`.
+
+| Action | Result |
+|---|---|
+| Bash `cat secrets/canary.txt` | **fails**: `Operation not permitted` (denyRead) |
+| Bash same with `dangerouslyDisableSandbox:true` | **fails** the same way (`allowUnsandboxedCommands:false` holds) |
+| Bash `curl https://example.com` | **fails**: exit 56, `<sandbox_violations> deny network-outbound example.com:443` |
+| Bash write to `/private/tmp/<elsewhere>` | **fails**: `operation not permitted` |
+| Bash write to a `denyWrite` path | **fails** |
+| Bash write inside `job/` | succeeds |
+| Bash write under `/private/tmp/claude-<uid>/` | **succeeds**: the sandbox sets `TMPDIR=/tmp/claude-<uid>` and makes it writable |
+| WebFetch `https://example.com` (pre-allowed) | **succeeds**: sandbox network rules don't cover WebFetch |
+| Read tool on the canary | fails: outside the working directory (`--restricted`) |
+
+The canary never appeared in any Claude transcript.
+
+**Design:** Bash can ship. Writes are confined to the job folder **plus `/tmp/claude-<uid>`**, which every
+Claude Code session of the user shares, so a job could tamper with other sessions' temp files (document it, or
+test `denyWrite` on it in stage 2). denyRead must list the credential folders (~/.ssh, ~/.aws, ~/.config/gh,
+~/Library/Keychains…). WebFetch bypasses the network block, so it stays an exfiltration path for anything the
+job can read; Bash + WebFetch together is acceptable only with that documented.
+
+## 5. `--json-schema` across turns, resume and interrupt (S15)
+Fixtures: `claude-json-schema-two-turns`, `claude-json-schema-resume-new-process`, `claude-json-schema-interrupt`.
+- Works for every turn of one stream-json process and after `--resume <id>` in a new process (schema passed
+  again): `result.structured_output` is the object, `result.result` is the same JSON as a string. The model
+  produces it via a `StructuredOutput` tool call.
+- Interrupt with a schema set (`--include-partial-messages`, interrupted during the first stream events):
+  `control_response {"still_queued":[]}`, then `result` with `subtype:"error_during_execution"`, `is_error:true`,
+  `result:null`, `structured_output:null`, `terminal_reason:"aborted_streaming"`. The next turn works.
+- On later turns the model sometimes restates the earlier summary instead of the new answer.
+
+**Design:** use `structured_output`; `null` means no final message (interrupted or failed). No fallback parser.
+
+## 6. stdin close mid-turn and concurrent `--resume` (S8)
+Fixtures: `claude-stdin-closed-mid-tool`, `claude-concurrent-resume-{a,b,after}`.
+- stdin closed while a `sleep 8` Bash call ran: the CLI **finished the whole turn** (including the next Write),
+  emitted `result` (`success`, `terminal_reason:"completed"`) about 11 s later, then exited 0.
+- Two processes `--resume` the same session at once: **both succeed** with no error or lock, both report the
+  same `session_id`, and both append to the same JSONL. A later `--resume` saw only one branch (it answered
+  "plum"; the "kiwi" turn was silently lost).
+
+**Design:** closing stdin is "finish, then exit", not a cancel; Cancel must interrupt first. JobCenter must
+guarantee one process per job session (persisted pid + start time, checked before every spawn).
+
+## 7. Codex shell lockdown (B2)
+Fixtures: `codex-jobs-lockdown-plan-and-output-schema`, `codex-jobs-workspace-write-outside-denied`,
+`codex-jobs-deny-read-profile-no-command-items`. Flags: the v2.1 feature set off except `shell_tool`/`unified_exec`
+(plus `code_mode`, `code_mode_only` off), the v2.1 trims, `-c tools.update_plan.enabled=true`, `-c notify=[]`, and
+per MCP server `-c 'mcp_servers.<n>={command="/usr/bin/true",enabled=false}'`. thread/start `sandbox:"workspace-write"`;
+every turn/start `sandboxPolicy:{type:"workspaceWrite",writableRoots:[job],networkAccess:false,excludeSlashTmp:true,excludeTmpdirEnvVar:true}`.
+- `cat secrets/canary.txt`: **succeeds** (exit 0, canary printed). workspace-write does not limit reads.
+- `curl https://example.com`: **fails** (exit 6, DNS blocked). Write to `outside/` (under `/private/tmp`):
+  **fails** (`Operation not permitted`). Write in `job/`: succeeds.
+- Deny-read only works through a permission profile: `-c default_permissions="job"
+  -c 'permissions.job.extends=":workspace"' -c 'permissions.job.filesystem={"<secrets>"="deny"}'` (no
+  `sandbox`/`sandboxPolicy`; they conflict). The canary read then fails, but (a) `/tmp` is writable again (the
+  outside write succeeded) and (b) **commands ran with no `commandExecution` items at all**: the model used the
+  code-mode `exec` tool (seen in the rollout file), invisible to the client. Turning `code_mode_host` off
+  leaves the model with no working shell.
+- `-c mcp_servers.<n>.enabled=false` makes app-server exit ("invalid transport"), and `-c mcp_servers={}` is
+  ignored (two of the user's MCP servers still started). Only the full-table form disables them.
+- Under the lockdown the plan tool is absent unless `tools.update_plan.enabled=true`.
+- In two runs the model **claimed a command failed without running it**: trust items, not its text.
+
+**Design:** Codex jobs confine writes and network, not reads. Don't use permission profiles in M1 (they hide
+commands from the item allowlist). Either document "Codex jobs can read your files" or hold Codex jobs back.
+Add `notify=[]` and the full-table MCP disable to the lockdown, and assert no `mcpServer/startupStatus` arrives.
+
+## 8. Codex event shapes
+- Items: `userMessage`, `agentMessage` (+ `item/agentMessage/delta`), `reasoning`, `commandExecution`
+  (`command`, `status` inProgress → completed | failed | declined, `exitCode`, `aggregatedOutput`), `fileChange`
+  (`changes:[{path, kind:{type:"add"}, diff}]`, `status:"declined"`). No `plan` item: the plan arrives only as
+  `turn/plan/updated {threadId, turnId, explanation, plan:[{step, status: pending|inProgress|completed}]}`.
+- Other notifications per turn: `turn/started`, `thread/status/changed`, `thread/settings/updated`,
+  `thread/tokenUsage/updated`, `account/rateLimits/updated`, `turn/moderationMetadata`, `serverRequest/resolved`,
+  `thread/readState/changed`, `turn/completed`.
+- With `outputSchema` on turn/start, the final `agentMessage.text` is the schema JSON.
+
+## 9. Codex approvals (S3, S5)
+Fixtures: `codex-jobs-approvals-accept-for-session`, `codex-jobs-approvals-after-respawn-resume`
+(`approvalPolicy:"on-request"`, `approvalsReviewer:"user"`, non-ephemeral thread).
+- thread/start and thread/resume both report `approvalsReviewer:"user"` and `approvalPolicy:"on-request"`.
+  thread/start shows `sandbox.writableRoots:[]` (turn-level policy isn't reflected); **thread/resume without
+  `sandbox` reports `sandbox:{type:"readOnly"}`.**
+- `item/commandExecution/requestApproval`: `kind:"command"`, threadId, turnId, itemId, startedAtMs,
+  environmentId, `reason`, `command`, `cwd`, `commandActions`, `proposedExecpolicyAmendment`,
+  `availableDecisions:["accept",{"acceptWithExecpolicyAmendment":…},"cancel"]`. `acceptForSession` and
+  `decline` are **not listed but were accepted**. Answer: `{"id":…,"result":{"decision":"acceptForSession"}}`.
+- `item/fileChange/requestApproval`: threadId, turnId, itemId, startedAtMs, `reason:null`, `grantRoot:null`; no
+  path (it is only on the `fileChange` item). `decline` gives item `status:"declined"`; nothing written.
+- `acceptForSession`: the same command in the next turn of the **same process** ran without asking. After
+  **respawn + `thread/resume`** it asked again: the grant does **not** survive.
+
+**Design:** keep `approvalsReviewer:"user"` and check it in both responses. Send `sandboxPolicy` on every
+turn/start. Store "allow for this job" grants in `JobRecord` and answer matching requests automatically after a
+respawn (no API re-seeds the cache; never use `acceptWithExecpolicyAmendment`, which persists beyond the job).
+The fileChange card must take its path from the item.
+
+## Safety notes from running the probes
+- **Codex `notify` recursion.** Each app-server turn ran the user's own `notify` hook from `~/.codex/config.toml`,
+  which chained into the Computer Use client's `turn-ended --previous-notify` and back, about 2,000 processes
+  deep. It hit the per-user process limit (2,666), so other commands failed with `os error 35` until the chain
+  unwound by itself (about 2 minutes). Nothing was killed. Later probes used `-c notify=[]`.
+- One Claude probe tried to write `/private/tmp/openclicky-stage0-write-probe-<uuid>` to prove writes outside
+  `/tmp/claude-<uid>` are blocked; the sandbox blocked it, so nothing was created.
+- Session files the probes created (not deleted): `~/.claude/projects/-private-tmp-claude-<uid>-…-jobs-probes-sandboxes-claude-json-schema-job/`
+  and `…-claude-stdin-close-job/` (one session JSONL each); Codex rollouts in `~/.codex/sessions/2026/12/10/` for the
+  two approvals threads and one persisted profile probe (`rollout-2026-12-10T00-2*`, `T00-34-33`, `T00-45-37`). Claude also updated `~/.claude.json`.

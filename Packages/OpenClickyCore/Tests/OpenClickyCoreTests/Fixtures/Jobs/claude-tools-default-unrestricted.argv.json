@@ -1,0 +1,18 @@
+[
+ "claude",
+ "-p",
+ "--input-format",
+ "stream-json",
+ "--output-format",
+ "stream-json",
+ "--verbose",
+ "--model",
+ "haiku",
+ "--safe-mode",
+ "--strict-mcp-config",
+ "--tools",
+ "default",
+ "--permission-prompts",
+ "none",
+ "--no-session-persistence"
+]
