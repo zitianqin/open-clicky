@@ -1,6 +1,6 @@
 # OpenClicky
 
-OpenClicky is a small blue cursor that lives next to yours on macOS. Hold **Control + Option**, ask a question out loud, and it looks at your screen, answers in a spoken voice, and can fly over to point at the button, menu or line you need.
+OpenClicky is a small blue cursor that lives next to yours on macOS. Hold **Control + Option** (or your own shortcut), ask a question out loud, and it looks at your screen, answers in a spoken voice, and can fly over to point at the button, menu or line you need.
 
 Its brain is the agent CLI you already have on your Mac, signed in with your own account: [Claude Code](https://docs.claude.com/en/docs/claude-code) or [Codex](https://github.com/openai/codex), whichever you pick. Speech recognition and the voice run on-device. There is no OpenClicky server, account or API key.
 
@@ -30,12 +30,13 @@ Click the agent's name in the Agent section to switch between Claude Code and Co
 
 **Settings…** in the panel (or Cmd+, while the panel is open) opens the Settings window:
 - **General:** launch at login, and replay the onboarding tour.
+- **Shortcut:** the push-to-talk shortcut. Click **Record** and either press a key with modifiers (like ⇧⌘Space) or hold modifiers and let go (like ⌃⌥); Esc cancels and **Default** goes back to Control + Option. A key needs Control or Command (Option plus a key types a character, and Command plus one key is left to apps), and a modifier-only shortcut needs at least two modifiers. Shortcuts macOS or another app already uses are refused, with the reason.
 - **Voice:** the voice that speaks answers and its speed. Better voices can be downloaded in System Settings › Accessibility › Spoken Content.
 - **Cursor:** **Always show cursor** (off: the cursor only appears while you ask), and **Show in screen recordings**, whether the cursor and panel show up in screenshots, screen recordings and screen sharing. An open pop-up menu or tooltip may still show up in a capture.
 
 ## How it works
 
-1. A system-wide shortcut monitor notices Control + Option being held and starts recording.
+1. A system-wide shortcut monitor notices your push-to-talk shortcut being held and starts recording. A modifier-only shortcut is watched without blocking those keys; a shortcut with a key is a system hot key, so that key doesn't also reach the app you're in.
 2. Apple's Speech framework transcribes what you say on your Mac. If your language can't be recognised on-device, OpenClicky tells you to turn on Dictation and download your language, rather than falling back to a server.
 3. When you let go, OpenClicky takes a screenshot of each screen and sends it with your words to a long-running session of the agent you picked. Either way the agent can look and talk; it can't act on your computer.
    - **Claude Code** runs with no tools and none of your own hooks, plugins, skills, MCP servers or CLAUDE.md files (admin-managed policy and plugins still apply), and no session saved to disk.

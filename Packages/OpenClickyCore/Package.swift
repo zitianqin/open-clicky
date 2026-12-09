@@ -3,8 +3,8 @@
 import PackageDescription
 
 // OpenClickyCore holds OpenClicky's non-UI agent logic: child-process I/O, executable
-// discovery, the Claude Code and Codex harnesses, the wire-protocol parsers and the
-// spoken-sentence chunker. The app target depends on it; `swift test` runs its tests
+// discovery, the Claude Code and Codex harnesses, the wire-protocol parsers, the
+// spoken-sentence chunker and the push-to-talk shortcut model. The app target depends on it; `swift test` runs its tests
 // without launching the app.
 let package = Package(
     name: "OpenClickyCore",

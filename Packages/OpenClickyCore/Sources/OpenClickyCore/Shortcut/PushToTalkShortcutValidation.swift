@@ -1,0 +1,99 @@
+import Carbon.HIToolbox
+import Foundation
+
+// A keyboard shortcut macOS itself uses (Spotlight's ⌘Space, the screenshot keys, Mission
+// Control and so on), as `CopySymbolicHotKeys` lists it.
+public struct SystemKeyboardShortcut: Equatable, Sendable {
+    public let keyCode: UInt16
+    public let modifierKeys: Set<PushToTalkModifierKey>
+
+    public init(keyCode: UInt16, modifierKeys: Set<PushToTalkModifierKey>) {
+        self.keyCode = keyCode
+        self.modifierKeys = modifierKeys
+    }
+
+    // The enabled shortcuts in `CopySymbolicHotKeys`'s dictionaries. Disabled ones are
+    // free to use, and entries with no key (key code 0xFFFF) are actions the user hasn't
+    // given a shortcut. Fn and other bits macOS adds to arrow and function keys are dropped,
+    // since a push-to-talk shortcut never includes them.
+    public static func enabledShortcuts(fromSymbolicHotKeyDictionaries symbolicHotKeyDictionaries: [[String: Any]]) -> [SystemKeyboardShortcut] {
+        symbolicHotKeyDictionaries.compactMap { symbolicHotKeyDictionary in
+            guard (symbolicHotKeyDictionary[kHISymbolicHotKeyEnabled as String] as? Bool) == true,
+                  let keyCodeNumber = symbolicHotKeyDictionary[kHISymbolicHotKeyCode as String] as? NSNumber,
+                  let carbonModifiersNumber = symbolicHotKeyDictionary[kHISymbolicHotKeyModifiers as String] as? NSNumber,
+                  keyCodeNumber.intValue != Int(UInt16.max) else {
+                return nil
+            }
+            return SystemKeyboardShortcut(
+                keyCode: keyCodeNumber.uint16Value,
+                modifierKeys: PushToTalkModifierKey.modifierKeys(carbonModifiers: carbonModifiersNumber.uint32Value)
+            )
+        }
+    }
+}
+
+// Why a shortcut can't be push-to-talk. The previous shortcut stays in place.
+public enum PushToTalkShortcutRejection: Error, Equatable, Sendable {
+    // A bare key, Shift plus a key, or Option (with or without Shift) plus a key: that's
+    // typing. Option plus a key types a character on a Mac (⌥Space is a non-breaking space,
+    // ⌥L is @ on a German layout), and the exclusive hot key would take it from every app.
+    case keyNeedsControlOrCommand
+    // Command plus one key is the territory of every app's menus (⌘C, ⌘V, ⌘S). The hot key
+    // would take it away from all of them.
+    case commandWithOnlyOneKeyIsAnAppShortcut
+    // A single held modifier is part of ordinary typing and of every shortcut that uses it.
+    case modifierOnlyNeedsTwoModifiers
+    // An enabled macOS shortcut, from `CopySymbolicHotKeys`. macOS would act on it first.
+    case usedByMacOS
+    // Another app registered the same Carbon hot key exclusively (`eventHotKeyExistsErr`).
+    // Apps that register without exclusivity can't be detected.
+    case usedByAnotherApp
+    // `RegisterEventHotKey` failed for another reason.
+    case hotKeyRegistrationFailed(status: Int32)
+
+    // One line for the settings window, saying what's wrong and, where it helps, what to do.
+    public var explanation: String {
+        switch self {
+        case .keyNeedsControlOrCommand:
+            return "Add Control or Command, so typing can't trigger it."
+        case .commandWithOnlyOneKeyIsAnAppShortcut:
+            return "Command plus one key belongs to apps (like ⌘C). Add another modifier."
+        case .modifierOnlyNeedsTwoModifiers:
+            return "Hold at least two modifier keys, or add a key."
+        case .usedByMacOS:
+            return "macOS already uses this shortcut."
+        case .usedByAnotherApp:
+            return "Another app already uses this shortcut."
+        case .hotKeyRegistrationFailed(let status):
+            return "macOS refused this shortcut (error \(status))."
+        }
+    }
+}
+
+extension PushToTalkShortcut {
+    // Checks the rules that don't need to register anything: whether macOS already uses
+    // the shortcut (checked first, because "macOS uses ⌘Space" says more than "⌘ plus one
+    // key belongs to apps"), then its shape. The app checks other apps separately, by
+    // trying to register the hot key. Returns nil if the shortcut is fine.
+    public func rejection(systemKeyboardShortcuts: [SystemKeyboardShortcut]) -> PushToTalkShortcutRejection? {
+        if let keyCode, systemKeyboardShortcuts.contains(SystemKeyboardShortcut(keyCode: keyCode, modifierKeys: modifierKeys)) {
+            return .usedByMacOS
+        }
+        return shapeRejection
+    }
+
+    // The rules about the keys themselves. Also used to refuse a saved shortcut that's
+    // been edited by hand into something unusable.
+    public var shapeRejection: PushToTalkShortcutRejection? {
+        guard !isModifierOnly else {
+            return modifierKeys.count >= 2 ? nil : .modifierOnlyNeedsTwoModifiers
+        }
+        if modifierKeys.isDisjoint(with: [.control, .command]) {
+            return .keyNeedsControlOrCommand
+        }
+        if modifierKeys == [.command] {
+            return .commandWithOnlyOneKeyIsAnAppShortcut
+        }
+        return nil
+    }
+}

@@ -25,10 +25,14 @@ import SwiftUI
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let companionManager: CompanionManager
     private let launchAtLoginManager = LaunchAtLoginManager()
+    private let pushToTalkShortcutRecorder: PushToTalkShortcutRecorder
     private var settingsWindow: NSWindow?
 
     init(companionManager: CompanionManager) {
         self.companionManager = companionManager
+        self.pushToTalkShortcutRecorder = PushToTalkShortcutRecorder(
+            globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor
+        )
         super.init()
     }
 
@@ -75,11 +79,24 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         launchAtLoginManager.refreshRegistrationStatus()
     }
 
+    /// A shortcut recording only captures keys while this window is key, so
+    /// it ends when the window loses focus or closes (for example when the
+    /// menu bar panel opens), rather than leaving push-to-talk switched off.
+    func windowDidResignKey(_ notification: Notification) {
+        pushToTalkShortcutRecorder.cancelRecording()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        pushToTalkShortcutRecorder.cancelRecording()
+    }
+
     private func makeSettingsWindow() -> NSWindow {
         let settingsView = SettingsView(
             companionManager: companionManager,
             launchAtLoginManager: launchAtLoginManager,
             localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
+            globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor,
+            pushToTalkShortcutRecorder: pushToTalkShortcutRecorder,
             replayOnboarding: { [weak self] in
                 self?.replayOnboardingAndCloseSettingsWindow()
             }

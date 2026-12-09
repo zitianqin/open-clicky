@@ -9,6 +9,7 @@
 //
 
 import AVFoundation
+import OpenClickyCore
 import Speech
 import SwiftUI
 
@@ -114,10 +115,7 @@ struct CompanionPanelView: View {
     @ViewBuilder
     private var permissionsCopySection: some View {
         if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-            Text("Hold Control+Option to talk.")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(DS.Colors.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            PushToTalkShortcutHint(globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor)
         } else if companionManager.allPermissionsGranted {
             Text("You're all set. Hit Start to meet OpenClicky.")
                 .font(.system(size: 12, weight: .medium))
@@ -499,5 +497,21 @@ private struct PanelFooterButton: View {
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
         .pointerCursor()
+    }
+}
+
+/// "Hold ⌃⌥ to talk.", naming the user's current shortcut. Its own view so
+/// it re-renders when the shortcut changes in Settings (the panel observes
+/// CompanionManager, which doesn't republish the monitor's changes).
+private struct PushToTalkShortcutHint: View {
+    @ObservedObject var globalPushToTalkShortcutMonitor: GlobalPushToTalkShortcutMonitor
+
+    var body: some View {
+        let pushToTalkShortcut = globalPushToTalkShortcutMonitor.pushToTalkShortcut
+        Text("Hold \(pushToTalkShortcut.displayTextForCurrentKeyboardLayout) to talk.")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundColor(DS.Colors.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("Hold \(pushToTalkShortcut.spokenTextForCurrentKeyboardLayout) to talk.")
     }
 }
