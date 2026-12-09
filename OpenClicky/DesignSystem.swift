@@ -1,6 +1,6 @@
 //
 //  DesignSystem.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Design tokens (colors, corner radii) and the shared pointer-cursor
 //  modifier. All UI references these instead of hard-coded values.

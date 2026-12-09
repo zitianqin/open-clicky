@@ -1,6 +1,6 @@
 //
 //  OverlayWindow.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  System-wide transparent overlay window for blue glowing cursor.
 //  One OverlayWindow is created per screen so the cursor buddy
@@ -170,7 +170,7 @@ struct BlueCursorView: View {
     private let onboardingVideoPlayerWidth: CGFloat = 330
     private let onboardingVideoPlayerHeight: CGFloat = 186
 
-    private let fullWelcomeMessage = "hey! i'm clicky"
+    private let fullWelcomeMessage = "hey! i'm openclicky"
 
     private let navigationPointerPhrases = [
         "right here!",

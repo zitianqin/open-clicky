@@ -119,11 +119,11 @@ The Worker URL lives in one place: `workerBaseURL` in `CompanionManager.swift`. 
 ### 4. Open in Xcode and run
 
 ```bash
-open leanring-buddy.xcodeproj
+open OpenClicky.xcodeproj
 ```
 
 In Xcode:
-1. Select the `leanring-buddy` scheme (yes, the typo is intentional, long story)
+1. Select the `OpenClicky` scheme
 2. Set your signing team under Signing & Capabilities
 3. Hit **Cmd + R** to build and run
 
@@ -145,7 +145,7 @@ If you want the full technical breakdown, read `CLAUDE.md`. But here's the short
 ## Project structure
 
 ```
-leanring-buddy/          # Swift source (yes, the typo stays)
+OpenClicky/              # Swift source
   CompanionManager.swift    # Central state machine
   CompanionPanelView.swift  # Menu bar panel UI
   ClaudeAPI.swift           # Claude streaming client

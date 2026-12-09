@@ -1,6 +1,6 @@
 //
 //  BuddyDictationManager.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Push-to-talk dictation manager.
 //  Captures microphone audio with AVAudioEngine, routes it into the active

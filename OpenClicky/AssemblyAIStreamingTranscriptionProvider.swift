@@ -1,6 +1,6 @@
 //
 //  AssemblyAIStreamingTranscriptionProvider.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Streaming AI transcription provider backed by AssemblyAI's websocket API.
 //
@@ -158,8 +158,8 @@ private final class AssemblyAIStreamingTranscriptionSession: NSObject, BuddyStre
     private let onFinalTranscriptReady: (String) -> Void
     private let onError: (Error) -> Void
 
-    private let stateQueue = DispatchQueue(label: "com.learningbuddy.assemblyai.state")
-    private let sendQueue = DispatchQueue(label: "com.learningbuddy.assemblyai.send")
+    private let stateQueue = DispatchQueue(label: "com.openclicky.assemblyai.state")
+    private let sendQueue = DispatchQueue(label: "com.openclicky.assemblyai.send")
     private let audioPCM16Converter = BuddyPCM16AudioConverter(targetSampleRate: targetSampleRate)
     private let urlSession: URLSession
 

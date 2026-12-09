@@ -1,6 +1,6 @@
 //
 //  ClickyAnalytics.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Centralized PostHog analytics wrapper. All event names and properties
 //  are defined here so instrumentation is consistent and easy to audit.

@@ -1,13 +1,13 @@
 //
-//  leanring_buddyUITestsLaunchTests.swift
-//  leanring-buddyUITests
+//  OpenClickyUITestsLaunchTests.swift
+//  OpenClickyUITests
 //
 //  Created by thorfinn on 3/2/26.
 //
 
 import XCTest
 
-final class leanring_buddyUITestsLaunchTests: XCTestCase {
+final class OpenClickyUITestsLaunchTests: XCTestCase {
 
     override class var runsForEachTargetApplicationUIConfiguration: Bool {
         true

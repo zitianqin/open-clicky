@@ -1,6 +1,6 @@
 //
 //  BuddyTranscriptionProvider.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Shared protocol surface for voice transcription backends.
 //

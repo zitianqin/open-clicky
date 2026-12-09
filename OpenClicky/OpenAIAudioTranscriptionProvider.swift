@@ -1,6 +1,6 @@
 //
 //  OpenAIAudioTranscriptionProvider.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  AI transcription provider backed by OpenAI's audio transcription API.
 //
@@ -86,7 +86,7 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
     private let onFinalTranscriptReady: (String) -> Void
     private let onError: (Error) -> Void
 
-    private let stateQueue = DispatchQueue(label: "com.learningbuddy.openai.transcription")
+    private let stateQueue = DispatchQueue(label: "com.openclicky.openai.transcription")
     private let audioPCM16Converter = BuddyPCM16AudioConverter(
         targetSampleRate: Double(targetSampleRate)
     )

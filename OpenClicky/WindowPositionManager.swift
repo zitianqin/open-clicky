@@ -1,6 +1,6 @@
 //
 //  WindowPositionManager.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Accessibility and Screen Recording permission helpers.
 //

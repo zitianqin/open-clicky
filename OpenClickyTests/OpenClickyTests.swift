@@ -1,14 +1,15 @@
 //
-//  leanring_buddyTests.swift
-//  leanring-buddyTests
+//  OpenClickyTests.swift
+//  OpenClickyTests
 //
 //  Created by thorfinn on 3/2/26.
 //
 
 import Testing
-@testable import leanring_buddy
+@testable import OpenClicky
 
-struct leanring_buddyTests {
+@MainActor
+struct OpenClickyTests {
 
     @Test func firstPermissionRequestUsesSystemPromptOnly() async throws {
         let presentationDestination = WindowPositionManager.permissionRequestPresentationDestination(

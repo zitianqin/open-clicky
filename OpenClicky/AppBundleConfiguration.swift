@@ -1,6 +1,6 @@
 //
 //  AppBundleConfiguration.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Shared helper for reading runtime configuration from the built app bundle.
 //

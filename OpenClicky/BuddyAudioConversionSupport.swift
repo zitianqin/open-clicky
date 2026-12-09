@@ -1,6 +1,6 @@
 //
 //  BuddyAudioConversionSupport.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Shared audio conversion helpers for voice transcription providers.
 //

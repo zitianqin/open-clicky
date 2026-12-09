@@ -1,6 +1,6 @@
 //
 //  ElevenLabsTTSClient.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Fetches text-to-speech audio from ElevenLabs (via the Worker proxy) and
 //  plays it through the system audio output. Downloads the complete MP3

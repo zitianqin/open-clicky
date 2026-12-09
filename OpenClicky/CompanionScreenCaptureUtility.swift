@@ -1,6 +1,6 @@
 //
 //  CompanionScreenCaptureUtility.swift
-//  leanring-buddy
+//  OpenClicky
 //
 //  Screenshot capture for the companion voice flow. Captures every connected
 //  display (cursor screen first) for Claude to see alongside the transcript.
