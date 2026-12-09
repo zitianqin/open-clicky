@@ -26,7 +26,12 @@ Updating a build that isn't notarized (signed ad hoc) loses its permissions, bec
 2. Select the **OpenClicky** scheme, choose your signing team, and press **Cmd+R**.
 3. Click the triangle in the menu bar. Grant the permissions the panel asks for (Microphone, Speech Recognition, Accessibility, Screen Recording, Screen Content), check that the Agent section says **Ready**, then press **Start**.
 
-Click the agent's name in the Agent section to switch between Claude Code and Codex. The section also shows how the agent is signed in (for example Claude subscription or ChatGPT), lets you pick any model that agent offers (each agent remembers its own pick; older and hidden ones are under More models), and lets you choose the voice. Better voices can be downloaded in System Settings › Accessibility › Spoken Content.
+Click the agent's name in the Agent section to switch between Claude Code and Codex. The section also shows how the agent is signed in (for example Claude subscription or ChatGPT) and lets you pick any model that agent offers (each agent remembers its own pick; older and hidden ones are under More models).
+
+**Settings…** in the panel (or Cmd+, while the panel is open) opens the Settings window:
+- **General:** launch at login, and replay the onboarding tour.
+- **Voice:** the voice that speaks answers. Better voices can be downloaded in System Settings › Accessibility › Spoken Content.
+- **Cursor:** whether the cursor stays on screen between questions, and whether the cursor and panel show up in screenshots, screen recordings and screen sharing.
 
 ## How it works
 
