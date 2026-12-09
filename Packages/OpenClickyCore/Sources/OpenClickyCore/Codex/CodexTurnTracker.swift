@@ -13,6 +13,13 @@
 //   tool call) is declined, the turn is interrupted, and its caller gets
 //   `AgentTurnError.forbiddenAgentActivity`. This check is OpenClicky's guarantee; the
 //   lockdown flags only make it unlikely to trigger.
+// - Sub-agents. Anything Codex reports for a thread other than OpenClicky's is a
+//   sub-agent the model started (no flag turns `spawn_agent` off on 0.167.0): that
+//   thread's turn is interrupted and the running turn fails the same way.
+// - Discarding the thread. After any forbidden activity the thread's context may hold
+//   a tool's output, and a sub-agent may still be running, so no further turn starts
+//   on it: `discardThread` asks for a fresh process and thread, re-seeded from the
+//   conversation so far (which never includes a stopped turn).
 struct CodexTurnTracker: Sendable {
     enum Action: Sendable, Equatable {
         // Send this turn's `turn/start`, then report the answer through
@@ -22,8 +29,13 @@ struct CodexTurnTracker: Sendable {
         // hasn't answered `turn/start` yet; the action is repeated with the id once it
         // has. Either way, wait for the turn's `turn/completed`.
         case interruptRunningTurn(AgentTurnID, codexTurnID: String?)
-        // A turn that isn't the running one did something forbidden; stop it too.
-        case interruptUnrecognizedCodexTurn(codexTurnID: String)
+        // A turn that isn't the running one (an earlier turn, or a sub-agent's turn in
+        // another thread) did something forbidden; stop it too.
+        case interruptOtherCodexTurn(codexThreadID: String, codexTurnID: String)
+        // Forbidden activity happened, so the thread must not run another turn: replace
+        // the process (and with it the thread and any sub-agents) once no turn is
+        // running. Turn starts are already suspended until the replacement is ready.
+        case discardThread
         // Answer a request Codex made of us with a refusal.
         case declineServerRequest(CodexRequestID)
         case deliverTextDelta(AgentTurnID, String)
@@ -43,6 +55,8 @@ struct CodexTurnTracker: Sendable {
     }
 
     private var turnScheduler = AgentTurnScheduler()
+    // OpenClicky's thread on the current process, once `thread/start` has answered.
+    private var currentCodexThreadID: String?
     // Set exactly while `turnScheduler` has a running turn.
     private var runningCodexTurn: RunningCodexTurn?
     // From the latest `account/rateLimits/updated`: non-nil while the account is over
@@ -55,6 +69,17 @@ struct CodexTurnTracker: Sendable {
 
     var isRunningTurnCallerWaiting: Bool {
         turnScheduler.runningTurn?.isCallerWaitingForTerminalEvent == true
+    }
+
+    // MARK: - Threads
+
+    mutating func threadStarted(codexThreadID: String) {
+        currentCodexThreadID = codexThreadID
+    }
+
+    // The process is being replaced; its thread's events no longer matter.
+    mutating func threadDiscarded() {
+        currentCodexThreadID = nil
     }
 
     // MARK: - Turn slots
@@ -113,14 +138,20 @@ struct CodexTurnTracker: Sendable {
         return [callerResolution].compactMap { $0 } + [.runningTurnEnded] + finishedTurn.followUpActions
     }
 
-    mutating func receiveServerRequest(id requestID: CodexRequestID, method: String, codexTurnID: String?) -> [Action] {
+    mutating func receiveServerRequest(id requestID: CodexRequestID, method: String, scope: CodexMessageScope) -> [Action] {
         [.declineServerRequest(requestID)] + stopForbiddenActivity(
             description: "Codex asked to \(method), which OpenClicky doesn't allow, so the request was stopped",
-            codexTurnID: codexTurnID
+            scope: scope
         )
     }
 
-    mutating func receive(_ notification: CodexServerNotification) -> [Action] {
+    mutating func receive(_ notification: CodexServerNotification, scope: CodexMessageScope) -> [Action] {
+        if isInOtherThread(scope) {
+            return stopForbiddenActivity(
+                description: "Codex started a sub-agent, which OpenClicky doesn't allow, so the request was stopped",
+                scope: scope
+            )
+        }
         switch notification {
         case .agentMessageDelta(let codexTurnID, let delta):
             guard var answeringTurn = runningCodexTurn, answeringTurn.codexTurnID == codexTurnID else { return [] }
@@ -129,24 +160,30 @@ struct CodexTurnTracker: Sendable {
             guard isRunningTurnCallerWaiting else { return [] }
             return [.deliverTextDelta(answeringTurn.agentTurnID, delta)]
         case .itemLifecycle(let codexTurnID, let itemType):
-            return enforceAllowedItemType(itemType, codexTurnID: codexTurnID)
+            return enforceAllowedItemType(itemType, scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: codexTurnID))
         case .itemActivity(let codexTurnID, let itemType):
-            return enforceAllowedItemType(itemType, codexTurnID: codexTurnID)
+            return enforceAllowedItemType(itemType, scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: codexTurnID))
         case .unreadableItemNotification(let method):
             return stopForbiddenActivity(
                 description: "Codex sent an item event OpenClicky couldn't read (\(method)), so the request was stopped to be safe",
-                codexTurnID: nil
+                scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: nil)
             )
         case .turnCompleted(let completedTurn):
             guard let finishingTurn = runningCodexTurn, finishingTurn.codexTurnID == completedTurn.id else {
                 // A turn we already gave up on, or one we never started.
                 return []
             }
+            let forbiddenItemType = completedTurn.items.first { !$0.type.isAllowedInOpenClickyTurns }?.type
+            if forbiddenItemType != nil {
+                // Keeps the pending turn off this thread (see `discardThread`).
+                turnScheduler.suspendTurnStarts()
+            }
             let finishedTurn = finishRunningTurn()
             let callerResolution = finishedTurn.agentTurnIDToAnswer.map { agentTurnIDToAnswer in
-                resolution(of: completedTurn, agentTurnID: agentTurnIDToAnswer, streamedText: finishingTurn.streamedText)
+                resolution(of: completedTurn, forbiddenItemType: forbiddenItemType, agentTurnID: agentTurnIDToAnswer, streamedText: finishingTurn.streamedText)
             }
-            return [callerResolution].compactMap { $0 } + [.runningTurnEnded] + finishedTurn.followUpActions
+            let threadActions: [Action] = forbiddenItemType == nil ? [] : [.discardThread]
+            return [callerResolution].compactMap { $0 } + threadActions + [.runningTurnEnded] + finishedTurn.followUpActions
         case .rateLimitsUpdated(let rateLimitSnapshot):
             latestRateLimitReachedType = rateLimitSnapshot.rateLimitReachedType
             return []
@@ -157,34 +194,55 @@ struct CodexTurnTracker: Sendable {
 
     // MARK: - Internals
 
-    private mutating func enforceAllowedItemType(_ itemType: CodexThreadItemType, codexTurnID: String?) -> [Action] {
+    // Whether a message belongs to a thread other than OpenClicky's. Before
+    // `thread/start` has answered there is no thread of ours to compare with, and no
+    // turn can be running.
+    private func isInOtherThread(_ scope: CodexMessageScope) -> Bool {
+        guard let currentCodexThreadID, let messageCodexThreadID = scope.codexThreadID else { return false }
+        return messageCodexThreadID != currentCodexThreadID
+    }
+
+    private mutating func enforceAllowedItemType(_ itemType: CodexThreadItemType, scope: CodexMessageScope) -> [Action] {
         guard !itemType.isAllowedInOpenClickyTurns else { return [] }
         return stopForbiddenActivity(
             description: "Codex tried to use a tool (\(itemType)), which OpenClicky doesn't allow, so the request was stopped",
-            codexTurnID: codexTurnID
+            scope: scope
         )
     }
 
-    // Interrupts the turn the forbidden activity belongs to and fails its caller.
-    // Activity without a turn id is pinned on the running turn.
-    private mutating func stopForbiddenActivity(description: String, codexTurnID: String?) -> [Action] {
-        let belongsToRunningTurn = runningCodexTurn != nil && (codexTurnID == nil || runningCodexTurn?.codexTurnID == codexTurnID)
-        if belongsToRunningTurn {
-            // Returns nothing when the caller was already answered and the interrupt
-            // already sent (an earlier violation, a cancel or a stall).
-            return translate(turnScheduler.abandonRunningTurn(failingWith: .forbiddenAgentActivity(description: description)))
+    // Interrupts the turn the forbidden activity belongs to, fails the running turn's
+    // caller when the activity is its own or a sub-agent's, and discards the thread.
+    // Activity in OpenClicky's thread without a turn id is pinned on the running turn;
+    // with no turn running it has acted on nothing (a request is only declined).
+    private mutating func stopForbiddenActivity(description: String, scope: CodexMessageScope) -> [Action] {
+        let isSubAgentActivity = isInOtherThread(scope)
+        let belongsToRunningTurn = !isSubAgentActivity
+            && runningCodexTurn != nil
+            && (scope.codexTurnID == nil || runningCodexTurn?.codexTurnID == scope.codexTurnID)
+        var otherTurnToInterrupt: Action?
+        if !belongsToRunningTurn,
+           let codexTurnID = scope.codexTurnID,
+           let codexThreadID = scope.codexThreadID ?? currentCodexThreadID {
+            otherTurnToInterrupt = .interruptOtherCodexTurn(codexThreadID: codexThreadID, codexTurnID: codexTurnID)
         }
-        if let codexTurnID {
-            return [.interruptUnrecognizedCodexTurn(codexTurnID: codexTurnID)]
+        guard belongsToRunningTurn || isSubAgentActivity || otherTurnToInterrupt != nil else { return [] }
+
+        // Nothing more starts on this thread (see `discardThread`).
+        turnScheduler.suspendTurnStarts()
+        var actions = [otherTurnToInterrupt].compactMap { $0 }
+        if belongsToRunningTurn || isSubAgentActivity {
+            // Returns nothing when no turn is running, or when its caller was already
+            // answered and the interrupt already sent (an earlier violation, a cancel
+            // or a stall).
+            actions += translate(turnScheduler.abandonRunningTurn(failingWith: .forbiddenAgentActivity(description: description)))
         }
-        // No turn is running, so there is nothing to stop; the request (if any) is declined.
-        return []
+        return actions + [.discardThread]
     }
 
-    private func resolution(of completedTurn: CodexTurn, agentTurnID: AgentTurnID, streamedText: String) -> Action {
-        if let forbiddenItem = completedTurn.items.first(where: { !$0.type.isAllowedInOpenClickyTurns }) {
+    private func resolution(of completedTurn: CodexTurn, forbiddenItemType: CodexThreadItemType?, agentTurnID: AgentTurnID, streamedText: String) -> Action {
+        if let forbiddenItemType {
             return .resolveTurnWithoutResult(agentTurnID, .failed(.forbiddenAgentActivity(
-                description: "Codex used a tool (\(forbiddenItem.type)), which OpenClicky doesn't allow, so its answer was discarded"
+                description: "Codex used a tool (\(forbiddenItemType)), which OpenClicky doesn't allow, so its answer was discarded"
             )))
         }
         switch completedTurn.status {

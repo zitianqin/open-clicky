@@ -10,7 +10,9 @@ public struct AgentModelOption: Sendable, Equatable, Hashable, Identifiable {
     // OpenClicky lists under "More models".
     public let isOverflow: Bool
     // The model the agent runs when none is chosen, so choosing it is the same as
-    // choosing nothing. At most one option has it.
+    // choosing nothing. Set only once the agent has said which model that really is
+    // (a guess could run a different model than the one picked), so possibly on no
+    // option; never on more than one.
     public let isDefault: Bool
 
     public var id: String { value }

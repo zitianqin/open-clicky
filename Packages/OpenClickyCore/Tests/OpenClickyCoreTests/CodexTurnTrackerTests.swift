@@ -6,12 +6,15 @@ struct CodexTurnTrackerTests {
     private let firstTurnID = AgentTurnID(rawValue: 1)
     private let secondTurnID = AgentTurnID(rawValue: 2)
     private let codexTurnID = "codex-turn-1"
+    // The thread `trackerWithAcceptedTurn` runs its turn in ("t" in the lines below).
+    private let codexThreadID = "t"
 
-    private func notification(_ line: String) throws -> CodexServerNotification {
-        guard case .notification(let notification) = try CodexIncomingMessage.decode(line: line) else {
+    // Feeds one notification line to the tracker the way `CodexHarness` does.
+    private func receive(_ line: String, into turnTracker: inout CodexTurnTracker) throws -> [CodexTurnTracker.Action] {
+        guard case .notification(let notification, let scope) = try CodexIncomingMessage.decode(line: line) else {
             throw CocoaError(.coderInvalidValue)
         }
-        return notification
+        return turnTracker.receive(notification, scope: scope)
     }
 
     private func isForbiddenActivityFailure(_ action: CodexTurnTracker.Action, of agentTurnID: AgentTurnID) -> Bool {
@@ -22,6 +25,7 @@ struct CodexTurnTrackerTests {
     // A tracker whose first turn is running and known to Codex as `codexTurnID`.
     private func trackerWithAcceptedTurn() -> CodexTurnTracker {
         var turnTracker = CodexTurnTracker()
+        turnTracker.threadStarted(codexThreadID: codexThreadID)
         _ = turnTracker.resumeTurnStarts()
         #expect(turnTracker.submit(firstTurnID) == [.startTurn(firstTurnID)])
         #expect(turnTracker.turnStartAccepted(agentTurnID: firstTurnID, codexTurnID: codexTurnID).isEmpty)
@@ -122,13 +126,15 @@ struct CodexTurnTrackerTests {
             }
         }
         let forbiddenItemActions = try #require(actionsAtForbiddenItem)
-        #expect(forbiddenItemActions.count == 2)
+        #expect(forbiddenItemActions.count == 3)
         guard case .interruptRunningTurn(firstTurnID, let interruptedCodexTurnID?) = forbiddenItemActions.first else {
             Issue.record("The forbidden item should interrupt the running turn first")
             return
         }
         #expect(!interruptedCodexTurnID.isEmpty)
         #expect(isForbiddenActivityFailure(forbiddenItemActions[1], of: firstTurnID))
+        // The thread may now hold the command's output, so it is replaced.
+        #expect(forbiddenItemActions[2] == .discardThread)
         #expect(replay.completedAnswers.isEmpty)
         // The interrupted turn's completion then frees the slot without answering anyone.
         #expect(replay.actions.last == .runningTurnEnded)
@@ -151,16 +157,25 @@ struct CodexTurnTrackerTests {
 
     @Test func serverRequestFailsAndInterruptsTheRunningTurn() throws {
         var turnTracker = trackerWithAcceptedTurn()
-        let actions = turnTracker.receiveServerRequest(id: .text("request-7"), method: "item/tool/call", codexTurnID: codexTurnID)
-        #expect(actions.count == 3)
+        let actions = turnTracker.receiveServerRequest(
+            id: .text("request-7"),
+            method: "item/tool/call",
+            scope: CodexMessageScope(codexThreadID: codexThreadID, codexTurnID: codexTurnID)
+        )
+        #expect(actions.count == 4)
         #expect(actions.first == .declineServerRequest(.text("request-7")))
         #expect(actions.dropFirst().first == .interruptRunningTurn(firstTurnID, codexTurnID: codexTurnID))
         #expect(isForbiddenActivityFailure(actions[2], of: firstTurnID))
+        #expect(actions[3] == .discardThread)
     }
 
     @Test func serverRequestWithNoTurnRunningIsOnlyDeclined() {
         var turnTracker = CodexTurnTracker()
-        #expect(turnTracker.receiveServerRequest(id: .number(3), method: "account/chatgptAuthTokens/refresh", codexTurnID: nil) == [.declineServerRequest(.number(3))])
+        #expect(turnTracker.receiveServerRequest(
+            id: .number(3),
+            method: "account/chatgptAuthTokens/refresh",
+            scope: CodexMessageScope(codexThreadID: nil, codexTurnID: nil)
+        ) == [.declineServerRequest(.number(3))])
     }
 
     @Test(arguments: [
@@ -172,24 +187,74 @@ struct CodexTurnTrackerTests {
     ])
     func forbiddenOrUnreadableItemEventsFailAndInterruptTheTurn(line: String) throws {
         var turnTracker = trackerWithAcceptedTurn()
-        let actions = turnTracker.receive(try notification(line))
+        let actions = try receive(line, into: &turnTracker)
         #expect(actions.first == .interruptRunningTurn(firstTurnID, codexTurnID: codexTurnID))
-        #expect(actions.count == 2 && isForbiddenActivityFailure(actions[1], of: firstTurnID))
-        // A second violation in the same turn sends nothing more.
-        #expect(turnTracker.receive(try notification(line)).isEmpty)
+        #expect(actions.count == 3 && isForbiddenActivityFailure(actions[1], of: firstTurnID))
+        #expect(actions[2] == .discardThread)
+        // A second violation in the same turn interrupts and answers nobody again.
+        #expect(try receive(line, into: &turnTracker) == [.discardThread])
+    }
+
+    // Regression: no flag turns `spawn_agent` off (measured on 0.167.0, a turn asked to
+    // spawn a sub-agent did). Anything from the child thread interrupts the child's turn
+    // in its own thread, fails the running turn and discards the thread.
+    @Test func subAgentActivityInterruptsTheChildThreadAndFailsTheTurn() throws {
+        var turnTracker = trackerWithAcceptedTurn()
+        _ = turnTracker.submit(secondTurnID)
+        let actions = try receive(
+            #"{"method":"turn/started","params":{"threadId":"child-thread","turn":{"id":"child-turn","items":[],"status":"inProgress","error":null}}}"#,
+            into: &turnTracker
+        )
+        #expect(actions.count == 4)
+        #expect(actions[0] == .interruptOtherCodexTurn(codexThreadID: "child-thread", codexTurnID: "child-turn"))
+        #expect(actions[1] == .interruptRunningTurn(firstTurnID, codexTurnID: codexTurnID))
+        #expect(isForbiddenActivityFailure(actions[2], of: firstTurnID))
+        #expect(actions[3] == .discardThread)
+
+        // A child item event, even an allowed type, still counts.
+        #expect(try receive(
+            #"{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m"},"threadId":"child-thread","turnId":"child-turn"}}"#,
+            into: &turnTracker
+        ) == [.interruptOtherCodexTurn(codexThreadID: "child-thread", codexTurnID: "child-turn"), .discardThread])
+
+        // The running turn's own completion frees its slot, but the waiting turn stays
+        // back for the fresh thread.
+        #expect(try receive(
+            #"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"codex-turn-1","items":[],"status":"interrupted","error":null}}}"#,
+            into: &turnTracker
+        ) == [.runningTurnEnded])
+        turnTracker.threadDiscarded()
+        turnTracker.threadStarted(codexThreadID: "fresh-thread")
+        #expect(turnTracker.resumeTurnStarts() == [.startTurn(secondTurnID)])
+    }
+
+    // A child thread's own start, before it names a turn, can't be interrupted by turn;
+    // the running turn still fails and the thread (with the child) is discarded.
+    @Test func subAgentThreadWithoutATurnStillFailsTheTurn() throws {
+        var turnTracker = trackerWithAcceptedTurn()
+        let actions = try receive(
+            #"{"method":"thread/status/changed","params":{"threadId":"child-thread","status":{"type":"active","activeFlags":[]}}}"#,
+            into: &turnTracker
+        )
+        #expect(actions.count == 3)
+        #expect(actions[0] == .interruptRunningTurn(firstTurnID, codexTurnID: codexTurnID))
+        #expect(isForbiddenActivityFailure(actions[1], of: firstTurnID))
+        #expect(actions[2] == .discardThread)
     }
 
     @Test func allowedItemEventsPass() throws {
         var turnTracker = trackerWithAcceptedTurn()
-        #expect(turnTracker.receive(try notification(#"{"method":"item/started","params":{"item":{"type":"reasoning","id":"r","summary":[],"content":[]},"threadId":"t","turnId":"codex-turn-1","startedAtMs":0}}"#)).isEmpty)
-        #expect(turnTracker.receive(try notification(#"{"method":"item/reasoning/textDelta","params":{"threadId":"t","turnId":"codex-turn-1","itemId":"r","delta":"…"}}"#)).isEmpty)
+        #expect(try receive(#"{"method":"item/started","params":{"item":{"type":"reasoning","id":"r","summary":[],"content":[]},"threadId":"t","turnId":"codex-turn-1","startedAtMs":0}}"#, into: &turnTracker).isEmpty)
+        #expect(try receive(#"{"method":"item/reasoning/textDelta","params":{"threadId":"t","turnId":"codex-turn-1","itemId":"r","delta":"…"}}"#, into: &turnTracker).isEmpty)
     }
 
     @Test func forbiddenItemInACompletedTurnDiscardsTheAnswer() throws {
         var turnTracker = trackerWithAcceptedTurn()
-        let actions = turnTracker.receive(try notification(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"codex-turn-1","items":[{"type":"commandExecution","id":"c"},{"type":"agentMessage","id":"m","text":"done"}],"status":"completed","error":null}}}"#))
-        #expect(actions.count == 2 && isForbiddenActivityFailure(actions[0], of: firstTurnID))
-        #expect(actions[1] == .runningTurnEnded)
+        _ = turnTracker.submit(secondTurnID)
+        let actions = try receive(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"codex-turn-1","items":[{"type":"commandExecution","id":"c"},{"type":"agentMessage","id":"m","text":"done"}],"status":"completed","error":null}}}"#, into: &turnTracker)
+        #expect(actions.count == 3 && isForbiddenActivityFailure(actions[0], of: firstTurnID))
+        // The waiting turn doesn't start on this thread.
+        #expect(Array(actions.dropFirst()) == [.discardThread, .runningTurnEnded])
     }
 
     // Cancelled before Codex named the turn: the interrupt goes out as soon as it does.
@@ -220,7 +285,7 @@ struct CodexTurnTrackerTests {
 
     @Test func usageLimitFailureIsItsOwnError() throws {
         var turnTracker = trackerWithAcceptedTurn()
-        let actions = turnTracker.receive(try notification(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"codex-turn-1","items":[],"status":"failed","error":{"message":"You've hit your usage limit.","codexErrorInfo":"usageLimitExceeded","additionalDetails":null}}}}"#))
+        let actions = try receive(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"codex-turn-1","items":[],"status":"failed","error":{"message":"You've hit your usage limit.","codexErrorInfo":"usageLimitExceeded","additionalDetails":null}}}}"#, into: &turnTracker)
         #expect(actions == [
             .resolveTurnWithoutResult(firstTurnID, .failed(.usageLimitReached(message: "You've hit your usage limit."))),
             .runningTurnEnded,
@@ -229,14 +294,14 @@ struct CodexTurnTrackerTests {
 
     @Test func failureWhileTheAccountIsOverItsLimitIsAUsageLimit() throws {
         var turnTracker = trackerWithAcceptedTurn()
-        _ = turnTracker.receive(try notification(#"{"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":null,"secondary":null,"rateLimitReachedType":"rate_limit_reached"}}}"#))
-        let actions = turnTracker.receive(try notification(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"codex-turn-1","items":[],"status":"failed","error":{"message":"stream disconnected","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":429}}}}}}"#))
+        _ = try receive(#"{"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":null,"secondary":null,"rateLimitReachedType":"rate_limit_reached"}}}"#, into: &turnTracker)
+        let actions = try receive(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"codex-turn-1","items":[],"status":"failed","error":{"message":"stream disconnected","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":429}}}}}}"#, into: &turnTracker)
         #expect(actions.first == .resolveTurnWithoutResult(firstTurnID, .failed(.usageLimitReached(message: "stream disconnected"))))
     }
 
     @Test func otherFailuresStayAgentErrors() throws {
         var turnTracker = trackerWithAcceptedTurn()
-        let actions = turnTracker.receive(try notification(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"codex-turn-1","items":[],"status":"failed","error":{"message":"model not found","codexErrorInfo":"modelNotFound"}}}}"#))
+        let actions = try receive(#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"codex-turn-1","items":[],"status":"failed","error":{"message":"model not found","codexErrorInfo":"modelNotFound"}}}}"#, into: &turnTracker)
         #expect(actions.first == .resolveTurnWithoutResult(firstTurnID, .failed(.agentReportedError(message: "model not found"))))
     }
 

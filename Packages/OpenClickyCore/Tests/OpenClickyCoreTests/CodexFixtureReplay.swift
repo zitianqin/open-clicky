@@ -42,8 +42,9 @@ enum CodexFixtures {
 }
 
 // Plays a recorded transcript through a `CodexTurnTracker` the way `CodexHarness`
-// would: our `turn/start` requests are tied to the turn the tracker started, their
-// answers are reported back, and everything Codex sent is fed in. The test decides
+// would: the `thread/start` answer names OpenClicky's thread, our `turn/start`
+// requests are tied to the turn the tracker started, their answers are reported back,
+// and everything Codex sent is fed in. The test decides
 // when to submit and cancel turns.
 struct CodexFixtureReplay {
     var turnTracker = CodexTurnTracker()
@@ -85,6 +86,11 @@ struct CodexFixtureReplay {
     private mutating func actions(for incomingMessage: CodexIncomingMessage) throws -> [CodexTurnTracker.Action] {
         switch incomingMessage {
         case .response(let response):
+            if case .success(let resultLine) = response.outcome,
+               let threadStartResult = try? CodexResponse.decodeResult(CodexThreadStartResult.self, fromResultLine: resultLine) {
+                turnTracker.threadStarted(codexThreadID: threadStartResult.thread.id)
+                return []
+            }
             guard let agentTurnID = turnStartRequestOwners[response.id] else { return [] }
             switch response.outcome {
             case .success(let resultLine):
@@ -93,10 +99,10 @@ struct CodexFixtureReplay {
             case .failure(let error):
                 return turnTracker.turnStartRejected(agentTurnID: agentTurnID, message: error.message)
             }
-        case .serverRequest(let requestID, let method, let codexTurnID):
-            return turnTracker.receiveServerRequest(id: requestID, method: method, codexTurnID: codexTurnID)
-        case .notification(let notification):
-            return turnTracker.receive(notification)
+        case .serverRequest(let requestID, let method, let scope):
+            return turnTracker.receiveServerRequest(id: requestID, method: method, scope: scope)
+        case .notification(let notification, let scope):
+            return turnTracker.receive(notification, scope: scope)
         }
     }
 

@@ -45,18 +45,21 @@ enum CodexRequestID: Sendable, Hashable, Codable, CustomStringConvertible {
 // Recorded examples live in Tests/OpenClickyCoreTests/Fixtures/codex-*.transcript.
 enum CodexIncomingMessage: Sendable, Equatable {
     case response(CodexResponse)
-    case notification(CodexServerNotification)
-    // `codexTurnID` is the request's `params.turnId` when it has one.
-    case serverRequest(id: CodexRequestID, method: String, codexTurnID: String?)
+    case notification(CodexServerNotification, scope: CodexMessageScope)
+    case serverRequest(id: CodexRequestID, method: String, scope: CodexMessageScope)
 
     static func decode(line: String) throws -> CodexIncomingMessage {
         let lineData = Data(line.utf8)
         let envelope = try JSONDecoder().decode(Envelope.self, from: lineData)
+        let scope = CodexMessageScope(
+            codexThreadID: envelope.params?.threadId ?? envelope.params?.thread?.id,
+            codexTurnID: envelope.params?.turnId ?? envelope.params?.turn?.id
+        )
         switch (envelope.id, envelope.method) {
         case (let requestID?, let method?):
-            return .serverRequest(id: requestID, method: method, codexTurnID: envelope.params?.turnId)
+            return .serverRequest(id: requestID, method: method, scope: scope)
         case (nil, let method?):
-            return .notification(CodexServerNotification.decode(method: method, lineData: lineData))
+            return .notification(CodexServerNotification.decode(method: method, lineData: lineData), scope: scope)
         case (let requestID?, nil):
             if let error = envelope.error {
                 return .response(CodexResponse(id: requestID, outcome: .failure(error)))
@@ -71,12 +74,47 @@ enum CodexIncomingMessage: Sendable, Equatable {
         let id: CodexRequestID?
         let method: String?
         let error: CodexResponseError?
-        let params: TurnScopedParameters?
+        let params: ScopeParameters?
     }
 
-    private struct TurnScopedParameters: Decodable {
+    // Where a message says which thread and turn it is about: `threadId` and `turnId`
+    // on most, the `thread` or `turn` object itself on `thread/started`, `turn/started`
+    // and `turn/completed`. Decoded leniently: an unexpected shape leaves the scope
+    // unknown rather than making the whole line unreadable, so a message is never
+    // dropped over its scope.
+    private struct ScopeParameters: Decodable {
+        let threadId: String?
         let turnId: String?
+        let thread: IdentifiedObject?
+        let turn: IdentifiedObject?
+
+        private enum CodingKeys: String, CodingKey {
+            case threadId
+            case turnId
+            case thread
+            case turn
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try? decoder.container(keyedBy: CodingKeys.self)
+            threadId = (try? container?.decodeIfPresent(String.self, forKey: .threadId)) ?? nil
+            turnId = (try? container?.decodeIfPresent(String.self, forKey: .turnId)) ?? nil
+            thread = (try? container?.decodeIfPresent(IdentifiedObject.self, forKey: .thread)) ?? nil
+            turn = (try? container?.decodeIfPresent(IdentifiedObject.self, forKey: .turn)) ?? nil
+        }
     }
+
+    private struct IdentifiedObject: Decodable {
+        let id: String
+    }
+}
+
+// Which thread and turn a notification or request from Codex belongs to, when it says.
+// A thread other than OpenClicky's is a sub-agent Codex started (measured on 0.167.0:
+// `spawn_agent` creates a child thread whose events arrive on the same connection).
+struct CodexMessageScope: Sendable, Equatable {
+    let codexThreadID: String?
+    let codexTurnID: String?
 }
 
 enum CodexMessageDecodingError: Error, Sendable, Equatable {

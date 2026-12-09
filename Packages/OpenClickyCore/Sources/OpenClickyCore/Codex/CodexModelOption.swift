@@ -10,10 +10,14 @@ struct CodexModelOption: Sendable, Equatable, Hashable, Decodable {
     // Codex's own picker leaves hidden models out; OpenClicky lists them under
     // "More models" (the user wants older ones such as the Terra models available).
     let isHidden: Bool
-    // The model Codex uses when none is chosen.
-    let isDefault: Bool
+    // The model `model/list` names as Codex's default. The user's own Codex config can
+    // name a different one, so this is only a guess until a thread has run without a
+    // chosen model (see `agentModelOptions`).
+    let isListedDefault: Bool
     // Every OpenClicky turn carries screenshots, so a text-only model can't answer.
     let acceptsImageInput: Bool
+    // The `model_reasoning_effort` values the model accepts, for example "low".
+    let supportedReasoningEfforts: Set<String>
 
     // Models `model/list` reports that are Codex's own machinery rather than something
     // to chat with. `codex-auto-review` reviews approval requests (its description
@@ -27,8 +31,13 @@ struct CodexModelOption: Sendable, Equatable, Hashable, Decodable {
         case model
         case displayName
         case isHidden = "hidden"
-        case isDefault
+        case isListedDefault = "isDefault"
         case inputModalities
+        case supportedReasoningEfforts
+    }
+
+    private struct ReasoningEffortOption: Decodable {
+        let reasoningEffort: String
     }
 
     init(from decoder: any Decoder) throws {
@@ -36,20 +45,37 @@ struct CodexModelOption: Sendable, Equatable, Hashable, Decodable {
         model = try container.decode(String.self, forKey: .model)
         displayName = try container.decode(String.self, forKey: .displayName)
         isHidden = try container.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
-        isDefault = try container.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+        isListedDefault = try container.decodeIfPresent(Bool.self, forKey: .isListedDefault) ?? false
         let inputModalities = try container.decodeIfPresent([String].self, forKey: .inputModalities) ?? []
         acceptsImageInput = inputModalities.contains(Self.imageInputModality)
+        let reasoningEffortOptions = try container.decodeIfPresent([ReasoningEffortOption].self, forKey: .supportedReasoningEfforts) ?? []
+        supportedReasoningEfforts = Set(reasoningEffortOptions.map(\.reasoningEffort))
     }
 }
 
 extension CodexModelOption {
+    // Short spoken answers need little reasoning, and lower effort answers sooner.
+    static let preferredReasoningEffort = "low"
+
+    // `preferredReasoningEffort` when the model the thread will run accepts it, else
+    // nil (Codex then uses the user's configured effort or the model's default). With
+    // no model chosen, the thread runs the model learned from an earlier thread, or
+    // else, most likely, the one `model/list` names as default.
+    static func reasoningEffortToRequest(chosenModel: String?, modelRunWithoutChoice: String?, availableModels: [CodexModelOption]) -> String? {
+        let modelToRun = chosenModel ?? modelRunWithoutChoice ?? availableModels.first(where: \.isListedDefault)?.model
+        guard let modelOptionToRun = availableModels.first(where: { $0.model == modelToRun }),
+              modelOptionToRun.supportedReasoningEfforts.contains(preferredReasoningEffort)
+        else { return nil }
+        return preferredReasoningEffort
+    }
+
     // The models OpenClicky offers, in Codex's order: hidden ones go under "More
     // models", and Codex's internal models and any model that can't look at screenshots
-    // are left out. The default is the model a thread without a chosen model ran, once
-    // one has; until then, the one `model/list` marks.
+    // are left out. Only the model a thread without a chosen model actually ran is
+    // marked default: picking the default stores no choice, so marking `model/list`'s
+    // guess could leave the user on a different model than the one they picked.
     static func agentModelOptions(offeredFrom availableModels: [CodexModelOption], modelRunWithoutChoice: String?) -> [AgentModelOption] {
-        let defaultModel = modelRunWithoutChoice ?? availableModels.first(where: \.isDefault)?.model
-        return availableModels
+        availableModels
             .filter { modelOption in
                 modelOption.acceptsImageInput && !internalModelIdentifiers.contains(modelOption.model)
             }
@@ -58,7 +84,7 @@ extension CodexModelOption {
                     value: modelOption.model,
                     displayName: modelOption.displayName,
                     isOverflow: modelOption.isHidden,
-                    isDefault: modelOption.model == defaultModel
+                    isDefault: modelOption.model == modelRunWithoutChoice
                 )
             }
     }

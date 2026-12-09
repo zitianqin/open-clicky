@@ -5,7 +5,7 @@ import Testing
 struct CodexAppServerProtocolTests {
     private func notifications(in fixtureFileName: String) throws -> [CodexServerNotification] {
         try CodexFixtures.receivedMessages(in: fixtureFileName).compactMap { message in
-            guard case .notification(let notification) = message else { return nil }
+            guard case .notification(let notification, _) = message else { return nil }
             return notification
         }
     }
@@ -76,28 +76,45 @@ struct CodexAppServerProtocolTests {
     @Test func modelListOffersVisibleModelsFirstAndHidesTheInternalReviewer() throws {
         let modelList = try successfulResult(CodexModelListResult.self, answering: .modelList, in: "codex-model-list.transcript")
         #expect(modelList.nextCursor == nil)
-        #expect(modelList.data.filter(\.isDefault).count == 1)
+        #expect(modelList.data.filter(\.isListedDefault).count == 1)
         #expect(modelList.data.contains { $0.model == "codex-auto-review" })
 
         let offeredModels = CodexModelOption.agentModelOptions(offeredFrom: modelList.data, modelRunWithoutChoice: nil)
         #expect(!offeredModels.contains { $0.value == "codex-auto-review" })
-        #expect(offeredModels.filter(\.isDefault).count == 1)
         let primaryModels = offeredModels.filter { !$0.isOverflow }
         let moreModels = offeredModels.filter(\.isOverflow)
-        #expect(primaryModels.contains { $0.isDefault })
         // The user wants both the Luna and the Terra models; Terra is hidden in 0.167.0.
         #expect(primaryModels.contains { $0.displayName.contains("Luna") })
         #expect(moreModels.contains { $0.displayName.contains("Terra") })
     }
 
     // The user's own Codex config can name a model other than the one `model/list`
-    // marks; once a thread without a chosen model has run, that model is the default,
-    // so picking it in the panel means "no choice" and still runs it.
-    @Test func theModelRunWithoutAChoiceIsTheDefault() throws {
+    // marks, and picking the default stores no choice. So no model is marked default
+    // until a thread without a chosen model has run; then exactly the one it ran is.
+    @Test func onlyTheModelRunWithoutAChoiceIsTheDefault() throws {
         let modelList = try successfulResult(CodexModelListResult.self, answering: .modelList, in: "codex-model-list.transcript")
-        let configuredModel = try #require(modelList.data.first { !$0.isDefault && $0.acceptsImageInput && !$0.isHidden })
+        #expect(!CodexModelOption.agentModelOptions(offeredFrom: modelList.data, modelRunWithoutChoice: nil).contains { $0.isDefault })
+        let configuredModel = try #require(modelList.data.first { !$0.isListedDefault && $0.acceptsImageInput && !$0.isHidden })
         let offeredModels = CodexModelOption.agentModelOptions(offeredFrom: modelList.data, modelRunWithoutChoice: configuredModel.model)
         #expect(offeredModels.filter(\.isDefault).map(\.value) == [configuredModel.model])
+    }
+
+    // Low effort is asked for only when the model the thread runs accepts it.
+    @Test func lowReasoningEffortOnlyForModelsThatAcceptIt() throws {
+        let modelList = try successfulResult(CodexModelListResult.self, answering: .modelList, in: "codex-model-list.transcript")
+        #expect(modelList.data.allSatisfy { $0.supportedReasoningEfforts.contains("low") })
+        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: "gpt-5.6-luna", modelRunWithoutChoice: nil, availableModels: modelList.data) == "low")
+        // No choice: the listed default, until a thread has shown what runs.
+        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: nil, modelRunWithoutChoice: nil, availableModels: modelList.data) == "low")
+
+        let highOnlyModel = try JSONDecoder().decode(
+            CodexModelOption.self,
+            from: Data(#"{"model":"high-only","displayName":"High only","hidden":false,"isDefault":false,"inputModalities":["text","image"],"supportedReasoningEfforts":[{"reasoningEffort":"high","description":"Deep"}]}"#.utf8)
+        )
+        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: nil, modelRunWithoutChoice: "high-only", availableModels: modelList.data + [highOnlyModel]) == nil)
+        // A model the list doesn't know about, or no list at all.
+        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: "unlisted", modelRunWithoutChoice: nil, availableModels: modelList.data) == nil)
+        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: nil, modelRunWithoutChoice: nil, availableModels: []) == nil)
     }
 
     @Test func modelsThatCantSeeScreenshotsAreNotOffered() throws {
@@ -123,7 +140,7 @@ struct CodexAppServerProtocolTests {
             workingDirectoryPath: "/private/tmp/openclicky-fixture-workspace",
             baseInstructions: "You are a concise assistant. Plain text only. Answer in one short sentence.",
             model: nil,
-            reasoningEffort: CodexHarness.reasoningEffort
+            reasoningEffort: CodexModelOption.preferredReasoningEffort
         ))
         #expect(try CodexFixtures.jsonObject(encodedThreadStart) == CodexFixtures.jsonObject(recordedThreadStart))
 
@@ -151,15 +168,15 @@ struct CodexAppServerProtocolTests {
     // the refusal ("serverRequest/resolved"), and the command never runs.
     @Test func serverRequestDecodesAndOurDeclineHasTheRecordedShape() throws {
         let fixtureFileName = "codex-approval-request-declined.transcript"
-        let serverRequests = try CodexFixtures.receivedMessages(in: fixtureFileName).compactMap { message -> (CodexRequestID, String, String?)? in
-            guard case .serverRequest(let requestID, let method, let codexTurnID) = message else { return nil }
-            return (requestID, method, codexTurnID)
+        let serverRequests = try CodexFixtures.receivedMessages(in: fixtureFileName).compactMap { message -> (CodexRequestID, String, CodexMessageScope)? in
+            guard case .serverRequest(let requestID, let method, let scope) = message else { return nil }
+            return (requestID, method, scope)
         }
         let serverRequest = try #require(serverRequests.first)
         #expect(serverRequests.count == 1)
         #expect(serverRequest.0 == .number(0))
         #expect(serverRequest.1 == "item/commandExecution/requestApproval")
-        #expect(serverRequest.2 != nil)
+        #expect(serverRequest.2.codexThreadID != nil && serverRequest.2.codexTurnID != nil)
         #expect(try notifications(in: fixtureFileName).contains(.unknown(method: "serverRequest/resolved")))
 
         let recordedDecline = try #require(try FixtureTranscript.load(fixtureFileName).compactMap { entry -> String? in
@@ -181,26 +198,45 @@ struct CodexAppServerProtocolTests {
 
     // MARK: - Lockdown flags
 
-    @Test func lockdownArgumentsDisableTheListedMCPServersWithBareKeys() throws {
+    @Test func lockdownArgumentsReplaceEveryListedMCPServerWithADisabledOne() throws {
         let mcpServerNames = try CodexLockdownArguments.decodeMCPServerNames(Data(contentsOf: FixtureTranscript.fixtureURL("codex-mcp-list.json")))
         #expect(mcpServerNames == ["board", "computer-use"])
 
-        let lockdownArguments = CodexLockdownArguments.arguments(disablingMCPServersNamed: mcpServerNames + ["team.tools"])
+        let lockdownArguments = try CodexLockdownArguments.arguments(disablingMCPServersNamed: mcpServerNames)
         let configOverrides = stride(from: 1, to: lockdownArguments.count, by: 2).map { lockdownArguments[$0] }
         // Every value is a `-c` override; `--disable` would stop start-up on an unknown name.
         #expect(stride(from: 0, to: lockdownArguments.count, by: 2).allSatisfy { lockdownArguments[$0] == "-c" })
-        #expect(configOverrides.contains("mcp_servers.board.enabled=false"))
+        #expect(configOverrides.contains(#"mcp_servers.board={command="/usr/bin/true",enabled=false}"#))
         // Hyphens are fine bare; quoting the name would break start-up (measured).
-        #expect(configOverrides.contains("mcp_servers.computer-use.enabled=false"))
-        #expect(!configOverrides.contains { $0.contains("team") })
+        #expect(configOverrides.contains(#"mcp_servers.computer-use={command="/usr/bin/true",enabled=false}"#))
         #expect(configOverrides.contains("features.shell_tool=false"))
+        #expect(configOverrides.contains("features.guardian_approval=false"))
+        // Turning code mode's host off fails every turn (measured).
+        #expect(!configOverrides.contains("features.code_mode_host=false"))
         #expect(configOverrides.contains("web_search=\"disabled\""))
-        #expect(configOverrides.count == CodexLockdownArguments.disabledFeatureNames.count + 2 + CodexLockdownArguments.instructionTrimOverrides.count)
+        #expect(configOverrides.count == CodexLockdownArguments.disabledFeatureNames.count + 2 + CodexLockdownArguments.instructionTrimOverrides.count + CodexLockdownArguments.backgroundProgramOverrides.count)
     }
 
-    @Test func mcpServerNamesWithDotsCantBeAddressed() {
-        #expect(CodexLockdownArguments.configOverrideDisablingMCPServer(named: "node_repl") == "mcp_servers.node_repl.enabled=false")
+    // Regression: the user's `notify` program ran after every turn, and one started a
+    // runaway process chain during OpenClicky's probes.
+    @Test func lockdownArgumentsTurnOffTheNotifyProgram() throws {
+        let lockdownArguments = try CodexLockdownArguments.arguments(disablingMCPServersNamed: [])
+        #expect(lockdownArguments.contains("notify=[]"))
+    }
+
+    // Regression: a server `-c` can't address used to be logged and left running, and
+    // MCP tool calls go out before the turn tracker can stop them.
+    @Test func anMCPServerThatCantBeTurnedOffStopsStartUp() {
+        #expect(throws: CodexLockdownArgumentsError.mcpServersCannotBeTurnedOff(mcpServerNames: ["team.tools", "my server"])) {
+            try CodexLockdownArguments.arguments(disablingMCPServersNamed: ["board", "team.tools", "my server"])
+        }
+    }
+
+    @Test func onlyBareKeyMCPServerNamesCanBeAddressed() {
+        #expect(CodexLockdownArguments.configOverrideDisablingMCPServer(named: "node_repl") == #"mcp_servers.node_repl={command="/usr/bin/true",enabled=false}"#)
         #expect(CodexLockdownArguments.configOverrideDisablingMCPServer(named: "team.tools") == nil)
+        #expect(CodexLockdownArguments.configOverrideDisablingMCPServer(named: "my server") == nil)
+        #expect(CodexLockdownArguments.configOverrideDisablingMCPServer(named: "café") == nil)
         #expect(CodexLockdownArguments.configOverrideDisablingMCPServer(named: "") == nil)
     }
 

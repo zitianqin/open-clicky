@@ -6,11 +6,13 @@ import os
 //
 // - Turns run one at a time (see `AgentTurnScheduler`); a newer turn replaces one that
 //   is still waiting, and a cancelled turn is interrupted rather than killed.
-// - The process is replaced only when it crashes, after `maximumTurnsPerSession`
-//   turns (every screenshot stays in its context), or when the model changes. The new
-//   session is told the recent conversation through its system prompt.
-// - A turn that produces no output for `turnInactivityStallTimeout` is interrupted; if
-//   the agent ignores the interrupt for `interruptGracePeriod`, its process is replaced.
+// - The process is replaced only when it crashes, after
+//   `AgentHarnessLimits.maximumTurnsPerSession` turns (every screenshot stays in its
+//   context), or when the model changes. The new session is told the recent
+//   conversation through its system prompt.
+// - A turn that produces no output for the stall timeout is interrupted; if the agent
+//   ignores the interrupt for the grace period, its process is replaced (see
+//   `AgentTurnWatchdog`).
 //
 // Handshake and interrupt. `control_request` (`initialize`, `interrupt`) is how the
 // official SDKs drive the CLI, but it isn't publicly documented, so both are used only
@@ -44,18 +46,6 @@ actor ClaudeCodeHarness: AgentHarness {
         }
     }
 
-    // Every turn's screenshots stay in the session's context, so cost and latency grow
-    // with each turn. Ten turns keeps a typical back-and-forth in one session while
-    // bounding that growth.
-    static let maximumTurnsPerSession = 10
-    // How many recent exchanges a replacement session is told about.
-    static let maximumRememberedExchanges = 10
-    // Measured first-token latency is under 3s for a cold turn with a screenshot; 45s of
-    // silence means the request is stuck, not slow.
-    static let turnInactivityStallTimeout: Duration = .seconds(45)
-    // Measured: an interrupt produces the turn's `result` within milliseconds. Five
-    // seconds without one means the process isn't listening any more.
-    static let interruptGracePeriod: Duration = .seconds(5)
     // Measured: the `initialize` answer arrives within about a second of spawning. A
     // CLI that hasn't answered by then doesn't support the handshake (older versions
     // ignore unknown input types), so the session starts without it.
@@ -89,11 +79,9 @@ actor ClaudeCodeHarness: AgentHarness {
     private var turnsSentToCurrentProcess = 0
     // Set when the process should be replaced (model change) but a turn is running.
     private var isProcessReplacementRequested = false
-    private var recentExchanges: [AgentConversationExchange] = []
+    private var conversationMemory = AgentConversationMemory()
     private var availableModels: [ClaudeCodeModelOption] = []
-    private var lastAgentOutputInstant = ContinuousClock.now
-    private var stallWatchdogTask: Task<Void, Never>?
-    private var interruptGraceTask: Task<Void, Never>?
+    private var turnWatchdog = AgentTurnWatchdog()
     private var handshakeTimeoutTask: Task<Void, Never>?
     // Whether the current process answered `initialize`, and so accepts `control_request`.
     private var doesCurrentProcessAcceptControlRequests = false
@@ -153,13 +141,16 @@ actor ClaudeCodeHarness: AgentHarness {
         let turnID = AgentTurnID(rawValue: lastIssuedTurnSequenceNumber)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                waitingTurns[turnID] = WaitingTurn(turnInput: turnInput, continuation: continuation, onTextDelta: onTextDelta)
-                // The cancellation handler may already have run before the turn was registered.
-                if Task.isCancelled {
-                    perform(turnScheduler.cancel(turnID))
-                } else {
-                    perform(turnScheduler.submit(turnID))
+                // This closure runs on the actor without suspending, so cancellation
+                // either landed before this check (answered here, and the cancellation
+                // handler's `cancelTurn` then finds no such turn) or lands after the
+                // submit (and `cancelTurn` interrupts it).
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
                 }
+                waitingTurns[turnID] = WaitingTurn(turnInput: turnInput, continuation: continuation, onTextDelta: onTextDelta)
+                perform(turnScheduler.submit(turnID))
                 publishStatus()
             }
         } onCancel: {
@@ -239,7 +230,7 @@ actor ClaudeCodeHarness: AgentHarness {
         } catch {
             // The error names the executable's path, which contains the user's account
             // name, so it goes in the private detail.
-            enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Couldn't start Claude Code", privateDetail: String(describing: error)))
+            enterFailedState(AgentHarnessFailure(summary: "Couldn't start Claude Code", privateDetail: String(describing: error)))
             return
         }
 
@@ -270,13 +261,21 @@ actor ClaudeCodeHarness: AgentHarness {
             "--include-partial-messages",
             // None of the user's hooks, plugins, CLAUDE.md or other customisation.
             "--safe-mode",
+            // `--safe-mode` alone still loaded 9 of the user's plugins, 20 skills and
+            // their agents (measured on 2.1.340 in `system/init`). With these three,
+            // init lists no tools, MCP servers or skills, no hook events fire (checked
+            // with `--include-hook-events`), and turns still work with subscription
+            // sign-in. Only admin-managed policy plugins remain; no flag removes them.
+            "--restricted",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
             // No tools at all: the agent can look at screenshots and talk, nothing else.
             "--tools", "",
             // Nothing about the conversation (or the screenshots) is written to disk.
             "--no-session-persistence",
             "--system-prompt", try AgentSessionSystemPrompt.compose(
                 baseSystemPrompt: configuration.baseSystemPrompt,
-                recentExchanges: recentExchanges
+                recentExchanges: conversationMemory.recentExchanges
             ),
         ] + modelArguments
     }
@@ -320,7 +319,7 @@ actor ClaudeCodeHarness: AgentHarness {
         guard generation == currentGeneration, !isShutDown else { return }
         switch processEvent {
         case .standardOutputLine(let line):
-            lastAgentOutputInstant = .now
+            turnWatchdog.recordAgentOutput()
             let streamEvent: ClaudeStreamEvent
             do {
                 streamEvent = try ClaudeStreamEvent.decode(line: line)
@@ -415,7 +414,7 @@ actor ClaudeCodeHarness: AgentHarness {
 
     private func handleTurnResult(_ turnResult: ClaudeTurnResult) {
         stopAllTimers()
-        let shouldReplaceProcess = isProcessReplacementRequested || turnsSentToCurrentProcess >= Self.maximumTurnsPerSession
+        let shouldReplaceProcess = isProcessReplacementRequested || turnsSentToCurrentProcess >= AgentHarnessLimits.maximumTurnsPerSession
         if shouldReplaceProcess {
             // Hold the next turn back for the replacement process.
             turnScheduler.suspendTurnStarts()
@@ -442,16 +441,8 @@ actor ClaudeCodeHarness: AgentHarness {
             return
         }
         let answerText = turnResult.resultText ?? completedTurn.streamedText
-        rememberExchange(AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText))
+        conversationMemory.rememberExchange(AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText))
         completedTurn.continuation.resume(returning: answerText)
-    }
-
-    private func rememberExchange(_ exchange: AgentConversationExchange) {
-        recentExchanges.append(exchange)
-        let excessExchangeCount = recentExchanges.count - Self.maximumRememberedExchanges
-        if excessExchangeCount > 0 {
-            recentExchanges.removeFirst(excessExchangeCount)
-        }
     }
 
     private func handleProcessExit(_ exitReport: AgentProcessExitReport) {
@@ -469,7 +460,6 @@ actor ClaudeCodeHarness: AgentHarness {
             // Exiting before the handshake means the CLI can't run as configured (bad
             // flags, broken install); retrying straight away would only repeat that.
             enterFailedState(AgentHarnessFailure(
-                reason: .startupFailed,
                 summary: "Claude Code \(exitReport.exitStatus) while starting",
                 privateDetail: exitReport.recentStandardError
             ))
@@ -514,7 +504,6 @@ actor ClaudeCodeHarness: AgentHarness {
         }
         send(ClaudeStreamInputLine.userMessage(for: turnToStart.turnInput), to: process)
         turnsSentToCurrentProcess += 1
-        lastAgentOutputInstant = .now
         startStallWatchdog(for: turnID)
     }
 
@@ -534,27 +523,13 @@ actor ClaudeCodeHarness: AgentHarness {
     private func stopAllTimers() {
         handshakeTimeoutTask?.cancel()
         handshakeTimeoutTask = nil
-        stallWatchdogTask?.cancel()
-        stallWatchdogTask = nil
-        interruptGraceTask?.cancel()
-        interruptGraceTask = nil
+        turnWatchdog.stop()
     }
 
-    // Sleeps until the turn has been silent for `turnInactivityStallTimeout`, pushing
-    // the deadline back whenever output arrived in the meantime.
     private func startStallWatchdog(for turnID: AgentTurnID) {
-        stallWatchdogTask?.cancel()
         let generation = currentGeneration
-        stallWatchdogTask = Task { [weak self] in
-            while true {
-                guard let stallDeadline = await self?.nextStallDeadline(for: turnID, generation: generation) else { return }
-                do {
-                    try await Task.sleep(until: stallDeadline, clock: .continuous)
-                } catch {
-                    // Cancelled: the turn ended.
-                    return
-                }
-            }
+        turnWatchdog.startStallWatchdog { [weak self] in
+            await self?.nextStallDeadline(for: turnID, generation: generation)
         }
     }
 
@@ -566,26 +541,18 @@ actor ClaudeCodeHarness: AgentHarness {
               runningTurn.turnID == turnID,
               runningTurn.isCallerWaitingForTerminalEvent
         else { return nil }
-        let stallDeadline = lastAgentOutputInstant + Self.turnInactivityStallTimeout
-        if stallDeadline > .now {
-            return stallDeadline
+        if let upcomingStallDeadline = turnWatchdog.upcomingStallDeadline {
+            return upcomingStallDeadline
         }
-        Self.logger.error("Claude Code produced no output for \(Self.turnInactivityStallTimeout, privacy: .public); interrupting \(turnID, privacy: .public)")
+        Self.logger.error("Claude Code produced no output for \(AgentHarnessLimits.turnInactivityStallTimeout, privacy: .public); interrupting \(turnID, privacy: .public)")
         perform(turnScheduler.abandonRunningTurn(failingWith: .stalled))
         publishStatus()
         return nil
     }
 
     private func startInterruptGraceTimer(for turnID: AgentTurnID) {
-        interruptGraceTask?.cancel()
         let generation = currentGeneration
-        interruptGraceTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: Self.interruptGracePeriod)
-            } catch {
-                // Cancelled: the interrupted turn's result arrived.
-                return
-            }
+        turnWatchdog.startInterruptGraceTimer { [weak self] in
             await self?.replaceProcessIfInterruptWasIgnored(turnID: turnID, generation: generation)
         }
     }

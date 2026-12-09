@@ -29,7 +29,8 @@ struct CodexThreadConfiguration: Sendable, Equatable {
     let baseInstructions: String
     // nil leaves the choice to Codex (its default model).
     let model: String?
-    let reasoningEffort: String
+    // nil leaves the effort to Codex (the user's config, or the model's default).
+    let reasoningEffort: String?
 }
 
 // Encodes the lines written to `codex app-server`'s stdin: newline-delimited JSON-RPC
@@ -72,7 +73,7 @@ enum CodexClientLine {
                 // Nothing about the conversation (or its screenshots) is written to disk.
                 ephemeral: true,
                 baseInstructions: threadConfiguration.baseInstructions,
-                config: ThreadConfigOverrides(modelReasoningEffort: threadConfiguration.reasoningEffort),
+                config: threadConfiguration.reasoningEffort.map(ThreadConfigOverrides.init(modelReasoningEffort:)),
                 model: threadConfiguration.model
             )
         ))
@@ -176,8 +177,8 @@ enum CodexClientLine {
         let approvalPolicy: String
         let ephemeral: Bool
         let baseInstructions: String
-        let config: ThreadConfigOverrides
-        // Omitted from the JSON when nil.
+        // Each is omitted from the JSON when nil.
+        let config: ThreadConfigOverrides?
         let model: String?
     }
 

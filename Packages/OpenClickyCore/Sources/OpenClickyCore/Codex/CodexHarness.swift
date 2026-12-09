@@ -4,20 +4,22 @@ import os
 // Talks to one long-running `codex app-server` process over newline-delimited
 // JSON-RPC, so turns skip the CLI's start-up cost and the thread remembers earlier turns.
 //
-// - Start-up: `initialize`, `initialized`, then `thread/start` (read-only sandbox, no
-//   approvals, ephemeral, OpenClicky's instructions plus recent history) and
-//   `model/list`.
+// - Start-up: `initialize`, `initialized`, `model/list` (whose answer says which
+//   reasoning efforts the model accepts), then `thread/start` (read-only sandbox, no
+//   approvals, ephemeral, OpenClicky's instructions plus recent history).
 // - Turns run one at a time (see `CodexTurnTracker`): `turn/start`, streamed
 //   `item/agentMessage/delta`, then `turn/completed`. A newer turn replaces one that is
 //   still waiting, and a cancelled turn is interrupted with `turn/interrupt`, never killed.
 // - The process is replaced only when it crashes, ignores an interrupt, has run
-//   `maximumTurnsPerSession` turns (every screenshot stays in the thread's context), or
-//   the model changes. The new thread is told the recent conversation.
+//   `AgentHarnessLimits.maximumTurnsPerSession` turns (every screenshot stays in the
+//   thread's context), the model changes, or a turn did something forbidden (its
+//   thread may hold a tool's output or a running sub-agent). The new thread is told
+//   the recent conversation.
 // - Codex only ever runs with the lockdown flags (see `CodexLockdownArguments`). If they
-//   can't be built, or Codex exits before answering `initialize` (how it reacts to a
-//   config value it no longer accepts), the harness fails instead of starting Codex
-//   without them: measured on 0.167.0 without the flags, a command finished before the
-//   turn tracker's interrupt landed. The app asks the user to update Codex.
+//   can't be built, or Codex exits before answering `initialize` (a config value it
+//   rejects, an error in the user's own config, a crash), the harness fails instead of
+//   starting Codex without them: measured on 0.167.0 without the flags, a command
+//   finished before the turn tracker's interrupt landed.
 actor CodexHarness: AgentHarness {
     struct Configuration: Sendable {
         var executableURL: URL
@@ -42,30 +44,15 @@ actor CodexHarness: AgentHarness {
         }
     }
 
-    // Every turn's screenshots stay in the thread's context, so cost and latency grow
-    // with each turn. Ten turns keeps a typical back-and-forth in one thread while
-    // bounding that growth (the same bound as the Claude Code harness).
-    static let maximumTurnsPerSession = 10
-    // How many recent exchanges a replacement thread is told about.
-    static let maximumRememberedExchanges = 10
-    // Measured on 0.167.0: a cold first turn with a screenshot answers within about 5s,
-    // and Codex emits status notifications throughout. 45s of silence means stuck.
-    static let turnInactivityStallTimeout: Duration = .seconds(45)
-    // Measured: `turn/interrupt` produces the turn's `turn/completed` within about
-    // 10ms. Five seconds without one means the process isn't listening any more.
-    static let interruptGracePeriod: Duration = .seconds(5)
     // Measured: `initialize` and `thread/start` are each answered within a fraction of
     // a second; a Node cold start on a busy machine adds a few seconds. 30s without
     // a thread means start-up is stuck.
     static let startupTimeout: Duration = .seconds(30)
-    // Short spoken answers need little reasoning, and lower effort answers sooner.
-    // Every model `model/list` reported on 0.167.0 supports it.
-    static let reasoningEffort = "low"
 
     private enum ProcessPhase {
         case notRunning
-        // Listing MCP servers for the lockdown flags, or waiting for `initialize` and
-        // `thread/start` to be answered.
+        // Listing MCP servers for the lockdown flags, or waiting for `initialize`,
+        // `model/list` and `thread/start` to be answered.
         case launching
         case ready(threadID: String)
         case failed(AgentHarnessFailure)
@@ -101,17 +88,16 @@ actor CodexHarness: AgentHarness {
     private var waitingTurns: [AgentTurnID: WaitingTurn] = [:]
     private var lastIssuedTurnSequenceNumber: UInt64 = 0
     private var turnsSentToCurrentProcess = 0
-    // Set when the process should be replaced (model change) but a turn is running.
+    // Set when the process should be replaced (model change, forbidden activity) but a
+    // turn is running.
     private var isProcessReplacementRequested = false
-    private var recentExchanges: [AgentConversationExchange] = []
+    private var conversationMemory = AgentConversationMemory()
     private var availableModels: [CodexModelOption] = []
     // The model Codex resolved for the last thread started without a chosen model.
     // It is the real default: the user's own Codex config can name a different model
     // than the one `model/list` marks as default.
     private var modelRunWithoutChoice: String?
-    private var lastAgentOutputInstant = ContinuousClock.now
-    private var stallWatchdogTask: Task<Void, Never>?
-    private var interruptGraceTask: Task<Void, Never>?
+    private var turnWatchdog = AgentTurnWatchdog()
     private var startupTimeoutTask: Task<Void, Never>?
     private var isShutDown = false
     private var lastPublishedStatus: AgentHarnessStatus?
@@ -165,13 +151,16 @@ actor CodexHarness: AgentHarness {
         let agentTurnID = AgentTurnID(rawValue: lastIssuedTurnSequenceNumber)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                waitingTurns[agentTurnID] = WaitingTurn(turnInput: turnInput, continuation: continuation, onTextDelta: onTextDelta)
-                // The cancellation handler may already have run before the turn was registered.
-                if Task.isCancelled {
-                    perform(turnTracker.cancel(agentTurnID))
-                } else {
-                    perform(turnTracker.submit(agentTurnID))
+                // This closure runs on the actor without suspending, so cancellation
+                // either landed before this check (answered here, and the cancellation
+                // handler's `cancelTurn` then finds no such turn) or lands after the
+                // submit (and `cancelTurn` interrupts it).
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
                 }
+                waitingTurns[agentTurnID] = WaitingTurn(turnInput: turnInput, continuation: continuation, onTextDelta: onTextDelta)
+                perform(turnTracker.submit(agentTurnID))
                 publishStatus()
             }
         } onCancel: {
@@ -209,7 +198,7 @@ actor CodexHarness: AgentHarness {
         // on its way out.
         perform(turnTracker.abandonRunningTurn(failingWith: .harnessShutDown))
         perform(turnTracker.failAllTurns(with: .harnessShutDown))
-        stopTurnTimers()
+        turnWatchdog.stop()
         stopStartupTimeout()
         processPhase = .notRunning
         let processToStop = currentProcess
@@ -233,6 +222,7 @@ actor CodexHarness: AgentHarness {
         hasCurrentProcessAnsweredInitialize = false
         outstandingRequestPurposes = [:]
         turnTracker.suspendTurnStarts()
+        turnTracker.threadDiscarded()
         processPhase = .launching
         startStartupTimeout(generation: generation)
 
@@ -255,12 +245,18 @@ actor CodexHarness: AgentHarness {
         switch lockdownArgumentsResult {
         case .success(let lockdownArguments):
             spawnProcess(generation: generation, lockdownArguments: lockdownArguments)
+        case .failure(CodexLockdownArgumentsError.mcpServersCannotBeTurnedOff(let mcpServerNames)):
+            // The names come from the user's config, so they go in the private detail,
+            // which the panel shows.
+            enterFailedState(AgentHarnessFailure(
+                summary: "Codex wasn't started because OpenClicky can't turn off these MCP servers. Rename them in ~/.codex/config.toml to use only letters, digits, - and _, or remove them",
+                privateDetail: mcpServerNames.joined(separator: ", ")
+            ))
         case .failure(let error):
             // Without the server list the user's MCP servers can't be turned off, and
             // Codex never runs without the full lockdown flag set.
             // The error can quote Codex's stderr, which can hold the user's paths.
             enterFailedState(AgentHarnessFailure(
-                reason: .startupFailed,
                 summary: "Couldn't list Codex's MCP servers to turn them off, so Codex wasn't started",
                 privateDetail: String(describing: error)
             ))
@@ -282,7 +278,7 @@ actor CodexHarness: AgentHarness {
         } catch {
             // The error names the executable's path, which contains the user's account
             // name, so it goes in the private detail.
-            enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Couldn't start Codex", privateDetail: String(describing: error)))
+            enterFailedState(AgentHarnessFailure(summary: "Couldn't start Codex", privateDetail: String(describing: error)))
             return
         }
 
@@ -302,7 +298,7 @@ actor CodexHarness: AgentHarness {
     private func replaceProcess() {
         currentProcess?.shutDown()
         currentProcess = nil
-        stopTurnTimers()
+        turnWatchdog.stop()
         stopStartupTimeout()
         launchNewProcess()
     }
@@ -315,8 +311,11 @@ actor CodexHarness: AgentHarness {
 
     private func enterFailedState(_ failure: AgentHarnessFailure) {
         Self.logger.error("Codex harness failed: \(failure.summary, privacy: .public); detail: \(failure.privateDetail, privacy: .private)")
+        // Retires the failed process's events: its exit must not relaunch Codex, which
+        // would fail the same way, forever. `start()` and the next turn try again.
+        currentGeneration += 1
         processPhase = .failed(failure)
-        stopTurnTimers()
+        turnWatchdog.stop()
         stopStartupTimeout()
         currentProcess?.shutDown()
         currentProcess = nil
@@ -326,6 +325,7 @@ actor CodexHarness: AgentHarness {
     private func finishLaunching(threadStartResult: CodexThreadStartResult) {
         stopStartupTimeout()
         processPhase = .ready(threadID: threadStartResult.thread.id)
+        turnTracker.threadStarted(codexThreadID: threadStartResult.thread.id)
         if configuration.model == nil {
             modelRunWithoutChoice = threadStartResult.model
         }
@@ -353,7 +353,6 @@ actor CodexHarness: AgentHarness {
     private func failLaunchThatTimedOut(generation: Int) {
         guard generation == currentGeneration, case .launching = processPhase else { return }
         enterFailedState(AgentHarnessFailure(
-            reason: .startupFailed,
             summary: "Codex didn't start a thread within \(Self.startupTimeout)",
             privateDetail: currentProcess?.recentStandardError ?? ""
         ))
@@ -393,7 +392,7 @@ actor CodexHarness: AgentHarness {
         guard generation == currentGeneration, !isShutDown else { return }
         switch processEvent {
         case .standardOutputLine(let line):
-            lastAgentOutputInstant = .now
+            turnWatchdog.recordAgentOutput()
             let incomingMessage: CodexIncomingMessage
             do {
                 incomingMessage = try CodexIncomingMessage.decode(line: line)
@@ -415,12 +414,12 @@ actor CodexHarness: AgentHarness {
         switch incomingMessage {
         case .response(let response):
             handleResponse(response)
-        case .serverRequest(let requestID, let method, let codexTurnID):
+        case .serverRequest(let requestID, let method, let scope):
             Self.logger.error("Codex asked to \(method, privacy: .public); declining and stopping the turn")
-            perform(turnTracker.receiveServerRequest(id: requestID, method: method, codexTurnID: codexTurnID))
-        case .notification(let notification):
+            perform(turnTracker.receiveServerRequest(id: requestID, method: method, scope: scope))
+        case .notification(let notification, let scope):
             logNotableNotification(notification)
-            perform(turnTracker.receive(notification))
+            perform(turnTracker.receive(notification, scope: scope))
         }
     }
 
@@ -452,42 +451,29 @@ actor CodexHarness: AgentHarness {
             hasCurrentProcessAnsweredInitialize = true
             guard let process = currentProcess else { return }
             send(CodexClientLine.initializedNotification(), to: process)
-            let baseInstructions: String
-            do {
-                baseInstructions = try AgentSessionSystemPrompt.compose(baseSystemPrompt: configuration.baseSystemPrompt, recentExchanges: recentExchanges)
-            } catch {
-                enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Couldn't write the earlier conversation into Codex's instructions", privateDetail: String(describing: error)))
-                return
-            }
-            let threadConfiguration = CodexThreadConfiguration(
-                workingDirectoryPath: configuration.workingDirectoryURL.path,
-                baseInstructions: baseInstructions,
-                model: configuration.model,
-                reasoningEffort: Self.reasoningEffort
-            )
-            sendRequest(.threadStart) { requestID in
-                CodexClientLine.threadStartRequest(requestID: requestID, threadConfiguration: threadConfiguration)
-            }
             sendRequest(.modelList(modelsFromEarlierPages: [])) { requestID in
                 CodexClientLine.modelListRequest(requestID: requestID, cursor: nil)
             }
         case (.initialize, .failure(let error)):
-            enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Codex rejected initialize", privateDetail: "\(error.message)\n\(currentProcess?.recentStandardError ?? "")"))
+            enterFailedState(AgentHarnessFailure(summary: "Codex rejected initialize", privateDetail: "\(error.message)\n\(currentProcess?.recentStandardError ?? "")"))
 
         case (.threadStart, .success(let resultLine)):
             do {
                 finishLaunching(threadStartResult: try CodexResponse.decodeResult(CodexThreadStartResult.self, fromResultLine: resultLine))
             } catch {
                 // Decoding errors can quote the answer, which holds the user's paths.
-                enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Codex's thread/start answer was unreadable", privateDetail: String(describing: error)))
+                enterFailedState(AgentHarnessFailure(summary: "Codex's thread/start answer was unreadable", privateDetail: String(describing: error)))
             }
         case (.threadStart, .failure(let error)):
-            enterFailedState(AgentHarnessFailure(reason: .startupFailed, summary: "Codex couldn't start a thread", privateDetail: "\(error.message)\n\(currentProcess?.recentStandardError ?? "")"))
+            enterFailedState(AgentHarnessFailure(summary: "Codex couldn't start a thread", privateDetail: "\(error.message)\n\(currentProcess?.recentStandardError ?? "")"))
 
         case (.modelList(let modelsFromEarlierPages), .success(let resultLine)):
             handleModelListPage(resultLine: resultLine, modelsFromEarlierPages: modelsFromEarlierPages)
         case (.modelList, .failure(let error)):
+            // The thread can start without the list; it only decides the reasoning
+            // effort, which is then left to Codex.
             Self.logger.error("Codex couldn't list its models: \(error.message, privacy: .public)")
+            startThread()
 
         case (.turnStart(let agentTurnID), .success(let resultLine)):
             do {
@@ -518,11 +504,13 @@ actor CodexHarness: AgentHarness {
             modelListPage = try CodexResponse.decodeResult(CodexModelListResult.self, fromResultLine: resultLine)
         } catch {
             Self.logger.error("Codex's model list was unreadable: \(String(describing: error), privacy: .private)")
+            startThread()
             return
         }
         let modelsSoFar = modelsFromEarlierPages + modelListPage.data
         guard let nextCursor = modelListPage.nextCursor else {
             availableModels = modelsSoFar
+            startThread()
             return
         }
         sendRequest(.modelList(modelsFromEarlierPages: modelsSoFar)) { requestID in
@@ -530,9 +518,34 @@ actor CodexHarness: AgentHarness {
         }
     }
 
+    // Sends `thread/start` once the model list is in (or couldn't be had), so the
+    // thread can ask for low reasoning effort only when its model accepts it.
+    private func startThread() {
+        let baseInstructions: String
+        do {
+            baseInstructions = try AgentSessionSystemPrompt.compose(baseSystemPrompt: configuration.baseSystemPrompt, recentExchanges: conversationMemory.recentExchanges)
+        } catch {
+            enterFailedState(AgentHarnessFailure(summary: "Couldn't write the earlier conversation into Codex's instructions", privateDetail: String(describing: error)))
+            return
+        }
+        let threadConfiguration = CodexThreadConfiguration(
+            workingDirectoryPath: configuration.workingDirectoryURL.path,
+            baseInstructions: baseInstructions,
+            model: configuration.model,
+            reasoningEffort: CodexModelOption.reasoningEffortToRequest(
+                chosenModel: configuration.model,
+                modelRunWithoutChoice: modelRunWithoutChoice,
+                availableModels: availableModels
+            )
+        )
+        sendRequest(.threadStart) { requestID in
+            CodexClientLine.threadStartRequest(requestID: requestID, threadConfiguration: threadConfiguration)
+        }
+    }
+
     private func handleProcessExit(_ exitReport: AgentProcessExitReport) {
         currentProcess = nil
-        stopTurnTimers()
+        turnWatchdog.stop()
         stopStartupTimeout()
         let wasLaunching: Bool
         if case .launching = processPhase {
@@ -542,23 +555,18 @@ actor CodexHarness: AgentHarness {
         }
         perform(turnTracker.processStopped(failingRunningTurnWith: .processExited(exitReport)))
 
-        if wasLaunching && !hasCurrentProcessAnsweredInitialize {
-            // Codex refuses to start on a config value it can't parse, so a version that
-            // renamed or retyped one of the lockdown flags exits here. Starting it without
-            // them would let it act before the turn tracker can stop it, so this fails
-            // closed; `start()` and the next turn try again with the flags.
-            enterFailedState(AgentHarnessFailure(
-                reason: .lockdownFlagsRejected,
-                summary: "Codex \(exitReport.exitStatus) on start-up with the settings OpenClicky needs to keep it from running commands. Update Codex (OpenClicky is tested with \(CodexVersion.minimumTestedVersion) or later) and try again",
-                privateDetail: exitReport.recentStandardError
-            ))
-        } else if wasLaunching {
-            // Retrying straight away would only repeat this.
-            enterFailedState(AgentHarnessFailure(
-                reason: .startupFailed,
-                summary: "Codex \(exitReport.exitStatus) while starting",
-                privateDetail: exitReport.recentStandardError
-            ))
+        if wasLaunching {
+            // Exiting before a thread started means Codex can't run as configured, and
+            // retrying straight away would only repeat that. Before `initialize` is
+            // answered that may be a lockdown flag this version rejects, an error in
+            // the user's own Codex config, or a crash; its stderr (shown in the panel)
+            // says which. Starting Codex without the flags would let it act before the
+            // turn tracker can stop it, so this fails closed; `start()` and the next
+            // turn try again with the flags.
+            let summary = hasCurrentProcessAnsweredInitialize
+                ? "Codex \(exitReport.exitStatus) while starting"
+                : "Codex \(exitReport.exitStatus) while starting (it may have rejected OpenClicky's safety settings, or your Codex config has an error)"
+            enterFailedState(AgentHarnessFailure(summary: summary, privateDetail: exitReport.recentStandardError))
         } else {
             Self.logger.error("Codex \(exitReport.exitStatus.description, privacy: .public) unexpectedly, restarting it; stderr: \(exitReport.recentStandardError, privacy: .private)")
             processPhase = .notRunning
@@ -579,12 +587,19 @@ actor CodexHarness: AgentHarness {
             case .startTurn(let agentTurnID):
                 startTurn(agentTurnID)
             case .interruptRunningTurn(let agentTurnID, let codexTurnID):
-                if let codexTurnID {
-                    sendInterrupt(codexTurnID: codexTurnID)
+                if let codexTurnID, case .ready(let threadID) = processPhase {
+                    sendInterrupt(codexThreadID: threadID, codexTurnID: codexTurnID)
                 }
                 startInterruptGraceTimer(for: agentTurnID)
-            case .interruptUnrecognizedCodexTurn(let codexTurnID):
-                sendInterrupt(codexTurnID: codexTurnID)
+            case .interruptOtherCodexTurn(let codexThreadID, let codexTurnID):
+                sendInterrupt(codexThreadID: codexThreadID, codexTurnID: codexTurnID)
+            case .discardThread:
+                Self.logger.error("Codex did something forbidden; discarding its thread for a fresh one")
+                if turnTracker.runningAgentTurnID == nil {
+                    replaceProcess()
+                } else {
+                    requestProcessReplacementAfterRunningTurn()
+                }
             case .declineServerRequest(let requestID):
                 guard let process = currentProcess else { continue }
                 send(CodexClientLine.declineServerRequest(requestID: requestID), to: process)
@@ -592,7 +607,7 @@ actor CodexHarness: AgentHarness {
                 waitingTurns[agentTurnID]?.onTextDelta(textDelta)
             case .completeTurn(let agentTurnID, let answerText):
                 guard let completedTurn = waitingTurns.removeValue(forKey: agentTurnID) else { continue }
-                rememberExchange(AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText))
+                conversationMemory.rememberExchange(AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText))
                 completedTurn.continuation.resume(returning: answerText)
             case .resolveTurnWithoutResult(let agentTurnID, let resolution):
                 guard let resolvedTurn = waitingTurns.removeValue(forKey: agentTurnID) else { continue }
@@ -603,8 +618,8 @@ actor CodexHarness: AgentHarness {
                     resolvedTurn.continuation.resume(throwing: turnError)
                 }
             case .runningTurnEnded:
-                stopTurnTimers()
-                if isProcessReplacementRequested || turnsSentToCurrentProcess >= Self.maximumTurnsPerSession {
+                turnWatchdog.stop()
+                if isProcessReplacementRequested || turnsSentToCurrentProcess >= AgentHarnessLimits.maximumTurnsPerSession {
                     replaceProcess()
                 }
             }
@@ -621,51 +636,25 @@ actor CodexHarness: AgentHarness {
             CodexClientLine.turnStartRequest(requestID: requestID, threadID: threadID, turnInput: turnToStart.turnInput)
         }
         turnsSentToCurrentProcess += 1
-        if turnsSentToCurrentProcess >= Self.maximumTurnsPerSession {
+        if turnsSentToCurrentProcess >= AgentHarnessLimits.maximumTurnsPerSession {
             // This thread is full: the next turn waits for the replacement process.
             turnTracker.suspendTurnStarts()
         }
-        lastAgentOutputInstant = .now
         startStallWatchdog(for: agentTurnID)
     }
 
-    private func sendInterrupt(codexTurnID: String) {
-        guard case .ready(let threadID) = processPhase else { return }
+    // `turn/interrupt` names the thread as well as the turn: a sub-agent's turn lives
+    // in its own thread.
+    private func sendInterrupt(codexThreadID: String, codexTurnID: String) {
         sendRequest(.turnInterrupt) { requestID in
-            CodexClientLine.turnInterruptRequest(requestID: requestID, threadID: threadID, codexTurnID: codexTurnID)
+            CodexClientLine.turnInterruptRequest(requestID: requestID, threadID: codexThreadID, codexTurnID: codexTurnID)
         }
     }
 
-    private func rememberExchange(_ exchange: AgentConversationExchange) {
-        recentExchanges.append(exchange)
-        let excessExchangeCount = recentExchanges.count - Self.maximumRememberedExchanges
-        if excessExchangeCount > 0 {
-            recentExchanges.removeFirst(excessExchangeCount)
-        }
-    }
-
-    private func stopTurnTimers() {
-        stallWatchdogTask?.cancel()
-        stallWatchdogTask = nil
-        interruptGraceTask?.cancel()
-        interruptGraceTask = nil
-    }
-
-    // Sleeps until the turn has been silent for `turnInactivityStallTimeout`, pushing
-    // the deadline back whenever output arrived in the meantime.
     private func startStallWatchdog(for agentTurnID: AgentTurnID) {
-        stallWatchdogTask?.cancel()
         let generation = currentGeneration
-        stallWatchdogTask = Task { [weak self] in
-            while true {
-                guard let stallDeadline = await self?.nextStallDeadline(for: agentTurnID, generation: generation) else { return }
-                do {
-                    try await Task.sleep(until: stallDeadline, clock: .continuous)
-                } catch {
-                    // Cancelled: the turn ended.
-                    return
-                }
-            }
+        turnWatchdog.startStallWatchdog { [weak self] in
+            await self?.nextStallDeadline(for: agentTurnID, generation: generation)
         }
     }
 
@@ -676,26 +665,18 @@ actor CodexHarness: AgentHarness {
               turnTracker.runningAgentTurnID == agentTurnID,
               turnTracker.isRunningTurnCallerWaiting
         else { return nil }
-        let stallDeadline = lastAgentOutputInstant + Self.turnInactivityStallTimeout
-        if stallDeadline > .now {
-            return stallDeadline
+        if let upcomingStallDeadline = turnWatchdog.upcomingStallDeadline {
+            return upcomingStallDeadline
         }
-        Self.logger.error("Codex produced no output for \(Self.turnInactivityStallTimeout, privacy: .public); interrupting \(agentTurnID, privacy: .public)")
+        Self.logger.error("Codex produced no output for \(AgentHarnessLimits.turnInactivityStallTimeout, privacy: .public); interrupting \(agentTurnID, privacy: .public)")
         perform(turnTracker.abandonRunningTurn(failingWith: .stalled))
         publishStatus()
         return nil
     }
 
     private func startInterruptGraceTimer(for agentTurnID: AgentTurnID) {
-        interruptGraceTask?.cancel()
         let generation = currentGeneration
-        interruptGraceTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: Self.interruptGracePeriod)
-            } catch {
-                // Cancelled: the interrupted turn's `turn/completed` arrived.
-                return
-            }
+        turnWatchdog.startInterruptGraceTimer { [weak self] in
             await self?.replaceProcessIfInterruptWasIgnored(agentTurnID: agentTurnID, generation: generation)
         }
     }
