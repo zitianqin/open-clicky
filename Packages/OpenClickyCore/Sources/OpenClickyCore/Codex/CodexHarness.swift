@@ -4,12 +4,15 @@ import os
 // Talks to one long-running `codex app-server` process over newline-delimited
 // JSON-RPC, so turns skip the CLI's start-up cost and the thread remembers earlier turns.
 //
-// - Start-up: `initialize`, `initialized`, `model/list` (whose answer says which
-//   reasoning efforts the model accepts), then `thread/start` (read-only sandbox, no
-//   approvals, ephemeral, OpenClicky's instructions plus recent history).
+// - Start-up: `initialize`, `initialized`, then `thread/start` (read-only sandbox, no
+//   approvals, ephemeral, OpenClicky's instructions plus recent history) with
+//   `model/list` alongside it, so the list never delays the thread.
 // - Turns run one at a time (see `CodexTurnTracker`): `turn/start`, streamed
-//   `item/agentMessage/delta`, then `turn/completed`. A newer turn replaces one that is
-//   still waiting, and a cancelled turn is interrupted with `turn/interrupt`, never killed.
+//   `item/agentMessage/delta`, then `turn/completed`. A newer turn replaces one that
+//   is still waiting, and a cancelled turn is interrupted with `turn/interrupt`, never
+//   killed. Each `turn/start` asks for low reasoning effort when the model the thread
+//   runs (named in the `thread/start` answer) lists it in `model/list`; otherwise
+//   Codex keeps its own setting.
 // - The process is replaced only when it crashes, ignores an interrupt, has run
 //   `AgentHarnessLimits.maximumTurnsPerSession` turns (every screenshot stays in the
 //   thread's context), the model changes, or a turn did something forbidden (its
@@ -51,10 +54,11 @@ actor CodexHarness: AgentHarness {
 
     private enum ProcessPhase {
         case notRunning
-        // Listing MCP servers for the lockdown flags, or waiting for `initialize`,
-        // `model/list` and `thread/start` to be answered.
+        // Listing MCP servers for the lockdown flags, or waiting for `initialize` and
+        // `thread/start` to be answered.
         case launching
-        case ready(threadID: String)
+        // `threadModel` is the model the thread runs, from the `thread/start` answer.
+        case ready(threadID: String, threadModel: String)
         case failed(AgentHarnessFailure)
     }
 
@@ -324,7 +328,7 @@ actor CodexHarness: AgentHarness {
 
     private func finishLaunching(threadStartResult: CodexThreadStartResult) {
         stopStartupTimeout()
-        processPhase = .ready(threadID: threadStartResult.thread.id)
+        processPhase = .ready(threadID: threadStartResult.thread.id, threadModel: threadStartResult.model)
         turnTracker.threadStarted(codexThreadID: threadStartResult.thread.id)
         if configuration.model == nil {
             modelRunWithoutChoice = threadStartResult.model
@@ -451,6 +455,9 @@ actor CodexHarness: AgentHarness {
             hasCurrentProcessAnsweredInitialize = true
             guard let process = currentProcess else { return }
             send(CodexClientLine.initializedNotification(), to: process)
+            startThread()
+            // The list only fills the model picker and decides each turn's reasoning
+            // effort, so the thread doesn't wait for it.
             sendRequest(.modelList(modelsFromEarlierPages: [])) { requestID in
                 CodexClientLine.modelListRequest(requestID: requestID, cursor: nil)
             }
@@ -470,10 +477,8 @@ actor CodexHarness: AgentHarness {
         case (.modelList(let modelsFromEarlierPages), .success(let resultLine)):
             handleModelListPage(resultLine: resultLine, modelsFromEarlierPages: modelsFromEarlierPages)
         case (.modelList, .failure(let error)):
-            // The thread can start without the list; it only decides the reasoning
-            // effort, which is then left to Codex.
+            // Turns still run; their reasoning effort is left to Codex.
             Self.logger.error("Codex couldn't list its models: \(error.message, privacy: .public)")
-            startThread()
 
         case (.turnStart(let agentTurnID), .success(let resultLine)):
             do {
@@ -504,13 +509,11 @@ actor CodexHarness: AgentHarness {
             modelListPage = try CodexResponse.decodeResult(CodexModelListResult.self, fromResultLine: resultLine)
         } catch {
             Self.logger.error("Codex's model list was unreadable: \(String(describing: error), privacy: .private)")
-            startThread()
             return
         }
         let modelsSoFar = modelsFromEarlierPages + modelListPage.data
         guard let nextCursor = modelListPage.nextCursor else {
             availableModels = modelsSoFar
-            startThread()
             return
         }
         sendRequest(.modelList(modelsFromEarlierPages: modelsSoFar)) { requestID in
@@ -518,8 +521,6 @@ actor CodexHarness: AgentHarness {
         }
     }
 
-    // Sends `thread/start` once the model list is in (or couldn't be had), so the
-    // thread can ask for low reasoning effort only when its model accepts it.
     private func startThread() {
         let baseInstructions: String
         do {
@@ -531,12 +532,7 @@ actor CodexHarness: AgentHarness {
         let threadConfiguration = CodexThreadConfiguration(
             workingDirectoryPath: configuration.workingDirectoryURL.path,
             baseInstructions: baseInstructions,
-            model: configuration.model,
-            reasoningEffort: CodexModelOption.reasoningEffortToRequest(
-                chosenModel: configuration.model,
-                modelRunWithoutChoice: modelRunWithoutChoice,
-                availableModels: availableModels
-            )
+            model: configuration.model
         )
         sendRequest(.threadStart) { requestID in
             CodexClientLine.threadStartRequest(requestID: requestID, threadConfiguration: threadConfiguration)
@@ -587,7 +583,7 @@ actor CodexHarness: AgentHarness {
             case .startTurn(let agentTurnID):
                 startTurn(agentTurnID)
             case .interruptRunningTurn(let agentTurnID, let codexTurnID):
-                if let codexTurnID, case .ready(let threadID) = processPhase {
+                if let codexTurnID, case .ready(let threadID, _) = processPhase {
                     sendInterrupt(codexThreadID: threadID, codexTurnID: codexTurnID)
                 }
                 startInterruptGraceTimer(for: agentTurnID)
@@ -627,13 +623,14 @@ actor CodexHarness: AgentHarness {
     }
 
     private func startTurn(_ agentTurnID: AgentTurnID) {
-        guard case .ready(let threadID) = processPhase, let turnToStart = waitingTurns[agentTurnID] else {
+        guard case .ready(let threadID, let threadModel) = processPhase, let turnToStart = waitingTurns[agentTurnID] else {
             // The tracker only starts a turn that is still waiting, and only while a
             // thread is ready.
             preconditionFailure("\(agentTurnID) was started without a waiting caller or a ready thread")
         }
+        let reasoningEffort = CodexModelOption.reasoningEffortToRequest(forThreadModel: threadModel, availableModels: availableModels)
         sendRequest(.turnStart(agentTurnID)) { requestID in
-            CodexClientLine.turnStartRequest(requestID: requestID, threadID: threadID, turnInput: turnToStart.turnInput)
+            CodexClientLine.turnStartRequest(requestID: requestID, threadID: threadID, turnInput: turnToStart.turnInput, reasoningEffort: reasoningEffort)
         }
         turnsSentToCurrentProcess += 1
         if turnsSentToCurrentProcess >= AgentHarnessLimits.maximumTurnsPerSession {

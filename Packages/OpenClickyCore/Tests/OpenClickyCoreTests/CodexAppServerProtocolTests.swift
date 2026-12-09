@@ -99,22 +99,22 @@ struct CodexAppServerProtocolTests {
         #expect(offeredModels.filter(\.isDefault).map(\.value) == [configuredModel.model])
     }
 
-    // Low effort is asked for only when the model the thread runs accepts it.
-    @Test func lowReasoningEffortOnlyForModelsThatAcceptIt() throws {
+    // Low effort is asked for only when the model the thread runs (as `thread/start`
+    // answered) accepts it; nothing is guessed before that answer.
+    @Test func lowReasoningEffortOnlyForThreadModelsThatAcceptIt() throws {
         let modelList = try successfulResult(CodexModelListResult.self, answering: .modelList, in: "codex-model-list.transcript")
         #expect(modelList.data.allSatisfy { $0.supportedReasoningEfforts.contains("low") })
-        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: "gpt-5.6-luna", modelRunWithoutChoice: nil, availableModels: modelList.data) == "low")
-        // No choice: the listed default, until a thread has shown what runs.
-        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: nil, modelRunWithoutChoice: nil, availableModels: modelList.data) == "low")
+        let recordedThreadModel = try successfulResult(CodexThreadStartResult.self, answering: .threadStart, in: "codex-image-turn.transcript").model
+        #expect(CodexModelOption.reasoningEffortToRequest(forThreadModel: recordedThreadModel, availableModels: modelList.data) == "low")
 
         let highOnlyModel = try JSONDecoder().decode(
             CodexModelOption.self,
             from: Data(#"{"model":"high-only","displayName":"High only","hidden":false,"isDefault":false,"inputModalities":["text","image"],"supportedReasoningEfforts":[{"reasoningEffort":"high","description":"Deep"}]}"#.utf8)
         )
-        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: nil, modelRunWithoutChoice: "high-only", availableModels: modelList.data + [highOnlyModel]) == nil)
-        // A model the list doesn't know about, or no list at all.
-        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: "unlisted", modelRunWithoutChoice: nil, availableModels: modelList.data) == nil)
-        #expect(CodexModelOption.reasoningEffortToRequest(chosenModel: nil, modelRunWithoutChoice: nil, availableModels: []) == nil)
+        #expect(CodexModelOption.reasoningEffortToRequest(forThreadModel: "high-only", availableModels: modelList.data + [highOnlyModel]) == nil)
+        // A model the list doesn't know about, or a list that hasn't arrived.
+        #expect(CodexModelOption.reasoningEffortToRequest(forThreadModel: "unlisted", availableModels: modelList.data) == nil)
+        #expect(CodexModelOption.reasoningEffortToRequest(forThreadModel: recordedThreadModel, availableModels: []) == nil)
     }
 
     @Test func modelsThatCantSeeScreenshotsAreNotOffered() throws {
@@ -135,24 +135,45 @@ struct CodexAppServerProtocolTests {
         let recordedInitialized = try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .initialized).first)
         #expect(try CodexFixtures.jsonObject(CodexClientLine.initializedNotification()) == CodexFixtures.jsonObject(recordedInitialized))
 
-        let recordedThreadStart = try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .threadStart).first)
+        // The recording asked for low effort in the thread's `config`; the effort now
+        // goes on each `turn/start` instead, so the thread asks for nothing else.
+        let recordedThreadStartObject = try CodexFixtures.jsonObject(try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .threadStart).first))
+        let recordedThreadStartParameters = try #require((recordedThreadStartObject["params"] as? NSDictionary)?.mutableCopy() as? NSMutableDictionary)
+        recordedThreadStartParameters.removeObject(forKey: "config")
         let encodedThreadStart = CodexClientLine.threadStartRequest(requestID: .number(2), threadConfiguration: CodexThreadConfiguration(
             workingDirectoryPath: "/private/tmp/openclicky-fixture-workspace",
             baseInstructions: "You are a concise assistant. Plain text only. Answer in one short sentence.",
-            model: nil,
-            reasoningEffort: CodexModelOption.preferredReasoningEffort
+            model: nil
         ))
-        #expect(try CodexFixtures.jsonObject(encodedThreadStart) == CodexFixtures.jsonObject(recordedThreadStart))
+        let encodedThreadStartObject = try CodexFixtures.jsonObject(encodedThreadStart)
+        #expect(encodedThreadStartObject["params"] as? NSDictionary == recordedThreadStartParameters)
+        #expect(encodedThreadStartObject["method"] as? String == recordedThreadStartObject["method"] as? String)
 
         let recordedTurnStartObject = try CodexFixtures.jsonObject(try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .turnStart).first))
         let recordedThreadID = try #require((recordedTurnStartObject["params"] as? NSDictionary)?["threadId"] as? String)
         let testImageData = try Data(contentsOf: FixtureTranscript.fixtureURL("red-and-blue-test-image.jpg"))
-        let encodedTurnStart = CodexClientLine.turnStartRequest(requestID: .number(3), threadID: recordedThreadID, turnInput: AgentTurnInput(
+        let recordedTurnInput = AgentTurnInput(
             userText: "What two colours are in this image? One short sentence.",
             images: [AgentTurnImage(label: "Screen 1 (test image):", base64EncodedJPEG: testImageData.base64EncodedString())]
-        ))
+        )
+        let encodedTurnStart = CodexClientLine.turnStartRequest(requestID: .number(3), threadID: recordedThreadID, turnInput: recordedTurnInput, reasoningEffort: nil)
         #expect(!encodedTurnStart.contains("\n"))
         #expect(try CodexFixtures.jsonObject(encodedTurnStart) == recordedTurnStartObject)
+
+        // With an effort, `turn/start` carries it as `effort`, the field the stage-0 job
+        // probes on 0.167.0 sent on `turn/start` and Codex accepted.
+        let encodedLowEffortTurnStartParameters = try #require(try CodexFixtures.jsonObject(CodexClientLine.turnStartRequest(
+            requestID: .number(3),
+            threadID: recordedThreadID,
+            turnInput: recordedTurnInput,
+            reasoningEffort: CodexModelOption.preferredReasoningEffort
+        ))["params"] as? NSDictionary)
+        let recordedJobTurnStartLine = try #require(try CodexFixtures.sentLines(in: "Jobs/codex-jobs-approvals-after-respawn-resume.transcript", method: .turnStart).first)
+        let recordedJobTurnStartParameters = try #require(try CodexFixtures.jsonObject(recordedJobTurnStartLine)["params"] as? NSDictionary)
+        #expect(encodedLowEffortTurnStartParameters["effort"] as? String == recordedJobTurnStartParameters["effort"] as? String)
+        let lowEffortParametersWithoutEffort = try #require(encodedLowEffortTurnStartParameters.mutableCopy() as? NSMutableDictionary)
+        lowEffortParametersWithoutEffort.removeObject(forKey: "effort")
+        #expect(lowEffortParametersWithoutEffort == recordedTurnStartObject["params"] as? NSDictionary)
 
         let recordedInterrupt = try #require(try CodexFixtures.sentLines(in: "codex-interrupt-mid-stream.transcript", method: .turnInterrupt).first)
         let recordedInterruptParameters = try #require(try CodexFixtures.jsonObject(recordedInterrupt)["params"] as? NSDictionary)

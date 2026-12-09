@@ -29,8 +29,6 @@ struct CodexThreadConfiguration: Sendable, Equatable {
     let baseInstructions: String
     // nil leaves the choice to Codex (its default model).
     let model: String?
-    // nil leaves the effort to Codex (the user's config, or the model's default).
-    let reasoningEffort: String?
 }
 
 // Encodes the lines written to `codex app-server`'s stdin: newline-delimited JSON-RPC
@@ -73,7 +71,6 @@ enum CodexClientLine {
                 // Nothing about the conversation (or its screenshots) is written to disk.
                 ephemeral: true,
                 baseInstructions: threadConfiguration.baseInstructions,
-                config: threadConfiguration.reasoningEffort.map(ThreadConfigOverrides.init(modelReasoningEffort:)),
                 model: threadConfiguration.model
             )
         ))
@@ -81,8 +78,10 @@ enum CodexClientLine {
 
     // Each screenshot is preceded by its label so the model can tell screens apart;
     // the user's words come last. Images travel inline as data URLs, so no temporary
-    // files are written.
-    static func turnStartRequest(requestID: CodexRequestID, threadID: String, turnInput: AgentTurnInput) -> String {
+    // files are written. `reasoningEffort` (nil: Codex's choice) is sent with every
+    // turn because only the thread's start answer says which model runs, and so which
+    // efforts it accepts.
+    static func turnStartRequest(requestID: CodexRequestID, threadID: String, turnInput: AgentTurnInput, reasoningEffort: String?) -> String {
         var inputItems: [UserInputItem] = []
         for image in turnInput.images {
             inputItems.append(.text(image.label))
@@ -92,7 +91,7 @@ enum CodexClientLine {
         return encodeAsSingleLine(RequestLine(
             id: requestID,
             method: .turnStart,
-            params: TurnStartParameters(threadId: threadID, input: inputItems)
+            params: TurnStartParameters(threadId: threadID, input: inputItems, effort: reasoningEffort)
         ))
     }
 
@@ -177,22 +176,15 @@ enum CodexClientLine {
         let approvalPolicy: String
         let ephemeral: Bool
         let baseInstructions: String
-        // Each is omitted from the JSON when nil.
-        let config: ThreadConfigOverrides?
+        // Omitted from the JSON when nil.
         let model: String?
-    }
-
-    private struct ThreadConfigOverrides: Encodable {
-        let modelReasoningEffort: String
-
-        private enum CodingKeys: String, CodingKey {
-            case modelReasoningEffort = "model_reasoning_effort"
-        }
     }
 
     private struct TurnStartParameters: Encodable {
         let threadId: String
         let input: [UserInputItem]
+        // Omitted from the JSON when nil.
+        let effort: String?
     }
 
     private enum UserInputItem: Encodable {

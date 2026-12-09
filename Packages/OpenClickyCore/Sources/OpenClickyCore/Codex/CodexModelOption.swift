@@ -57,14 +57,13 @@ extension CodexModelOption {
     // Short spoken answers need little reasoning, and lower effort answers sooner.
     static let preferredReasoningEffort = "low"
 
-    // `preferredReasoningEffort` when the model the thread will run accepts it, else
-    // nil (Codex then uses the user's configured effort or the model's default). With
-    // no model chosen, the thread runs the model learned from an earlier thread, or
-    // else, most likely, the one `model/list` names as default.
-    static func reasoningEffortToRequest(chosenModel: String?, modelRunWithoutChoice: String?, availableModels: [CodexModelOption]) -> String? {
-        let modelToRun = chosenModel ?? modelRunWithoutChoice ?? availableModels.first(where: \.isListedDefault)?.model
-        guard let modelOptionToRun = availableModels.first(where: { $0.model == modelToRun }),
-              modelOptionToRun.supportedReasoningEfforts.contains(preferredReasoningEffort)
+    // `preferredReasoningEffort` when `threadModel` (the model a thread runs, as its
+    // `thread/start` answer names it) accepts it, else nil: Codex then keeps the
+    // user's configured effort or the model's default. Also nil while `model/list`
+    // hasn't answered, or when it doesn't list the model.
+    static func reasoningEffortToRequest(forThreadModel threadModel: String, availableModels: [CodexModelOption]) -> String? {
+        guard let threadModelOption = availableModels.first(where: { $0.model == threadModel }),
+              threadModelOption.supportedReasoningEfforts.contains(preferredReasoningEffort)
         else { return nil }
         return preferredReasoningEffort
     }
