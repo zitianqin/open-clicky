@@ -117,6 +117,20 @@ rm -rf "$SCRATCH"
 - Never run `xcodebuild test`: the app-hosted tests launch the app.
 - Delete the scratch DerivedData afterwards.
 
+## Releasing
+
+Releases are built and published from this Mac (no CI). Cut one after each milestone PR merges, from the main checkout on an up-to-date `main`:
+
+```bash
+scripts/release.sh <version> --dry-run   # check the build, zip and notes first
+scripts/release.sh <version>
+```
+
+It bumps `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, runs the package tests, archives a Release build into a temporary folder, signs, zips, writes notes from the PRs merged since the last `v*` tag, then commits "Release v<version>", pushes the tag and creates the GitHub release (always with `--repo`, because this repo is a fork). Details in `scripts/README.md`.
+
+- **Signing**: set `OPENCLICKY_DEVELOPER_ID_IDENTITY` (`Developer ID Application: Name (TEAMID)`) and `OPENCLICKY_NOTARY_PROFILE` (an `xcrun notarytool store-credentials` profile) to sign with Developer ID, notarize and staple. Without them the app is signed ad hoc: macOS blocks the first launch, so downloaders must right-click → Open (macOS 14) or click Open Anyway in System Settings › Privacy & Security (macOS 15+).
+- This is the one allowed signed command-line build. It never launches the app.
+
 ## Code Style & Conventions
 
 ### Variable and Method Naming
@@ -151,7 +165,7 @@ IMPORTANT: Follow these naming rules strictly. Clarity is the top priority.
 - Do not add features, refactor code, or make "improvements" beyond what was asked
 - Do not add docstrings, comments, or type annotations to code you did not change
 - Do not try to fix the known non-blocking warnings (Swift 6 concurrency, deprecated onChange)
-- Do not run `xcodebuild` from the terminal except the unsigned scratch build in Build & Run, and never `xcodebuild test`
+- Do not run `xcodebuild` from the terminal except the unsigned scratch build in Build & Run and `scripts/release.sh`, and never `xcodebuild test`
 
 ## Git Workflow
 

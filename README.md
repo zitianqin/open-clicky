@@ -8,7 +8,13 @@ Its brain is the agent CLI you already have on your Mac, signed in with your own
 
 - macOS 14.2 or later
 - Claude Code installed and logged in (run `claude` in Terminal once to log in)
-- Xcode, to build the app
+- Xcode, to build the app yourself
+
+## Install
+
+1. Download the latest `OpenClicky-<version>.zip` from [GitHub Releases](https://github.com/zitianqin/openclicky/releases) and unzip it.
+2. Move OpenClicky.app to your Applications folder.
+3. Open it. If the release says it isn't notarized, macOS blocks the first launch: right-click the app and choose **Open** (macOS 14), or open it once and then click **Open Anyway** in System Settings › Privacy & Security (macOS 15 and later).
 
 ## Build and run
 
