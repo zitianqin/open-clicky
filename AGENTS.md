@@ -33,6 +33,7 @@ A local Swift package holding all non-UI agent logic, linked by the app target:
 - `Claude/`: `ClaudeCodeHarness` (turn queue, interrupt, stall watchdog, model change, session recycling), the stream-json wire types, `ClaudeCodeVersion` and `ClaudeCodeAuthStatus`.
 - `Harness/`: agent-neutral turn types and `AgentTurnScheduler` (at most one running and one pending turn).
 - `Speech/`: `SpokenSentenceChunker`.
+- `Jobs/`: the background-job model (see Agent jobs below).
 
 Its tests use recorded, scrubbed CLI fixtures. See Build & Run for how to run them.
 
@@ -56,6 +57,18 @@ Its tests use recorded, scrubbed CLI fixtures. See Build & Run for how to run th
 
 **Transient Cursor Mode**: When "Show OpenClicky" is off, pressing the hotkey fades in the cursor overlay for the interaction. Every event that ends part of it (dictation idle, response finished, synthesizer stopped speaking, pointing finished) calls `scheduleTransientHideIfNeeded()`, which fades the overlay out `transientOverlayLingerDuration` after the last of them. Speech counts until the synthesizer's queue is empty (`hasQueuedSpeech`), so a sentence that is queued but not yet audible keeps the cursor up, and speech starting cancels a pending fade. No polling.
 
+### Agent jobs (M1, in progress)
+
+Background jobs: the chat agent hands work to a separate Claude Code or Codex process that runs in its own folder. Stage 1 is the pure model in `OpenClickyCore/Jobs/`; no spawning or UI yet.
+
+- **Types:** `JobID`/`JobShortID`, `JobRecord` (versioned job.json), `JobLifecycleState` (the state machine), `JobStore` (actor: records, session claims, launch recovery, delete), `JobWorkspaceLayout`, `AgentReplyStreamParser` (POINT then JOB directives), `JobRecallBlock` (the fenced "your jobs" text) and the approval model (`JobApprovalRequest`, `JobApprovalDecision`, `JobApprovalGrant`).
+- **Invariants:**
+  - The Jobs store folder (Application Support) stays outside every root a job's CLI may write: Claude's sandbox `denyWrite` and `--restricted` working folders, Codex's workspace-write roots. Nothing else keeps the agent from editing its own record.
+  - A record holds only its job folder's name; the store rebuilds the path from the agent folder and refuses any name or link that leads elsewhere.
+  - "Allow for this job" grants are exact and non-transitive: same tool, same command and folder, or already-approved files. Never for tools with no target, paths with links, or commands that run in (or run a program from) the job folder. Each grant is re-checked on every request.
+  - One process per CLI session (two lose turns): `JobStore.claimSession` saves a spawn marker before spawning, and the process (pid, start time, group) right after.
+
+
 ## Key Files
 
 | File | Lines | Purpose |
@@ -78,6 +91,15 @@ Its tests use recorded, scrubbed CLI fixtures. See Build & Run for how to run th
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Claude/ClaudeCodeHarness.swift` | ~611 | The Claude Code stream-json harness actor. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Process/AgentProcess.swift` | ~262 | Agent child-process I/O. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Speech/SpokenSentenceChunker.swift` | ~200 | Splits streamed text into speakable sentences and holds back `[POINT:]` tags. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobRecord.swift` | ~210 | `JobRecord` (job.json) and its parts: plan, usage, final message, session process. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobLifecycle.swift` | ~215 | The job state machine, outcomes and failure reasons. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobStore.swift` | ~385 | Actor owning job records on disk: atomic saves, session claims, launch recovery, checked workspaces, delete. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobApproval.swift` | ~250 | Approval requests from both CLIs, decisions, and exact "allow for this job" grants. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/AgentReplyParser.swift` | ~200 | Reads POINT and JOB directives at the end of a streamed chat reply; the brief is never spoken. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobRecallBlock.swift` | ~120 | The fenced, tag-stripped "your jobs" block added to chat turns. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobWorkspaceLayout.swift` | ~150 | Job folders: sanitised `<slug>-<shortID>` names, output/, tmp/, memory.md. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobProcessLiveness.swift` | ~110 | Process identity from the kernel and the launch-recovery decisions. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobPathResolution.swift` | ~100 | Injectable symbolic-link resolution and the path rules grants and the store use. |
 
 ## Build & Run
 
