@@ -104,8 +104,7 @@ struct CodexHarnessLaunchTests {
         await codexHarness.start()
 
         let startupFailure = try #require(await codexHarness.firstReportedFailure())
-        #expect(startupFailure.summary.contains("~/.codex/config.toml"))
-        #expect(startupFailure.privateDetail == "team.tools")
+        #expect(startupFailure.description.hasPrefix("Codex wasn't started because OpenClicky can't turn off these MCP servers: team.tools. Rename them in ~/.codex/config.toml"))
         #expect(!startupFailure.summary.contains("team.tools"))
         await codexHarness.shutDown()
         #expect(try fakeCodex.invocations(startingWith: "app-server").isEmpty)

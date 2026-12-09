@@ -23,6 +23,23 @@ public struct AgentTurnInput: Sendable, Equatable {
     }
 }
 
+// The limits every harness runs its agent session under.
+enum AgentHarnessLimits {
+    // Every turn's screenshots stay in the session's context, so cost and latency grow
+    // with each turn. Ten turns keeps a typical back-and-forth in one session while
+    // bounding that growth.
+    static let maximumTurnsPerSession = 10
+    // How many recent exchanges a replacement session is told about.
+    static let maximumRememberedExchanges = 10
+    // Measured first-token latency is under 3s for Claude Code and about 5s for Codex
+    // (0.167.0) on a cold turn with a screenshot, and both emit events throughout a
+    // turn. 45s of silence means the request is stuck, not slow.
+    static let turnInactivityStallTimeout: Duration = .seconds(45)
+    // Measured: an interrupt produces the turn's terminal event within milliseconds
+    // for both CLIs. Five seconds without one means the process isn't listening any more.
+    static let interruptGracePeriod: Duration = .seconds(5)
+}
+
 // A finished question and answer, kept as text so a fresh session can be told what
 // was said earlier without resending screenshots.
 struct AgentConversationExchange: Sendable, Equatable {

@@ -264,10 +264,11 @@ actor CodexHarness: AgentHarness {
             spawnProcess(generation: generation, lockdownArguments: lockdownArguments)
         case .failure(CodexLockdownArgumentsError.mcpServersCannotBeTurnedOff(let mcpServerNames)):
             // The names come from the user's config, so they go in the private detail,
-            // which the panel shows.
+            // which the panel shows right after the summary's colon, followed by what
+            // to do about them.
             enterFailedState(AgentHarnessFailure(
-                summary: "Codex wasn't started because OpenClicky can't turn off these MCP servers. Rename them in ~/.codex/config.toml to use only letters, digits, - and _, or remove them",
-                privateDetail: mcpServerNames.joined(separator: ", ")
+                summary: "Codex wasn't started because OpenClicky can't turn off these MCP servers",
+                privateDetail: "\(mcpServerNames.joined(separator: ", ")). Rename them in ~/.codex/config.toml to use only letters, digits, - and _, or remove them"
             ))
         case .failure(let error):
             // Without the server list the user's MCP servers can't be turned off, and
