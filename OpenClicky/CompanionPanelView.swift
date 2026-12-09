@@ -8,15 +8,14 @@
 //
 
 import AVFoundation
-import ServiceManagement
 import SwiftUI
 
 struct CompanionPanelView: View {
     @ObservedObject var companionManager: CompanionManager
-    /// Mirrors `SMAppService.mainApp.status`, which SwiftUI can't observe.
-    /// Re-read from the system when the panel appears and after every toggle,
-    /// so it never drifts from what System Settings > Login Items shows.
-    @State private var isLaunchAtLoginEnabled = SMAppService.mainApp.status == .enabled
+    /// Refreshed by MenuBarPanelManager every time the panel opens. This view
+    /// is created once and only hidden between openings, so `.onAppear` would
+    /// not re-run.
+    @ObservedObject var launchAtLoginManager: LaunchAtLoginManager
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -78,9 +77,6 @@ struct CompanionPanelView: View {
         }
         .frame(width: 320)
         .background(panelBackground)
-        .onAppear {
-            refreshLaunchAtLoginStatus()
-        }
     }
 
     // MARK: - Header
@@ -389,51 +385,44 @@ struct CompanionPanelView: View {
 
     // MARK: - Launch At Login Toggle
 
+    /// The toggle always shows the real system status; when the last change
+    /// needs approval or failed, one line under it says why.
     private var launchAtLoginToggleRow: some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "power.circle")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .frame(width: 16)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                HStack(spacing: 8) {
+                    Image(systemName: "power.circle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(DS.Colors.textTertiary)
+                        .frame(width: 16)
 
-                Text("Launch at login")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(DS.Colors.textSecondary)
+                    Text("Launch at login")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(DS.Colors.textSecondary)
+                }
+
+                Spacer()
+
+                Toggle("", isOn: Binding(
+                    get: { launchAtLoginManager.isLaunchAtLoginEnabled },
+                    set: { launchAtLoginManager.setLaunchAtLoginEnabled($0) }
+                ))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .tint(DS.Colors.accent)
+                .scaleEffect(0.8)
+                .pointerCursor()
             }
 
-            Spacer()
-
-            Toggle("", isOn: Binding(
-                get: { isLaunchAtLoginEnabled },
-                set: { setLaunchAtLoginEnabled($0) }
-            ))
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .tint(DS.Colors.accent)
-            .scaleEffect(0.8)
-            .pointerCursor()
+            if let launchAtLoginHintText = launchAtLoginManager.launchAtLoginHintText {
+                Text(launchAtLoginHintText)
+                    .font(.system(size: 10))
+                    .foregroundColor(launchAtLoginManager.isLaunchAtLoginHintAFailure ? DS.Colors.warning : DS.Colors.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 24)
+            }
         }
         .padding(.vertical, 4)
-    }
-
-    /// Registers or unregisters OpenClicky as a login item. On failure the
-    /// error is logged and the toggle snaps back to the real system status.
-    private func setLaunchAtLoginEnabled(_ shouldLaunchAtLogin: Bool) {
-        do {
-            if shouldLaunchAtLogin {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            print("⚠️ OpenClicky: Failed to \(shouldLaunchAtLogin ? "register" : "unregister") login item: \(error)")
-        }
-        refreshLaunchAtLoginStatus()
-    }
-
-    private func refreshLaunchAtLoginStatus() {
-        isLaunchAtLoginEnabled = SMAppService.mainApp.status == .enabled
     }
 
     // MARK: - Model Picker

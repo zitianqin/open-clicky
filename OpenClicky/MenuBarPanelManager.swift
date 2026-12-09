@@ -32,6 +32,7 @@ final class MenuBarPanelManager: NSObject {
     private var dismissPanelObserver: NSObjectProtocol?
 
     private let companionManager: CompanionManager
+    private let launchAtLoginManager = LaunchAtLoginManager()
     private let panelWidth: CGFloat = 320
     private let panelHeight: CGFloat = 380
 
@@ -131,6 +132,10 @@ final class MenuBarPanelManager: NSObject {
             createPanel()
         }
 
+        // The user may have changed Login Items in System Settings while the
+        // panel was hidden, so re-read it before the panel is shown.
+        launchAtLoginManager.refreshRegistrationStatus()
+
         positionPanelBelowStatusItem()
 
         panel?.makeKeyAndOrderFront(nil)
@@ -144,7 +149,10 @@ final class MenuBarPanelManager: NSObject {
     }
 
     private func createPanel() {
-        let companionPanelView = CompanionPanelView(companionManager: companionManager)
+        let companionPanelView = CompanionPanelView(
+            companionManager: companionManager,
+            launchAtLoginManager: launchAtLoginManager
+        )
             .frame(width: panelWidth)
 
         let hostingView = NSHostingView(rootView: companionPanelView)

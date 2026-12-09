@@ -103,15 +103,18 @@ enum BuddyNavigationMode {
 // streaming text bubble (responding).
 struct BlueCursorView: View {
     let screenFrame: CGRect
-    let isFirstAppearance: Bool
+    /// Set when this overlay was built for an onboarding run: the view the
+    /// cursor starts on plays the welcome bubble and reports back to
+    /// CompanionManager with this identifier. Nil for a plain overlay.
+    let onboardingSequenceIdentifier: UUID?
     @ObservedObject var companionManager: CompanionManager
 
     @State private var cursorPosition: CGPoint
     @State private var isCursorOnThisScreen: Bool
 
-    init(screenFrame: CGRect, isFirstAppearance: Bool, companionManager: CompanionManager) {
+    init(screenFrame: CGRect, onboardingSequenceIdentifier: UUID?, companionManager: CompanionManager) {
         self.screenFrame = screenFrame
-        self.isFirstAppearance = isFirstAppearance
+        self.onboardingSequenceIdentifier = onboardingSequenceIdentifier
         self.companionManager = companionManager
 
         // Seed the cursor position from the current mouse location so the
@@ -123,6 +126,9 @@ struct BlueCursorView: View {
         _isCursorOnThisScreen = State(initialValue: screenFrame.contains(mouseLocation))
     }
     @State private var timer: Timer?
+    /// Types the welcome bubble one character at a time. Invalidated when
+    /// typing finishes or the view disappears.
+    @State private var welcomeTypingTimer: Timer?
     @State private var welcomeText: String = ""
     @State private var showWelcome: Bool = true
     @State private var bubbleSize: CGSize = .zero
@@ -166,6 +172,16 @@ struct BlueCursorView: View {
 
     private let fullWelcomeMessage = "hey! i'm openclicky"
 
+    /// The cursor fades in slowly on onboarding so the user notices it
+    /// before the welcome bubble starts typing.
+    private static let welcomeCursorFadeInDuration: TimeInterval = 2.0
+    /// Delay between typed welcome characters, quick enough to read as typing.
+    private static let welcomeTypingCharacterInterval: TimeInterval = 0.03
+    /// How long the fully typed welcome stays up before fading: long enough
+    /// to read the short greeting before the pointing demo takes over.
+    private static let welcomeBubbleHoldDurationBeforeFade: TimeInterval = 2.0
+    private static let welcomeBubbleFadeOutDuration: TimeInterval = 0.5
+
     private let navigationPointerPhrases = [
         "right here!",
         "this one!",
@@ -199,10 +215,12 @@ struct BlueCursorView: View {
                                 .preference(key: SizePreferenceKey.self, value: geo.size)
                         }
                     )
+                    // bubbleOpacity is animated explicitly by the welcome
+                    // sequence; an implicit animation here would override its
+                    // hold delay and completion timing.
                     .opacity(bubbleOpacity)
                     .position(x: cursorPosition.x + 10 + (bubbleSize.width / 2), y: cursorPosition.y + 18)
                     .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
-                    .animation(.easeOut(duration: 0.5), value: bubbleOpacity)
                     .onPreferenceChange(SizePreferenceKey.self) { newSize in
                         bubbleSize = newSize
                     }
@@ -327,15 +345,14 @@ struct BlueCursorView: View {
 
             startTrackingCursor()
 
-            // Only show welcome message on first appearance (app start)
-            // and only if the cursor starts on this screen
-            if isFirstAppearance && isCursorOnThisScreen {
-                withAnimation(.easeIn(duration: 2.0)) {
+            // Only play the welcome during onboarding, and only on the
+            // screen the cursor starts on.
+            if let onboardingSequenceIdentifier, isCursorOnThisScreen {
+                self.bubbleOpacity = 0.0
+                withAnimation(.easeIn(duration: Self.welcomeCursorFadeInDuration)) {
                     self.cursorOpacity = 1.0
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                    self.bubbleOpacity = 0.0
-                    startWelcomeAnimation()
+                } completion: {
+                    startWelcomeAnimation(onboardingSequenceIdentifier: onboardingSequenceIdentifier)
                 }
             } else {
                 self.cursorOpacity = 1.0
@@ -343,7 +360,13 @@ struct BlueCursorView: View {
         }
         .onDisappear {
             timer?.invalidate()
+            welcomeTypingTimer?.invalidate()
             navigationAnimationTimer?.invalidate()
+            // Stop the onboarding run this overlay was driving so its pending
+            // welcome completion and demo don't continue without a cursor.
+            if let onboardingSequenceIdentifier {
+                companionManager.onboardingOverlayDidDisappear(onboardingSequenceIdentifier: onboardingSequenceIdentifier)
+            }
         }
         .onChange(of: companionManager.detectedElementScreenLocation) { newLocation in
             // When a UI element location is detected, navigate the buddy to
@@ -653,35 +676,54 @@ struct BlueCursorView: View {
         navigationBubbleText = ""
         navigationBubbleOpacity = 0.0
         navigationBubbleScale = 1.0
-        companionManager.clearDetectedElementLocation()
+        companionManager.detectedElementPointingDidFinish()
     }
 
     // MARK: - Welcome Animation
 
-    private func startWelcomeAnimation() {
+    /// Types "hey! i'm openclicky", holds it, fades it out, then tells
+    /// CompanionManager the welcome is done so the pointing demo can start.
+    private func startWelcomeAnimation(onboardingSequenceIdentifier: UUID) {
         withAnimation(.easeIn(duration: 0.4)) {
             self.bubbleOpacity = 1.0
         }
 
-        var currentIndex = 0
-        Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { timer in
-            guard currentIndex < self.fullWelcomeMessage.count else {
-                timer.invalidate()
-                // Hold the text for 2 seconds, then fade it out
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                    self.bubbleOpacity = 0.0
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                    self.showWelcome = false
-                    // Continue onboarding with the pointing demo now that the welcome text is gone
-                    self.companionManager.performOnboardingDemoInteraction()
-                }
-                return
+        welcomeTypingTimer?.invalidate()
+        welcomeTypingTimer = Timer.scheduledTimer(
+            withTimeInterval: Self.welcomeTypingCharacterInterval,
+            repeats: true
+        ) { _ in
+            // Scheduled on the main run loop, so this always fires on the main actor.
+            MainActor.assumeIsolated {
+                typeNextWelcomeCharacter(onboardingSequenceIdentifier: onboardingSequenceIdentifier)
             }
+        }
+    }
 
-            let index = self.fullWelcomeMessage.index(self.fullWelcomeMessage.startIndex, offsetBy: currentIndex)
-            self.welcomeText.append(self.fullWelcomeMessage[index])
-            currentIndex += 1
+    private func typeNextWelcomeCharacter(onboardingSequenceIdentifier: UUID) {
+        let typedCharacterCount = welcomeText.count
+        guard typedCharacterCount < fullWelcomeMessage.count else {
+            finishWelcomeAnimation(onboardingSequenceIdentifier: onboardingSequenceIdentifier)
+            return
+        }
+        let nextCharacterIndex = fullWelcomeMessage.index(fullWelcomeMessage.startIndex, offsetBy: typedCharacterCount)
+        welcomeText.append(fullWelcomeMessage[nextCharacterIndex])
+    }
+
+    private func finishWelcomeAnimation(onboardingSequenceIdentifier: UUID) {
+        welcomeTypingTimer?.invalidate()
+        welcomeTypingTimer = nil
+
+        // The hold is the fade's delay, so the completion fires once the
+        // bubble is actually gone rather than after a separately timed guess.
+        let holdThenFadeOutAnimation = Animation
+            .easeOut(duration: Self.welcomeBubbleFadeOutDuration)
+            .delay(Self.welcomeBubbleHoldDurationBeforeFade)
+        withAnimation(holdThenFadeOutAnimation) {
+            self.bubbleOpacity = 0.0
+        } completion: {
+            self.showWelcome = false
+            companionManager.onboardingWelcomeAnimationDidFinish(onboardingSequenceIdentifier: onboardingSequenceIdentifier)
         }
     }
 }
@@ -763,9 +805,10 @@ private struct BlueCursorSpinnerView: View {
 class OverlayWindowManager {
     private var overlayWindows: [OverlayWindow] = []
 
-    /// Replaces any existing overlays with one per screen. Pass
-    /// `playWelcomeAnimation: true` to play the onboarding welcome sequence.
-    func showOverlay(onScreens screens: [NSScreen], companionManager: CompanionManager, playWelcomeAnimation: Bool) {
+    /// Replaces any existing overlays with one per screen. Pass an
+    /// `onboardingSequenceIdentifier` to play the onboarding welcome sequence
+    /// for that run, or nil for a plain overlay.
+    func showOverlay(onScreens screens: [NSScreen], companionManager: CompanionManager, onboardingSequenceIdentifier: UUID?) {
         // Hide any existing overlays
         hideOverlay()
 
@@ -775,7 +818,7 @@ class OverlayWindowManager {
 
             let contentView = BlueCursorView(
                 screenFrame: screen.frame,
-                isFirstAppearance: playWelcomeAnimation,
+                onboardingSequenceIdentifier: onboardingSequenceIdentifier,
                 companionManager: companionManager
             )
 

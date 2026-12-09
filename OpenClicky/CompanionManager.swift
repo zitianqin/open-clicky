@@ -42,9 +42,20 @@ final class CompanionManager: ObservableObject {
 
     // MARK: - Onboarding Sequence State
 
+    /// Identifies the onboarding run that may still advance: welcome bubble,
+    /// then demo pointing, then the "press control + option" prompt. A new
+    /// run (Start, replay, overlay rebuild) replaces it, and the hotkey or
+    /// overlay teardown clears it, so callbacks from an older run's views
+    /// carry a stale identifier and are ignored.
+    private var activeOnboardingSequenceIdentifier: UUID?
+
+    /// The onboarding demo's screenshot + Claude request. Cancelled when the
+    /// user presses the hotkey or the onboarding sequence restarts.
+    private var onboardingDemoTask: Task<Void, Never>?
+
     /// True while the buddy is pointing at something during the onboarding
-    /// demo. When the pointing animation finishes (the overlay clears the
-    /// detected element location), the "introduce yourself" prompt streams in.
+    /// demo. When the overlay reports the pointing flight finished, the
+    /// "introduce yourself" prompt streams in.
     private var isOnboardingDemoPointingInProgress = false
 
     // MARK: - Onboarding Prompt Bubble
@@ -53,6 +64,20 @@ final class CompanionManager: ObservableObject {
     @Published var onboardingPromptText: String = ""
     @Published var onboardingPromptOpacity: Double = 0.0
     @Published var showOnboardingPrompt: Bool = false
+
+    /// Identifies the prompt currently on screen, so a fade-out that finishes
+    /// after a newer prompt started doesn't clear the newer one.
+    private var onboardingPromptDisplayIdentifier: UUID?
+    /// Types the prompt one character at a time.
+    private var onboardingPromptTypingTimer: Timer?
+    private var onboardingPromptAutoDismissTask: Task<Void, Never>?
+
+    private static let onboardingPromptMessage = "press control + option and introduce yourself"
+    /// Delay between typed characters, quick enough to read as typing.
+    private static let onboardingPromptTypingCharacterInterval: TimeInterval = 0.03
+    /// How long the fully typed prompt stays up: enough to read it and try the
+    /// hotkey, after which it gets out of the way if the user ignores it.
+    private static let onboardingPromptAutoDismissDelay: Duration = .seconds(10)
 
     let buddyDictationManager = BuddyDictationManager()
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
@@ -156,9 +181,7 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// Called by BlueCursorView after the buddy finishes its pointing
-    /// animation and returns to cursor-following mode.
-    /// Triggers the onboarding sequence — dismisses the panel and restarts
+    /// Called by the panel's Start button. Dismisses the panel and restarts
     /// the overlay so the welcome animation, pointing demo and prompt play.
     func triggerOnboarding() {
         // Post notification so the panel manager can dismiss the panel
@@ -182,11 +205,21 @@ final class CompanionManager: ObservableObject {
         showCursorOverlay(playWelcomeAnimation: true)
     }
 
+    /// Rebuilds the overlay on every screen. The old views and whatever they
+    /// were animating go away, so any onboarding run and pointing target from
+    /// before are dropped first; a stale target would otherwise keep the new
+    /// cursor hidden while it waits for a flight that never happens.
     private func showCursorOverlay(playWelcomeAnimation: Bool) {
+        cancelOnboardingSequence()
+        clearDetectedElementLocation()
+
+        let onboardingSequenceIdentifier = playWelcomeAnimation ? UUID() : nil
+        activeOnboardingSequenceIdentifier = onboardingSequenceIdentifier
+
         overlayWindowManager.showOverlay(
             onScreens: NSScreen.screens,
             companionManager: self,
-            playWelcomeAnimation: playWelcomeAnimation
+            onboardingSequenceIdentifier: onboardingSequenceIdentifier
         )
         isOverlayVisible = true
     }
@@ -195,11 +228,18 @@ final class CompanionManager: ObservableObject {
         detectedElementScreenLocation = nil
         detectedElementDisplayFrame = nil
         detectedElementBubbleText = nil
+    }
 
-        if isOnboardingDemoPointingInProgress {
-            isOnboardingDemoPointingInProgress = false
-            startOnboardingPromptStream()
-        }
+    /// Called by BlueCursorView when the buddy is back to following the
+    /// cursor after pointing at a detected element (or the user cut the
+    /// return flight short). If that was the onboarding demo, the
+    /// "introduce yourself" prompt streams in next.
+    func detectedElementPointingDidFinish() {
+        clearDetectedElementLocation()
+
+        guard isOnboardingDemoPointingInProgress else { return }
+        isOnboardingDemoPointingInProgress = false
+        startOnboardingPromptStream()
     }
 
     func stop() {
@@ -385,15 +425,11 @@ final class CompanionManager: ObservableObject {
             // Cancel any in-progress response and TTS from a previous utterance
             currentResponseTask?.cancel()
             elevenLabsTTSClient.stopPlayback()
-            // The user is already talking, so skip the onboarding prompt that
-            // would otherwise stream in once the demo pointing is cleared.
-            isOnboardingDemoPointingInProgress = false
+            // The user is already talking, so the rest of onboarding (demo
+            // request, pointing follow-up and "press control + option"
+            // prompt) is no longer needed.
+            cancelOnboardingSequence()
             clearDetectedElementLocation()
-
-            // Dismiss the onboarding prompt if it's showing
-            if showOnboardingPrompt {
-                dismissOnboardingPrompt()
-            }
 
             pendingKeyboardShortcutStartTask?.cancel()
             pendingKeyboardShortcutStartTask = Task {
@@ -675,18 +711,64 @@ final class CompanionManager: ObservableObject {
         )
     }
 
-    /// Fades the onboarding prompt out, then clears it once the fade finishes.
+    // MARK: - Onboarding Sequence
+
+    /// Stops every pending step of the current onboarding run: the welcome
+    /// callback, the demo request, the pointing follow-up, and the prompt.
+    private func cancelOnboardingSequence() {
+        activeOnboardingSequenceIdentifier = nil
+        onboardingDemoTask?.cancel()
+        onboardingDemoTask = nil
+        isOnboardingDemoPointingInProgress = false
+        dismissOnboardingPrompt()
+    }
+
+    /// Called by the BlueCursorView that played the welcome bubble once it
+    /// has faded out. Starts the pointing demo if this run is still current.
+    func onboardingWelcomeAnimationDidFinish(onboardingSequenceIdentifier: UUID) {
+        guard onboardingSequenceIdentifier == activeOnboardingSequenceIdentifier else { return }
+        startOnboardingDemoInteraction()
+    }
+
+    /// Called when a BlueCursorView built for an onboarding run disappears,
+    /// so a run whose overlay was torn down (for example "Show OpenClicky"
+    /// switched off) doesn't carry on invisibly. Ignored for older runs.
+    func onboardingOverlayDidDisappear(onboardingSequenceIdentifier: UUID) {
+        guard onboardingSequenceIdentifier == activeOnboardingSequenceIdentifier else { return }
+        cancelOnboardingSequence()
+    }
+
+    /// Stops the prompt's typing and auto-dismiss, then fades it out and
+    /// clears it once the fade finishes.
     private func dismissOnboardingPrompt() {
+        onboardingPromptTypingTimer?.invalidate()
+        onboardingPromptTypingTimer = nil
+        onboardingPromptAutoDismissTask?.cancel()
+        onboardingPromptAutoDismissTask = nil
+
+        guard showOnboardingPrompt else { return }
+
+        let dismissedPromptDisplayIdentifier = onboardingPromptDisplayIdentifier
         withAnimation(.easeOut(duration: 0.3)) {
             onboardingPromptOpacity = 0.0
         } completion: {
+            guard self.onboardingPromptDisplayIdentifier == dismissedPromptDisplayIdentifier else { return }
+            self.onboardingPromptDisplayIdentifier = nil
             self.showOnboardingPrompt = false
             self.onboardingPromptText = ""
         }
     }
 
+    /// Types the "press control + option" prompt next to the cursor, then
+    /// dismisses it after `onboardingPromptAutoDismissDelay`. Any earlier
+    /// prompt's typing and dismissal are stopped first so two runs never
+    /// interleave their text.
     private func startOnboardingPromptStream() {
-        let message = "press control + option and introduce yourself"
+        onboardingPromptTypingTimer?.invalidate()
+        onboardingPromptAutoDismissTask?.cancel()
+        onboardingPromptAutoDismissTask = nil
+
+        onboardingPromptDisplayIdentifier = UUID()
         onboardingPromptText = ""
         showOnboardingPrompt = true
         onboardingPromptOpacity = 0.0
@@ -695,20 +777,41 @@ final class CompanionManager: ObservableObject {
             onboardingPromptOpacity = 1.0
         }
 
-        var currentIndex = 0
-        Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { timer in
-            guard currentIndex < message.count else {
-                timer.invalidate()
-                // Auto-dismiss after 10 seconds
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10.0) {
-                    guard self.showOnboardingPrompt else { return }
-                    self.dismissOnboardingPrompt()
-                }
+        onboardingPromptTypingTimer = Timer.scheduledTimer(
+            withTimeInterval: Self.onboardingPromptTypingCharacterInterval,
+            repeats: true
+        ) { [weak self] _ in
+            // Scheduled on the main run loop, so this always fires on the main actor.
+            MainActor.assumeIsolated {
+                self?.typeNextOnboardingPromptCharacter()
+            }
+        }
+    }
+
+    private func typeNextOnboardingPromptCharacter() {
+        let message = Self.onboardingPromptMessage
+        let typedCharacterCount = onboardingPromptText.count
+        guard typedCharacterCount < message.count else {
+            finishOnboardingPromptTyping()
+            return
+        }
+        let nextCharacterIndex = message.index(message.startIndex, offsetBy: typedCharacterCount)
+        onboardingPromptText.append(message[nextCharacterIndex])
+    }
+
+    private func finishOnboardingPromptTyping() {
+        onboardingPromptTypingTimer?.invalidate()
+        onboardingPromptTypingTimer = nil
+
+        onboardingPromptAutoDismissTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: Self.onboardingPromptAutoDismissDelay)
+            } catch {
+                // Cancelled because a newer prompt started or the user
+                // pressed the hotkey, which handle the prompt themselves.
                 return
             }
-            let index = message.index(message.startIndex, offsetBy: currentIndex)
-            self.onboardingPromptText.append(message[index])
-            currentIndex += 1
+            self?.dismissOnboardingPrompt()
         }
     }
 
@@ -729,20 +832,26 @@ final class CompanionManager: ObservableObject {
     """
 
     /// Captures a screenshot and asks Claude to find something interesting to
-    /// point at, then triggers the buddy's flight animation. Called by
-    /// BlueCursorView once the "hey! i'm openclicky" welcome bubble has faded
-    /// out. The "introduce yourself" prompt streams in after the pointing
-    /// animation finishes, or right away if there is nothing to point at.
-    func performOnboardingDemoInteraction() {
-        // Don't interrupt an active voice response
-        guard voiceState == .idle || voiceState == .responding else { return }
+    /// point at, then triggers the buddy's flight animation. Runs once the
+    /// "hey! i'm openclicky" welcome bubble has faded out. The "introduce
+    /// yourself" prompt streams in after the pointing flight finishes
+    /// (`detectedElementPointingDidFinish`), or right away if there is
+    /// nothing to point at. Pressing the hotkey cancels the whole thing.
+    private func startOnboardingDemoInteraction() {
+        // The user is already talking to OpenClicky, so skip the demo and
+        // the prompt rather than spend a Claude request on a result that
+        // would be thrown away.
+        guard voiceState == .idle else {
+            cancelOnboardingSequence()
+            return
+        }
 
-        Task {
+        onboardingDemoTask?.cancel()
+        onboardingDemoTask = Task {
             let didStartPointing = await pointAtSomethingForOnboardingDemo()
+            guard !Task.isCancelled else { return }
 
-            // Only stream the prompt if the user hasn't already started
-            // talking while the demo request was in flight.
-            if !didStartPointing && voiceState == .idle {
+            if !didStartPointing {
                 startOnboardingPromptStream()
             }
         }
@@ -761,6 +870,8 @@ final class CompanionManager: ObservableObject {
                 return false
             }
 
+            guard !Task.isCancelled else { return false }
+
             let dimensionInfo = " (image dimensions: \(cursorScreenCapture.screenshotWidthInPixels)x\(cursorScreenCapture.screenshotHeightInPixels) pixels)"
             let labeledImages = [(data: cursorScreenCapture.imageData, label: cursorScreenCapture.label + dimensionInfo)]
 
@@ -778,9 +889,9 @@ final class CompanionManager: ObservableObject {
                 return false
             }
 
-            // Don't fly off if the user started talking while the demo
-            // request was in flight.
-            guard voiceState == .idle else { return false }
+            // Don't fly off if the user pressed the hotkey or onboarding
+            // restarted while the demo request was in flight.
+            guard !Task.isCancelled else { return false }
 
             isOnboardingDemoPointingInProgress = true
 
@@ -794,7 +905,11 @@ final class CompanionManager: ObservableObject {
             print("🎯 Onboarding demo: pointing at \"\(parseResult.elementLabel ?? "element")\" — \"\(parseResult.spokenText)\"")
             return true
         } catch {
-            print("⚠️ Onboarding demo error: \(error)")
+            // A cancelled request is expected (hotkey or restart); the
+            // caller sees the cancellation and stops, so only log real failures.
+            if !Task.isCancelled {
+                print("⚠️ Onboarding demo error: \(error)")
+            }
             return false
         }
     }

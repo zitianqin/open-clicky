@@ -2,8 +2,6 @@
 //  OpenClickyTests.swift
 //  OpenClickyTests
 //
-//  Created by thorfinn on 3/2/26.
-//
 
 import Testing
 @testable import OpenClicky
