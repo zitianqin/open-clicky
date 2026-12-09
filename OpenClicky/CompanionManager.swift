@@ -85,7 +85,7 @@ final class CompanionManager: ObservableObject {
     /// The microphones and speakers, and the ones picked in Settings › Voice.
     /// Dictation and speech bind their audio engines through it.
     let audioDeviceCatalog = AudioDeviceCatalog()
-    /// Lazy so it can be given
+    /// Lazy (like the speech synthesizer below) so it can be given
     /// `audioDeviceCatalog`, which a stored property's initial value can't use.
     private(set) lazy var buddyDictationManager = BuddyDictationManager(audioDeviceCatalog: audioDeviceCatalog)
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
@@ -94,7 +94,7 @@ final class CompanionManager: ObservableObject {
     private(set) lazy var overlayWindowManager = OverlayWindowManager(
         isShownInScreenRecordingsPublisher: $isShownInScreenRecordings
     )
-    let localSpeechSynthesizer = LocalSpeechSynthesizer()
+    private(set) lazy var localSpeechSynthesizer = LocalSpeechSynthesizer(audioDeviceCatalog: audioDeviceCatalog)
     /// The local agent CLI that answers. It keeps the conversation's memory
     /// itself, so nothing here stores earlier exchanges.
     let agentSetupManager = AgentSetupManager(baseSystemPrompt: CompanionManager.companionVoiceResponseSystemPrompt)
