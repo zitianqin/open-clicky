@@ -2,74 +2,15 @@
 //  AgentSetupManager.swift
 //  OpenClicky
 //
-//  Finds the user's agent CLI, checks it can run, and owns the long-running
-//  harness that answers voice turns. Everything shown in the panel's Agent
-//  section (status, sign-in method, models) is read from the CLI itself.
+//  Finds the user's Claude Code CLI, checks it can run, and owns the
+//  long-running harness that answers voice turns. Everything shown in the
+//  panel's Agent section (status, sign-in method, models) is read from the
+//  CLI itself.
 //
 
 import Combine
 import Foundation
 import OpenClickyCore
-
-/// The agent CLIs OpenClicky can talk through. Each kind knows how to name
-/// itself and how to tell the user to fix its setup; the manager's public
-/// surface is the same for every kind, so another CLI slots in as a new case.
-enum AgentKind: String {
-    case claudeCode
-
-    var displayName: String {
-        switch self {
-        case .claudeCode:
-            return "Claude Code"
-        }
-    }
-
-    var commandLineTool: AgentCommandLineTool {
-        switch self {
-        case .claudeCode:
-            return .claudeCode
-        }
-    }
-
-    /// Shown under the status line when the CLI can't be found.
-    var installHint: String {
-        switch self {
-        case .claudeCode:
-            return "Install it with: curl -fsSL https://claude.ai/install.sh | bash"
-        }
-    }
-
-    /// Shown when the CLI is installed but signed out.
-    var loginHint: String {
-        switch self {
-        case .claudeCode:
-            return "Run claude in Terminal once to log in"
-        }
-    }
-
-    /// Shown when the installed CLI is older than the oldest version tested.
-    var updateHint: String {
-        switch self {
-        case .claudeCode:
-            return "Run claude update in Terminal"
-        }
-    }
-
-    /// The model picked when nothing (or nothing still offered) was chosen.
-    /// The only model name in the app: a spoken companion is latency-bound,
-    /// and Sonnet answers screenshots quickly and well. If a future CLI stops
-    /// offering it, the CLI's own first listed model is used instead.
-    var preferredDefaultModelValue: String {
-        switch self {
-        case .claudeCode:
-            return "sonnet"
-        }
-    }
-
-    fileprivate var selectedModelUserDefaultsKey: String {
-        "selectedModelValue.\(rawValue)"
-    }
-}
 
 /// Whether the agent can answer turns, and if not, what the user should do.
 enum AgentSetupStatus: Equatable {
@@ -82,13 +23,15 @@ enum AgentSetupStatus: Equatable {
     case failed(message: String)
 }
 
-/// A model the agent CLI offers, in the agent-neutral shape the panel shows.
+/// A model the agent CLI offers, in the shape the panel shows.
 struct AgentModelOption: Identifiable, Equatable {
     /// What the CLI is started with, for example "sonnet".
     let value: String
     let displayName: String
     /// Older and pinned versions, which the panel tucks under "More models".
     let isListedUnderMoreModels: Bool
+    /// The CLI's own default, which it runs when no model is passed.
+    let isCommandLineDefault: Bool
 
     var id: String { value }
 }
@@ -98,9 +41,21 @@ enum AgentSetupError: Error {
     case agentNotReady(AgentSetupStatus)
 }
 
+/// OpenClicky drives one agent CLI, Claude Code: the executable, version and
+/// sign-in checks and the harness below are all Claude Code's. A second
+/// agent will add a harness abstraction with two real implementations; until
+/// then the Claude Code specifics are plain constants here.
 @MainActor
 final class AgentSetupManager: ObservableObject {
-    let agentKind = AgentKind.claudeCode
+    static let agentDisplayName = "Claude Code"
+    /// Shown under the status line when the CLI can't be found.
+    static let installHint = "Install it with: curl -fsSL https://claude.ai/install.sh | bash"
+    /// Shown when the CLI is installed but signed out.
+    static let loginHint = "Run claude in Terminal once to log in"
+    /// Shown when the installed CLI is older than the oldest version tested.
+    static let updateHint = "Run claude update in Terminal"
+
+    private static let selectedModelUserDefaultsKey = "selectedModelValue.claudeCode"
 
     @Published private(set) var setupStatus = AgentSetupStatus.checking
 
@@ -111,10 +66,12 @@ final class AgentSetupManager: ObservableObject {
     /// The models the running CLI offers. Empty until its first handshake.
     @Published private(set) var availableModelOptions: [AgentModelOption] = []
 
-    @Published private(set) var selectedModelValue: String
+    /// The model the user picked, or nil to let the CLI use its own default
+    /// (no `--model` is passed). Saved in UserDefaults.
+    @Published private(set) var selectedModelValue: String?
 
-    /// Set when the saved model is no longer offered and the default was used
-    /// instead; cleared when the user picks a model.
+    /// Set when the saved model is no longer offered and the CLI's default was
+    /// used instead; cleared when the user picks a model.
     @Published private(set) var replacedSavedModelNotice: String?
 
     /// The persona and rules every session starts with.
@@ -134,8 +91,16 @@ final class AgentSetupManager: ObservableObject {
 
     init(baseSystemPrompt: String) {
         self.baseSystemPrompt = baseSystemPrompt
-        self.selectedModelValue = UserDefaults.standard.string(forKey: agentKind.selectedModelUserDefaultsKey)
-            ?? agentKind.preferredDefaultModelValue
+        self.selectedModelValue = UserDefaults.standard.string(forKey: Self.selectedModelUserDefaultsKey)
+    }
+
+    /// The model the agent runs: the user's choice, or else the one the CLI
+    /// lists as its default. Nil until the CLI has listed its models.
+    var activeModelOption: AgentModelOption? {
+        if let selectedModelValue {
+            return availableModelOptions.first { $0.value == selectedModelValue }
+        }
+        return availableModelOptions.first(where: \.isCommandLineDefault)
     }
 
     var isReadyForTurns: Bool {
@@ -198,7 +163,7 @@ final class AgentSetupManager: ObservableObject {
     /// Finds the CLI, then asks it for its version and sign-in state. Only a
     /// CLI that passes all three gets a harness.
     private func runSetupCheck() async {
-        let executableResolution = await AgentExecutableLocator().resolve(agentKind.commandLineTool)
+        let executableResolution = await AgentExecutableLocator().resolve(.claudeCode)
         guard case .found(let executableURL, let environment) = executableResolution else {
             await replaceHarness(with: nil)
             signInMethodDisplayName = nil
@@ -280,7 +245,8 @@ final class AgentSetupManager: ObservableObject {
             AgentModelOption(
                 value: claudeCodeModelOption.value,
                 displayName: claudeCodeModelOption.displayName,
-                isListedUnderMoreModels: claudeCodeModelOption.isOverflowModel
+                isListedUnderMoreModels: claudeCodeModelOption.isOverflowModel,
+                isCommandLineDefault: claudeCodeModelOption.isCommandLineDefault
             )
         }
         if availableModelOptions != modelOptions {
@@ -290,21 +256,28 @@ final class AgentSetupManager: ObservableObject {
     }
 
     /// A saved model can disappear (renamed, retired, or not on the user's
-    /// plan). Then the default is used and the panel says so.
+    /// plan). Then the CLI's own default is used and the panel says so.
     private func replaceSelectedModelIfNoLongerOffered() {
-        guard !availableModelOptions.isEmpty,
+        guard let selectedModelValue,
+              !availableModelOptions.isEmpty,
               !availableModelOptions.contains(where: { $0.value == selectedModelValue }) else { return }
 
-        let fallbackModelOption = availableModelOptions.first { $0.value == agentKind.preferredDefaultModelValue }
-            ?? availableModelOptions[0]
-        replacedSavedModelNotice = "\(selectedModelValue) isn't offered any more, so \(fallbackModelOption.displayName) is used"
-        applySelectedModel(value: fallbackModelOption.value)
+        let commandLineDefaultDisplayName = availableModelOptions.first(where: \.isCommandLineDefault)?.displayName
+            ?? "\(Self.agentDisplayName)'s default"
+        replacedSavedModelNotice = "\(selectedModelValue) isn't offered any more, so \(commandLineDefaultDisplayName) is used"
+        applySelectedModel(value: nil)
     }
 
-    private func applySelectedModel(value modelValue: String) {
+    /// Saves the choice and restarts the agent's session with it; nil clears
+    /// the saved choice so the CLI's default is used.
+    private func applySelectedModel(value modelValue: String?) {
         guard modelValue != selectedModelValue else { return }
         selectedModelValue = modelValue
-        UserDefaults.standard.set(modelValue, forKey: agentKind.selectedModelUserDefaultsKey)
+        if let modelValue {
+            UserDefaults.standard.set(modelValue, forKey: Self.selectedModelUserDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.selectedModelUserDefaultsKey)
+        }
         guard let claudeCodeHarness else { return }
         Task {
             await claudeCodeHarness.changeModel(to: modelValue)

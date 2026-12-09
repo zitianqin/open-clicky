@@ -453,6 +453,10 @@ final class CompanionManager: ObservableObject {
 
     private func speechSynthesizerSpeakingStateDidChange(isSpeaking: Bool) {
         if isSpeaking {
+            // A fade scheduled before this speech was queued may still be
+            // lingering; it must not hide the cursor while it talks.
+            transientHideTask?.cancel()
+            transientHideTask = nil
             guard voiceState == .processing else { return }
             voiceState = .responding
             if let currentResponseStartInstant {
@@ -496,7 +500,7 @@ final class CompanionManager: ObservableObject {
             // Dismiss the menu bar panel so it doesn't cover the screen
             NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
 
-            // Cancel any in-progress response and TTS from a previous utterance
+            // Cancel any in-progress agent response and speech from a previous question
             endInFlightVoiceInteraction()
             // The user is already talking, so the rest of onboarding (demo
             // request, pointing follow-up and "press control + option"
@@ -613,7 +617,7 @@ final class CompanionManager: ObservableObject {
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 print("⚠️ Agent response error: \(error)")
-                if let spokenErrorMessage = Self.spokenMessage(forAgentResponseError: error, agentKind: agentSetupManager.agentKind) {
+                if let spokenErrorMessage = Self.spokenMessage(forAgentResponseError: error) {
                     localSpeechSynthesizer.stopSpeaking()
                     speakErrorMessage(spokenErrorMessage)
                 }
@@ -717,14 +721,16 @@ final class CompanionManager: ObservableObject {
 
     /// If the cursor is in transient mode (user toggled "Show OpenClicky" off),
     /// fades out the overlay once the interaction is completely over: nothing
-    /// being recorded, no agent response in flight, nothing being spoken, no
-    /// pointing flight and no onboarding run. Called by each event that ends
+    /// being recorded, no agent response in flight, nothing queued or being
+    /// spoken, no pointing flight and no onboarding run. Speech is checked
+    /// with `hasQueuedSpeech`, not `isSpeaking`: a sentence handed to the
+    /// synthesizer a moment ago isn't speaking yet but will be. Called by each event that ends
     /// one of those, so the last one to finish starts the fade.
     private func scheduleTransientHideIfNeeded() {
         guard !isCursorOverlayEnabled && isOverlayVisible else { return }
         guard !buddyDictationManager.isDictationInProgress,
               currentResponseTask == nil,
-              !localSpeechSynthesizer.isSpeaking,
+              !localSpeechSynthesizer.hasQueuedSpeech,
               detectedElementScreenLocation == nil,
               activeOnboardingSequenceIdentifier == nil else { return }
 
@@ -764,14 +770,14 @@ final class CompanionManager: ObservableObject {
 
     /// What to say when a turn fails, or nil when there's nothing to say (the
     /// turn was replaced by a newer one, or OpenClicky is quitting).
-    private static func spokenMessage(forAgentResponseError error: Error, agentKind: AgentKind) -> String? {
-        let agentName = agentKind.displayName
+    private static func spokenMessage(forAgentResponseError error: Error) -> String? {
+        let agentName = AgentSetupManager.agentDisplayName
         if case AgentSetupError.agentNotReady(let setupStatus) = error {
             switch setupStatus {
             case .notInstalled:
                 return "\(agentName) isn't installed. Open the OpenClicky menu to see how to set it up."
             case .notLoggedIn:
-                return "\(agentName) isn't logged in. \(agentKind.loginHint)."
+                return "\(agentName) isn't logged in. \(AgentSetupManager.loginHint)."
             case .needsUpdate:
                 return "\(agentName) needs an update before I can use it. Open the OpenClicky menu for details."
             case .checking, .ready, .failed:

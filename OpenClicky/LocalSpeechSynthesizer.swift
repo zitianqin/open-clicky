@@ -59,6 +59,14 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// delegate may still report on them.
     private var queuedUtterances: [AVSpeechUtterance] = []
 
+    /// Utterances dropped by `stopSpeaking()` whose `didCancel` may still be
+    /// on its way. Delegate events carry an `ObjectIdentifier`, so these are
+    /// kept alive: a freed utterance's address could otherwise be reused by a
+    /// newly queued one, and the late event would match the wrong utterance.
+    /// The synthesizer reports in order, so once a newly queued utterance
+    /// starts, every event about these has been handled and they're released.
+    private var stoppedUtterancesAwaitingEvents: [AVSpeechUtterance] = []
+
     private var availableVoicesChangeObserver: NSObjectProtocol?
 
     /// True while anything queued hasn't finished being spoken, including a
@@ -103,9 +111,11 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
 
     /// Stops the current utterance and drops the rest of the queue. The
     /// delegate's `didCancel` for the interrupted utterance turns
-    /// `isSpeaking` off; queued utterances that never started get no callback,
-    /// so they are forgotten here.
+    /// `isSpeaking` off; queued utterances that never started get no callback.
+    /// All of them leave the queue now and wait in
+    /// `stoppedUtterancesAwaitingEvents` until the next utterance starts.
     func stopSpeaking() {
+        stoppedUtterancesAwaitingEvents.append(contentsOf: queuedUtterances)
         queuedUtterances.removeAll()
         speechSynthesizer.stopSpeaking(at: .immediate)
     }
@@ -114,6 +124,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
 
     private func utteranceDidStart(utteranceIdentifier: ObjectIdentifier) {
         guard queuedUtterances.contains(where: { ObjectIdentifier($0) == utteranceIdentifier }) else { return }
+        stoppedUtterancesAwaitingEvents.removeAll()
         if !isSpeaking {
             isSpeaking = true
         }
@@ -123,6 +134,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// nothing queued is left. A cancelled utterance from before
     /// `stopSpeaking()` is no longer queued but still ends the speech it was.
     private func utteranceDidEnd(utteranceIdentifier: ObjectIdentifier) {
+        stoppedUtterancesAwaitingEvents.removeAll { ObjectIdentifier($0) == utteranceIdentifier }
         queuedUtterances.removeAll { ObjectIdentifier($0) == utteranceIdentifier }
         if queuedUtterances.isEmpty && isSpeaking {
             isSpeaking = false

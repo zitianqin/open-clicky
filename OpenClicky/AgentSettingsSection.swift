@@ -69,7 +69,7 @@ struct AgentSettingsSection: View {
                         .foregroundColor(isAgentStatusAProblem ? DS.Colors.warning : DS.Colors.textTertiary)
                         .frame(width: 16)
 
-                    Text(agentSetupManager.agentKind.displayName)
+                    Text(AgentSetupManager.agentDisplayName)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(DS.Colors.textSecondary)
                 }
@@ -136,16 +136,15 @@ struct AgentSettingsSection: View {
 
     /// The one-line fix for a status that isn't ready.
     private var agentStatusHintText: String? {
-        let agentKind = agentSetupManager.agentKind
         switch agentSetupManager.setupStatus {
         case .checking, .ready:
             return nil
         case .notInstalled:
-            return agentKind.installHint
+            return AgentSetupManager.installHint
         case .notLoggedIn:
-            return agentKind.loginHint
+            return AgentSetupManager.loginHint
         case .needsUpdate(let installedVersion, let minimumTestedVersion):
-            return "\(installedVersion) is older than \(minimumTestedVersion). \(agentKind.updateHint)"
+            return "\(installedVersion) is older than \(minimumTestedVersion). \(AgentSetupManager.updateHint)"
         case .failed(let message):
             return message
         }
@@ -157,8 +156,9 @@ struct AgentSettingsSection: View {
         VStack(alignment: .leading, spacing: 2) {
             valueRow(systemImageName: "cpu", title: "Model") {
                 if agentSetupManager.availableModelOptions.isEmpty {
-                    // The CLI hasn't listed its models yet (or can't).
-                    Text(agentSetupManager.selectedModelValue)
+                    // The CLI hasn't listed its models yet (or can't), so it
+                    // runs the saved model or its own default.
+                    Text(agentSetupManager.selectedModelValue ?? "Default")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(DS.Colors.textTertiary)
                 } else {
@@ -204,15 +204,13 @@ struct AgentSettingsSection: View {
 
     private var selectedModelValueBinding: Binding<String> {
         Binding(
-            get: { agentSetupManager.selectedModelValue },
+            get: { agentSetupManager.activeModelOption?.value ?? "" },
             set: { agentSetupManager.selectModel(value: $0) }
         )
     }
 
     private var selectedModelDisplayName: String {
-        agentSetupManager.availableModelOptions
-            .first { $0.value == agentSetupManager.selectedModelValue }?
-            .displayName ?? agentSetupManager.selectedModelValue
+        agentSetupManager.activeModelOption?.displayName ?? agentSetupManager.selectedModelValue ?? "Default"
     }
 
     // MARK: - Voice

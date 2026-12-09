@@ -37,7 +37,7 @@ The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has 
 
 ## Terms
 
-OpenClicky runs your own, unmodified copy of the agent CLI under your own account, so that CLI's terms of service apply to everything it does. OpenClicky is meant for personal use on your own Mac. It is not for hosted or commercial use.
+OpenClicky runs your own, unmodified copy of Claude Code on your Mac, signed in to your own account. OpenClicky never sees or handles your credentials. Anthropic's terms apply to how you use Claude Code through it, including what a consumer subscription may be used for.
 
 ## Credit
 

@@ -176,10 +176,18 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         isPreparingToRecord || isRecordingFromKeyboardShortcut || isFinalizingTranscript
     }
 
-    var needsInitialPermissionPrompt: Bool {
-        AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
-            || SFSpeechRecognizer.authorizationStatus() == .notDetermined
-    }
+    /// Words the recognizer is biased towards (`contextualStrings`): names it
+    /// would otherwise mishear in questions about this app and its agent.
+    private static let transcriptionKeyterms = [
+        "OpenClicky",
+        "Claude",
+        "Claude Code",
+        "Codex",
+        "Anthropic",
+        "OpenAI",
+        "Xcode",
+        "SwiftUI",
+    ]
 
     private let audioEngine = AVAudioEngine()
     private var activeTranscriptionSession: AppleSpeechTranscriptionSession?
@@ -192,9 +200,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private var finalizeFallbackWorkItem: DispatchWorkItem?
     private var pendingStartRequestIdentifier = UUID()
     private var activePermissionRequestTask: Task<Bool, Never>?
-    /// Timestamp of the last completed permission request, used to debounce
-    /// rapid follow-up requests that arrive before macOS updates its cache.
-    private var lastPermissionRequestCompletedAt: Date?
 
     func refreshOnDeviceSpeechRecognitionAvailability() {
         let isAvailableNow = AppleSpeechTranscriptionProvider.isOnDeviceRecognitionAvailableForCurrentLocale
@@ -285,18 +290,10 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
         print("🎙️ BuddyDictationManager: start requested")
 
-        if needsInitialPermissionPrompt {
-            print("🎙️ BuddyDictationManager: requesting initial permissions")
-            NSApplication.shared.activate(ignoringOtherApps: true)
-
-            do {
-                try await Task.sleep(for: .milliseconds(200))
-            } catch {
-                // If the task is cancelled while the app is being activated,
-                // we can safely continue into the permission request.
-            }
-        }
-
+        // The microphone and speech recognition prompts are not windows of
+        // this app: macOS's privacy service (TCC) shows them as system alerts,
+        // which is why command-line tools with no UI at all get them too. So
+        // OpenClicky doesn't need to come to the front before asking.
         let startRequestIdentifier = UUID()
         pendingStartRequestIdentifier = startRequestIdentifier
 
@@ -371,7 +368,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         activeTranscriptionSession = nil
 
         let activeTranscriptionSession = try AppleSpeechTranscriptionProvider.startStreamingSession(
-            keyterms: buildTranscriptionKeyterms(),
+            keyterms: Self.transcriptionKeyterms,
             onTranscriptUpdate: { [weak self] transcriptText in
                 Task { @MainActor in
                     self?.latestRecognizedText = transcriptText
@@ -490,38 +487,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         currentAudioPowerLevel = 0
     }
 
-    private func buildTranscriptionKeyterms() -> [String] {
-        let baseKeyterms = [
-            "OpenClicky",
-            "Claude",
-            "Claude Code",
-            "Codex",
-            "Anthropic",
-            "OpenAI",
-            "Xcode",
-            "SwiftUI"
-        ]
-
-        let combinedKeyterms = baseKeyterms
-        var uniqueNormalizedKeyterms = Set<String>()
-        var orderedKeyterms: [String] = []
-
-        for keyterm in combinedKeyterms {
-            let trimmedKeyterm = keyterm.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedKeyterm.isEmpty else { continue }
-
-            let normalizedKeyterm = trimmedKeyterm.lowercased()
-            if uniqueNormalizedKeyterms.contains(normalizedKeyterm) {
-                continue
-            }
-
-            uniqueNormalizedKeyterms.insert(normalizedKeyterm)
-            orderedKeyterms.append(trimmedKeyterm)
-        }
-
-        return orderedKeyterms
-    }
-
     private func updateAudioPowerLevel(from audioBuffer: AVAudioPCMBuffer) {
         guard let channelData = audioBuffer.floatChannelData else { return }
 
@@ -555,30 +520,13 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         return await Self.requestSpeechRecognitionPermissionIfNeeded()
     }
 
-    /// macOS can show the microphone/speech sheet again if we accidentally fan out
-    /// multiple permission requests before the first one finishes. We keep exactly
-    /// one in-flight request task so rapid repeat presses all await the same result.
-    ///
-    /// After the task completes, we skip re-requesting for a short cooldown period
-    /// so macOS has time to update its authorization cache. This prevents the
-    /// permission dialog from popping up again on rapid follow-up presses.
+    /// Rapid repeat presses while a prompt is still on screen all await the
+    /// one in-flight request instead of asking again. Once the user has
+    /// answered, asking again shows nothing: the system returns the stored
+    /// answer, so no cooldown is needed after the request completes.
     private func requestMicrophoneAndSpeechPermissionsWithoutDuplicatePrompts() async -> Bool {
-        // If a permission request is already in-flight, reuse it.
         if let activePermissionRequestTask {
             return await activePermissionRequestTask.value
-        }
-
-        // If we just finished a permission request very recently, skip re-requesting.
-        // macOS can briefly report .notDetermined even after the user tapped Allow,
-        // so we trust the cached result for a short window.
-        if let lastPermissionRequestCompletedAt,
-           Date().timeIntervalSince(lastPermissionRequestCompletedAt) < 1.0 {
-            let microphoneAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-            let speechRecognitionAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
-            return microphoneAuthorizationStatus != .denied
-                && microphoneAuthorizationStatus != .restricted
-                && speechRecognitionAuthorizationStatus != .denied
-                && speechRecognitionAuthorizationStatus != .restricted
         }
 
         let permissionRequestTask = Task { @MainActor in
@@ -589,7 +537,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
         let hasPermissions = await permissionRequestTask.value
         activePermissionRequestTask = nil
-        lastPermissionRequestCompletedAt = Date()
         return hasPermissions
     }
 

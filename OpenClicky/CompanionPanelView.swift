@@ -342,11 +342,16 @@ struct CompanionPanelView: View {
                 grantedBadge
             } else {
                 grantButton {
-                    // Triggers the native macOS microphone permission dialog on
-                    // first attempt. If already denied, opens System Settings.
+                    // Shows the system microphone prompt on first attempt and
+                    // refreshes the row as soon as it is answered (the
+                    // system's own status is what the row reads). If already
+                    // denied, opens System Settings.
                     let status = AVCaptureDevice.authorizationStatus(for: .audio)
                     if status == .notDetermined {
-                        AVCaptureDevice.requestAccess(for: .audio) { _ in }
+                        Task {
+                            _ = await BuddyDictationManager.requestMicrophonePermissionIfNeeded()
+                            companionManager.refreshAllPermissions()
+                        }
                     } else {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
                             NSWorkspace.shared.open(url)
@@ -378,10 +383,15 @@ struct CompanionPanelView: View {
                 grantedBadge
             } else {
                 grantButton {
-                    // Triggers the native speech recognition permission dialog
-                    // on first attempt. If already denied, opens System Settings.
+                    // Shows the system speech recognition prompt on first
+                    // attempt and refreshes the row as soon as it is answered
+                    // (the system's own status is what the row reads). If
+                    // already denied, opens System Settings.
                     if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
-                        SFSpeechRecognizer.requestAuthorization { _ in }
+                        Task {
+                            _ = await BuddyDictationManager.requestSpeechRecognitionPermissionIfNeeded()
+                            companionManager.refreshAllPermissions()
+                        }
                     } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition") {
                         NSWorkspace.shared.open(url)
                     }
