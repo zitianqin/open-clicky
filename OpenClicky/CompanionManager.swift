@@ -47,7 +47,7 @@ final class CompanionManager: ObservableObject {
     // MARK: - Onboarding Sequence State
 
     /// Identifies the onboarding run that may still advance: welcome bubble,
-    /// then demo pointing, then the "press control + option" prompt. A new
+    /// then demo pointing, then the "press <shortcut>" prompt. A new
     /// run (Start, replay, overlay rebuild) replaces it, and the hotkey or
     /// hiding the overlay clears it, so a late welcome completion from an
     /// older run's view carries a stale identifier and is ignored.
@@ -66,6 +66,9 @@ final class CompanionManager: ObservableObject {
 
     /// Text streamed character-by-character on the cursor after the onboarding demo finishes.
     @Published var onboardingPromptText: String = ""
+    /// The whole prompt being typed, fixed when typing starts so a shortcut
+    /// change mid-prompt can't mix two versions.
+    private var onboardingPromptFullMessage = ""
     @Published var onboardingPromptOpacity: Double = 0.0
     @Published var showOnboardingPrompt: Bool = false
 
@@ -73,7 +76,6 @@ final class CompanionManager: ObservableObject {
     private var onboardingPromptTypingTimer: Timer?
     private var onboardingPromptAutoDismissTask: Task<Void, Never>?
 
-    private static let onboardingPromptMessage = "press control + option and introduce yourself"
     /// Delay between typed characters, quick enough to read as typing.
     private static let onboardingPromptTypingCharacterInterval: TimeInterval = 0.03
     /// How long the fully typed prompt stays up: enough to read it and try the
@@ -517,7 +519,7 @@ final class CompanionManager: ObservableObject {
             }
     }
 
-    private func handleShortcutTransition(_ transition: BuddyPushToTalkShortcut.ShortcutTransition) {
+    private func handleShortcutTransition(_ transition: PushToTalkShortcutTransition) {
         switch transition {
         case .pressed:
             guard !buddyDictationManager.isDictationInProgress else { return }
@@ -537,8 +539,8 @@ final class CompanionManager: ObservableObject {
             // Cancel any in-progress agent response and speech from a previous question
             endInFlightVoiceInteraction()
             // The user is already talking, so the rest of onboarding (demo
-            // request, pointing follow-up and "press control + option"
-            // prompt) is no longer needed.
+            // request, pointing follow-up and "press <shortcut>" prompt) is
+            // no longer needed.
             cancelOnboardingSequence()
 
             pendingKeyboardShortcutStartTask?.cancel()
@@ -927,7 +929,8 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// Types the "press control + option" prompt next to the cursor, then
+    /// Types the "press <shortcut> and introduce yourself" prompt next to
+    /// the cursor, naming the user's shortcut the way it's said, then
     /// dismisses it after `onboardingPromptAutoDismissDelay`. Any earlier
     /// prompt's typing and dismissal are stopped first so two runs never
     /// interleave their text.
@@ -937,6 +940,8 @@ final class CompanionManager: ObservableObject {
         onboardingPromptAutoDismissTask = nil
 
         onboardingPromptText = ""
+        let spokenPushToTalkShortcut = globalPushToTalkShortcutMonitor.pushToTalkShortcut.spokenTextForCurrentKeyboardLayout
+        onboardingPromptFullMessage = "press \(spokenPushToTalkShortcut) and introduce yourself"
         showOnboardingPrompt = true
         onboardingPromptOpacity = 0.0
 
@@ -956,7 +961,7 @@ final class CompanionManager: ObservableObject {
     }
 
     private func typeNextOnboardingPromptCharacter() {
-        let message = Self.onboardingPromptMessage
+        let message = onboardingPromptFullMessage
         let typedCharacterCount = onboardingPromptText.count
         guard typedCharacterCount < message.count else {
             finishOnboardingPromptTyping()

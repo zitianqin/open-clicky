@@ -227,7 +227,7 @@ struct BlueCursorView: View {
                     }
             }
 
-            // Onboarding prompt — "press control + option and introduce yourself" streamed after the onboarding demo
+            // Onboarding prompt — "press <shortcut> and introduce yourself" streamed after the onboarding demo
             if isCursorOnThisScreen && companionManager.showOnboardingPrompt && !companionManager.onboardingPromptText.isEmpty {
                 Text(companionManager.onboardingPromptText)
                     .font(.system(size: 11, weight: .medium))

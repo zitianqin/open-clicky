@@ -33,7 +33,7 @@ public struct SystemKeyboardShortcut: Equatable, Sendable {
 }
 
 // Why a shortcut can't be push-to-talk. The previous shortcut stays in place.
-public enum PushToTalkShortcutRejection: Equatable, Sendable {
+public enum PushToTalkShortcutRejection: Error, Equatable, Sendable {
     // A bare key, or Shift plus a key: that's typing, so every letter or capital typed
     // anywhere would start listening.
     case keyNeedsControlOptionOrCommand

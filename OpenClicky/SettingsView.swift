@@ -2,16 +2,19 @@
 //  SettingsView.swift
 //  OpenClicky
 //
-//  The settings window's content: a tab bar (General, Voice, Cursor) and
+//  The settings window's content: a tab bar (General, Shortcut, Voice,
+//  Cursor) and
 //  the selected tab's rows. Each setting lives only here; the menu bar
 //  panel keeps status, the agent and model, permissions, and the way in.
 //
 
 import AVFoundation
+import OpenClickyCore
 import SwiftUI
 
 enum SettingsTab: CaseIterable, Identifiable {
     case general
+    case shortcut
     case voice
     case cursor
 
@@ -20,6 +23,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: return "General"
+        case .shortcut: return "Shortcut"
         case .voice: return "Voice"
         case .cursor: return "Cursor"
         }
@@ -28,6 +32,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     var systemImageName: String {
         switch self {
         case .general: return "gearshape"
+        case .shortcut: return "keyboard"
         case .voice: return "speaker.wave.2"
         case .cursor: return "cursorarrow"
         }
@@ -40,6 +45,10 @@ struct SettingsView: View {
     /// becomes key; this view is created once and kept between openings.
     @ObservedObject var launchAtLoginManager: LaunchAtLoginManager
     @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
+    @ObservedObject var globalPushToTalkShortcutMonitor: GlobalPushToTalkShortcutMonitor
+    /// Owned by SettingsWindowController, which cancels a recording when the
+    /// window closes or stops being key.
+    @ObservedObject var pushToTalkShortcutRecorder: PushToTalkShortcutRecorder
     /// Replays the onboarding tour; the window controller also closes this
     /// window so the tour isn't hidden behind it.
     let replayOnboarding: () -> Void
@@ -97,6 +106,8 @@ struct SettingsView: View {
         switch selectedSettingsTab {
         case .general:
             generalSettingsTab
+        case .shortcut:
+            shortcutSettingsTab
         case .voice:
             voiceSettingsTab
         case .cursor:
@@ -139,6 +150,64 @@ struct SettingsView: View {
             }
             .accessibilityLabel("Replay onboarding tour")
         }
+    }
+
+    // MARK: - Shortcut
+
+    /// The push-to-talk shortcut, a Record button that captures a new one
+    /// (Cancel while recording) and Default, which goes back to ⌃⌥. The hint
+    /// line says how to record, or why a shortcut was refused or isn't
+    /// being listened for.
+    private var shortcutSettingsTab: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SettingsRow(
+                systemImageName: "keyboard",
+                title: "Push to talk",
+                hintText: shortcutHintText,
+                isHintAFailure: !pushToTalkShortcutRecorder.isRecording
+            ) {
+                HStack(spacing: 8) {
+                    PushToTalkShortcutField(
+                        pushToTalkShortcut: globalPushToTalkShortcutMonitor.pushToTalkShortcut,
+                        isRecording: pushToTalkShortcutRecorder.isRecording,
+                        heldModifierKeysWhileRecording: pushToTalkShortcutRecorder.heldModifierKeysWhileRecording
+                    )
+
+                    SettingsSecondaryButton(
+                        title: pushToTalkShortcutRecorder.isRecording ? "Cancel" : "Record",
+                        isEnabled: true
+                    ) {
+                        if pushToTalkShortcutRecorder.isRecording {
+                            pushToTalkShortcutRecorder.cancelRecording()
+                        } else {
+                            pushToTalkShortcutRecorder.startRecording()
+                        }
+                    }
+                    .accessibilityLabel(pushToTalkShortcutRecorder.isRecording ? "Cancel recording" : "Record a new push-to-talk shortcut")
+
+                    SettingsSecondaryButton(
+                        title: "Default",
+                        isEnabled: globalPushToTalkShortcutMonitor.pushToTalkShortcut != .defaultShortcut
+                    ) {
+                        pushToTalkShortcutRecorder.resetToDefaultShortcut()
+                    }
+                    .accessibilityLabel("Reset push-to-talk shortcut to default")
+                }
+            }
+        }
+        // Leaving the tab ends a recording, so the old shortcut isn't left
+        // switched off with nothing on screen saying so.
+        .onDisappear {
+            pushToTalkShortcutRecorder.cancelRecording()
+        }
+    }
+
+    private var shortcutHintText: String? {
+        if pushToTalkShortcutRecorder.isRecording {
+            return "Press a key with modifiers, or hold modifiers and let go. Esc cancels."
+        }
+        return pushToTalkShortcutRecorder.lastRejectionExplanation
+            ?? globalPushToTalkShortcutMonitor.listeningFailureExplanation
     }
 
     // MARK: - Voice
@@ -341,6 +410,63 @@ private struct SettingsTabButton: View {
     private var tabBackgroundColor: Color {
         if isSelected { return DS.Colors.surfaceSelected }
         return isHovering ? DS.Colors.surfaceHover : .clear
+    }
+}
+
+// MARK: - Shortcut field
+
+/// The push-to-talk shortcut as macOS draws it (⌃⌥, ⇧⌘Space). While
+/// recording it shows the modifiers held so far, outlined in the accent
+/// colour. It only displays: the Record button beside it is the control, so
+/// it keeps the arrow cursor and has no hover state.
+private struct PushToTalkShortcutField: View {
+    let pushToTalkShortcut: PushToTalkShortcut
+    let isRecording: Bool
+    let heldModifierKeysWhileRecording: Set<PushToTalkModifierKey>
+
+    /// Fits the longest common shortcuts (four modifiers and a key name like
+    /// "Space") without the row changing width as keys are pressed.
+    private static let fieldMinimumWidth: CGFloat = 96
+
+    var body: some View {
+        Text(fieldText)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(isShowingPlaceholder ? DS.Colors.textTertiary : DS.Colors.textPrimary)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .frame(minWidth: Self.fieldMinimumWidth)
+            .background(
+                RoundedRectangle(cornerRadius: DS.CornerRadius.small, style: .continuous)
+                    .fill(DS.Colors.surfaceSelected)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.CornerRadius.small, style: .continuous)
+                    .stroke(isRecording ? DS.Colors.accent : DS.Colors.borderSubtle, lineWidth: 1)
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Push-to-talk shortcut")
+            .accessibilityValue(accessibilityValueText)
+    }
+
+    private var heldModifiersShortcut: PushToTalkShortcut {
+        PushToTalkShortcut(modifierKeys: heldModifierKeysWhileRecording, keyCode: nil)
+    }
+
+    private var isShowingPlaceholder: Bool {
+        isRecording && heldModifierKeysWhileRecording.isEmpty
+    }
+
+    private var fieldText: String {
+        if isShowingPlaceholder { return "Press keys" }
+        if isRecording { return heldModifiersShortcut.displayTextForCurrentKeyboardLayout }
+        return pushToTalkShortcut.displayTextForCurrentKeyboardLayout
+    }
+
+    private var accessibilityValueText: String {
+        if isShowingPlaceholder { return "Recording, press keys" }
+        if isRecording { return "Recording, \(heldModifiersShortcut.spokenTextForCurrentKeyboardLayout)" }
+        return pushToTalkShortcut.spokenTextForCurrentKeyboardLayout
     }
 }
 
