@@ -13,8 +13,13 @@ import SwiftUI
 /// a menu (the borderless style's own indicator is hidden so every row draws
 /// the same one), and the label brightens under the pointer so it reads as
 /// clickable.
+///
+/// With `maximumWidth`, a longer label is cut short with "…" instead of
+/// widening its row. The label is drawn by AppKit, which truncates at the end
+/// whatever SwiftUI truncation mode is set (measured), so none is set.
 struct PanelMenu<MenuContent: View>: View {
     let selectedOptionDisplayName: String
+    var maximumWidth: CGFloat? = nil
     @ViewBuilder let menuContent: () -> MenuContent
 
     @State private var isHovering = false
@@ -33,6 +38,9 @@ struct PanelMenu<MenuContent: View>: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        // Capped before fixedSize, so a label shorter than the cap still
+        // hugs its text (measured; without a cap this is plain fixedSize).
+        .frame(maxWidth: maximumWidth)
         .fixedSize()
         .onHover { isHovering = $0 }
         .pointerCursor()

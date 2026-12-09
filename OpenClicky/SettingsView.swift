@@ -3,7 +3,8 @@
 //  OpenClicky
 //
 //  The settings window's content: a tab bar (General, Shortcut, Voice,
-//  Cursor) and the selected tab's rows. Each setting lives only here; the menu bar
+//  Cursor) and
+//  the selected tab's rows. Each setting lives only here; the menu bar
 //  panel keeps status, the agent and model, permissions, and the way in.
 //
 
@@ -398,8 +399,8 @@ private struct MicrophoneSettingsRow: View {
         SettingsRow(
             systemImageName: "mic",
             title: "Microphone",
-            hintText: hintText,
-            isHintAFailure: hintText != nil
+            hintText: hint?.text,
+            isHintAFailure: hint?.isFailure ?? false
         ) {
             HStack(spacing: 10) {
                 MicrophoneLevelMeter(audioLevel: buddyDictationManager.microphoneLevelMeterAudioLevel)
@@ -416,17 +417,22 @@ private struct MicrophoneSettingsRow: View {
         }
     }
 
-    private var hintText: String? {
+    /// The one hint shown, most important first. Missing permission is a
+    /// next step rather than a failure, so it keeps the plain hint colour.
+    private var hint: (text: String, isFailure: Bool)? {
         if let deviceListFailureExplanation = audioDeviceCatalog.deviceListFailureExplanation {
-            return deviceListFailureExplanation
+            return (text: deviceListFailureExplanation, isFailure: true)
         }
         if let disconnectedSavedDeviceName = audioDeviceCatalog.microphoneResolution.disconnectedSavedDeviceName {
-            return "\(disconnectedSavedDeviceName) isn't connected"
+            return (text: "\(disconnectedSavedDeviceName) isn't connected", isFailure: true)
         }
         if !hasMicrophonePermission {
-            return "Allow the microphone in the menu bar panel to see its level"
+            return (text: "Allow the microphone in the menu bar panel to see its level", isFailure: false)
         }
-        return buddyDictationManager.microphoneLevelMeterFailureExplanation
+        if let microphoneLevelMeterFailureExplanation = buddyDictationManager.microphoneLevelMeterFailureExplanation {
+            return (text: microphoneLevelMeterFailureExplanation, isFailure: true)
+        }
+        return nil
     }
 }
 
@@ -468,6 +474,12 @@ private struct SpeakerSettingsRow: View {
 /// saved device is away it reads "System default (…)", which is what plays or
 /// records.
 private struct AudioDeviceMenu: View {
+    /// About half the settings row (420 pt of content less 16 pt padding each
+    /// side): leaves room on the Microphone row for its icon and title, the
+    /// level meter and their spacing, so a long device name is cut short
+    /// instead of widening the window. The items in the menu show full names.
+    private static let maximumWidth: CGFloat = 200
+
     let accessibilityLabel: String
     let connectedDevices: [AudioDevice]
     let systemDefaultDevice: AudioDevice?
@@ -476,7 +488,7 @@ private struct AudioDeviceMenu: View {
     let chooseDevice: (AudioDevice?) -> Void
 
     var body: some View {
-        PanelMenu(selectedOptionDisplayName: selectedOptionDisplayName) {
+        PanelMenu(selectedOptionDisplayName: selectedOptionDisplayName, maximumWidth: Self.maximumWidth) {
             Picker(accessibilityLabel, selection: selectedDeviceUniqueIdentifierBinding) {
                 Section {
                     Text(systemDefaultOptionTitle).tag(String?.none)
@@ -500,10 +512,10 @@ private struct AudioDeviceMenu: View {
     }
 
     private var selectedOptionDisplayName: String {
-        if resolution.isUsingSystemDefault {
+        guard !resolution.isUsingSystemDefault, let deviceToUse = resolution.deviceToUse else {
             return systemDefaultOptionTitle
         }
-        return resolution.deviceToUse?.name ?? systemDefaultOptionTitle
+        return deviceToUse.name
     }
 
     /// The saved device's identifier, or nil for System default. A saved device
@@ -524,7 +536,11 @@ private struct AudioDeviceMenu: View {
 private struct MicrophoneLevelMeter: View {
     let audioLevel: CGFloat
 
+    /// Long enough for the level to read at a glance, short enough to leave
+    /// the device menu its full width on the row.
     private static let meterWidth: CGFloat = 56
+    /// A thin bar that stays inside the row's text height, so showing the
+    /// meter doesn't change the row's height.
     private static let meterHeight: CGFloat = 4
 
     var body: some View {
