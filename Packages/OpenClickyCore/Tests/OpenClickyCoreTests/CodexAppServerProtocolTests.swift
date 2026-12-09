@@ -58,8 +58,10 @@ struct CodexAppServerProtocolTests {
         let threadStartResult = try successfulResult(CodexThreadStartResult.self, answering: .threadStart, in: "codex-image-turn.transcript")
         #expect(!threadStartResult.thread.id.isEmpty)
         #expect(!threadStartResult.model.isEmpty)
-        // Codex adds the user's global AGENTS.md on its own and says so.
-        #expect(threadStartResult.instructionSources.contains { $0.hasSuffix("/.codex/AGENTS.md") })
+        // Codex adds the user's global AGENTS.md on its own and says so in the answer's
+        // `instructionSources` (the README documents this limit).
+        let imageTurnTranscriptText = try String(contentsOf: FixtureTranscript.fixtureURL("codex-image-turn.transcript"), encoding: .utf8)
+        #expect(imageTurnTranscriptText.contains("/.codex/AGENTS.md\""))
     }
 
     // With the lockdown flags no MCP server starts, so the token-heavy tool
@@ -77,20 +79,33 @@ struct CodexAppServerProtocolTests {
         #expect(modelList.data.filter(\.isDefault).count == 1)
         #expect(modelList.data.contains { $0.model == "codex-auto-review" })
 
-        let pickerSections = CodexModelPickerSections(availableModels: modelList.data)
-        let offeredModels = pickerSections.primaryModels + pickerSections.moreModels
-        #expect(!offeredModels.contains { $0.model == "codex-auto-review" })
-        #expect(pickerSections.primaryModels.allSatisfy { !$0.isHidden })
-        #expect(pickerSections.moreModels.allSatisfy { $0.isHidden })
-        #expect(pickerSections.primaryModels.contains { $0.isDefault })
+        let offeredModels = CodexModelOption.agentModelOptions(offeredFrom: modelList.data, modelRunWithoutChoice: nil)
+        #expect(!offeredModels.contains { $0.value == "codex-auto-review" })
+        #expect(offeredModels.filter(\.isDefault).count == 1)
+        let primaryModels = offeredModels.filter { !$0.isOverflow }
+        let moreModels = offeredModels.filter(\.isOverflow)
+        #expect(primaryModels.contains { $0.isDefault })
         // The user wants both the Luna and the Terra models; Terra is hidden in 0.167.0.
-        #expect(pickerSections.primaryModels.contains { $0.displayName.contains("Luna") })
-        #expect(pickerSections.moreModels.contains { $0.displayName.contains("Terra") })
+        #expect(primaryModels.contains { $0.displayName.contains("Luna") })
+        #expect(moreModels.contains { $0.displayName.contains("Terra") })
+    }
+
+    // The user's own Codex config can name a model other than the one `model/list`
+    // marks; once a thread without a chosen model has run, that model is the default,
+    // so picking it in the panel means "no choice" and still runs it.
+    @Test func theModelRunWithoutAChoiceIsTheDefault() throws {
+        let modelList = try successfulResult(CodexModelListResult.self, answering: .modelList, in: "codex-model-list.transcript")
+        let configuredModel = try #require(modelList.data.first { !$0.isDefault && $0.acceptsImageInput && !$0.isHidden })
+        let offeredModels = CodexModelOption.agentModelOptions(offeredFrom: modelList.data, modelRunWithoutChoice: configuredModel.model)
+        #expect(offeredModels.filter(\.isDefault).map(\.value) == [configuredModel.model])
     }
 
     @Test func modelsThatCantSeeScreenshotsAreNotOffered() throws {
-        let textOnlyModel = CodexModelOption(model: "text-only", displayName: "Text only", description: "", isHidden: false, isDefault: false, acceptsImageInput: false)
-        #expect(CodexModelPickerSections(availableModels: [textOnlyModel]).primaryModels.isEmpty)
+        let textOnlyModel = try JSONDecoder().decode(
+            CodexModelOption.self,
+            from: Data(#"{"model":"text-only","displayName":"Text only","hidden":false,"isDefault":false,"inputModalities":["text"]}"#.utf8)
+        )
+        #expect(CodexModelOption.agentModelOptions(offeredFrom: [textOnlyModel], modelRunWithoutChoice: nil).isEmpty)
     }
 
     // Guards against drift between what we send and what Codex was recorded accepting.

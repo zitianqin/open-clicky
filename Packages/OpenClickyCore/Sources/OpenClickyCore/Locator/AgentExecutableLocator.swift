@@ -1,21 +1,6 @@
 import Foundation
 import os
 
-// The agent CLIs OpenClicky can drive.
-public enum AgentCommandLineTool: Sendable, Equatable {
-    case claudeCode
-    case codex
-
-    var executableName: String {
-        switch self {
-        case .claudeCode:
-            return "claude"
-        case .codex:
-            return "codex"
-        }
-    }
-}
-
 public enum AgentExecutableResolution: Sendable, Equatable {
     // `environment` is what the CLI should be launched with: the user's login-shell
     // environment, with the executable's own directory on PATH (Codex is a Node
@@ -32,7 +17,7 @@ public struct AgentExecutableLocator: Sendable {
 
     public init() {}
 
-    public func resolve(_ commandLineTool: AgentCommandLineTool) async -> AgentExecutableResolution {
+    public func resolve(_ agentKind: AgentKind) async -> AgentExecutableResolution {
         let environment: [String: String]
         // Without the login shell we still have the app's own environment and the
         // well-known directories below, which find most installs.
@@ -47,7 +32,7 @@ public struct AgentExecutableLocator: Sendable {
             environment = ProcessInfo.processInfo.environment
         }
         return Self.resolve(
-            executableName: commandLineTool.executableName,
+            executableName: agentKind.executableName,
             environment: environment,
             homeDirectoryURL: FileManager.default.homeDirectoryForCurrentUser
         )

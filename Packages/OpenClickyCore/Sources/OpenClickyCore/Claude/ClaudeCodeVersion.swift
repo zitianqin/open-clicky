@@ -15,12 +15,12 @@ enum ClaudeCodeVersionError: Error, Sendable, Equatable, CustomStringConvertible
 // The panel asks the user to update when it is older than `minimumTestedVersion`, the
 // oldest version whose stream-json behaviour (handshake, interrupt, flags) was recorded
 // in this package's fixtures.
-public struct ClaudeCodeVersion: AgentCLIVersion {
-    public static let minimumTestedVersion = ClaudeCodeVersion(numericComponents: [2, 1, 340])
+struct ClaudeCodeVersion: AgentCLIVersion {
+    static let minimumTestedVersion = ClaudeCodeVersion(numericComponents: [2, 1, 340])
 
     static let commandTimeout: Duration = .seconds(10)
 
-    public let numericComponents: [Int]
+    let numericComponents: [Int]
 
     init(numericComponents: [Int]) {
         self.numericComponents = numericComponents
@@ -34,7 +34,7 @@ public struct ClaudeCodeVersion: AgentCLIVersion {
         return ClaudeCodeVersion(numericComponents: numericComponents.compactMap { $0 })
     }
 
-    public static func query(executableURL: URL, environment: [String: String]) async throws -> ClaudeCodeVersion {
+    static func query(executableURL: URL, environment: [String: String]) async throws -> ClaudeCodeVersion {
         let commandOutput = try await OneShotCommandRunner.run(
             executableURL: executableURL,
             arguments: ["--version"],

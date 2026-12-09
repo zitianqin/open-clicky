@@ -3,7 +3,7 @@ import Foundation
 // How Claude Code is signed in, from `claude auth status --json`. The panel shows it
 // so a user is never surprised by which account or bill a turn goes to (an API key
 // exported in a shell rc file silently takes precedence over a subscription login).
-public enum ClaudeCodeAuthenticationMethod: Sendable, Equatable {
+enum ClaudeCodeAuthenticationMethod: Sendable, Equatable {
     // Signed in with a Claude subscription ("claude.ai").
     case claudeSubscription
     // `ANTHROPIC_API_KEY` ("api_key").
@@ -33,6 +33,24 @@ public enum ClaudeCodeAuthenticationMethod: Sendable, Equatable {
             self = .unrecognized(rawValue)
         }
     }
+
+    // How the panel names the sign-in method, or nil when signed out.
+    var displayName: String? {
+        switch self {
+        case .claudeSubscription:
+            return "Claude subscription"
+        case .apiKey:
+            return "API key"
+        case .oauthToken:
+            return "OAuth token"
+        case .thirdPartyProvider:
+            return "Cloud provider"
+        case .none:
+            return nil
+        case .unrecognized(let rawAuthenticationMethod):
+            return rawAuthenticationMethod
+        }
+    }
 }
 
 enum ClaudeCodeAuthStatusError: Error, Sendable, Equatable, CustomStringConvertible {
@@ -48,9 +66,9 @@ enum ClaudeCodeAuthStatusError: Error, Sendable, Equatable, CustomStringConverti
 
 // The output also includes email, organisation and plan details; only these two fields
 // are decoded, so nothing account-identifying is ever held.
-public struct ClaudeCodeAuthStatus: Sendable, Equatable, Decodable {
-    public let isLoggedIn: Bool
-    public let authenticationMethod: ClaudeCodeAuthenticationMethod
+struct ClaudeCodeAuthStatus: Sendable, Equatable, Decodable {
+    let isLoggedIn: Bool
+    let authenticationMethod: ClaudeCodeAuthenticationMethod
 
     // Reading local credentials is quick, but the CLI may refresh an expiring login
     // token over the network first.
@@ -61,7 +79,7 @@ public struct ClaudeCodeAuthStatus: Sendable, Equatable, Decodable {
         case authenticationMethod = "authMethod"
     }
 
-    public init(from decoder: any Decoder) throws {
+    init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         isLoggedIn = try container.decode(Bool.self, forKey: .isLoggedIn)
         authenticationMethod = ClaudeCodeAuthenticationMethod(rawValue: try container.decode(String.self, forKey: .authenticationMethod))
@@ -69,7 +87,7 @@ public struct ClaudeCodeAuthStatus: Sendable, Equatable, Decodable {
 
     // Runs `claude auth status --json`. It exits 1 when signed out but still prints the
     // JSON (measured on 2.1.340), so the output is decoded whatever the exit status.
-    public static func query(executableURL: URL, environment: [String: String]) async throws -> ClaudeCodeAuthStatus {
+    static func query(executableURL: URL, environment: [String: String]) async throws -> ClaudeCodeAuthStatus {
         let commandOutput = try await OneShotCommandRunner.run(
             executableURL: executableURL,
             arguments: ["auth", "status", "--json"],

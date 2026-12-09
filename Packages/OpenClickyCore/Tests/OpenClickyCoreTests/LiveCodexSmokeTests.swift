@@ -72,8 +72,7 @@ struct LiveCodexSmokeTests {
         #expect(followUpAnswer.lowercased().contains("red") && followUpAnswer.lowercased().contains("blue"))
 
         let latestStatus = try #require(statusCollector.latest)
-        #expect(latestStatus.activeModel != nil)
-        #expect(latestStatus.availableModels.contains { $0.isDefault })
+        #expect(latestStatus.availableModels.filter(\.isDefault).count == 1)
 
         let agentProcessIdentifier = try #require(await codexHarness.currentProcessIdentifier)
         await codexHarness.shutDown()
@@ -117,13 +116,13 @@ private final class StreamedTextCollector: Sendable {
 }
 
 private final class StatusCollector: Sendable {
-    private let latestStatus = OSAllocatedUnfairLock<CodexHarnessStatus?>(initialState: nil)
+    private let latestStatus = OSAllocatedUnfairLock<AgentHarnessStatus?>(initialState: nil)
 
-    func record(_ status: CodexHarnessStatus) {
+    func record(_ status: AgentHarnessStatus) {
         latestStatus.withLock { $0 = status }
     }
 
-    var latest: CodexHarnessStatus? {
+    var latest: AgentHarnessStatus? {
         latestStatus.withLock { $0 }
     }
 }

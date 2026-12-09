@@ -2,18 +2,24 @@
 //  AgentSettingsSection.swift
 //  OpenClicky
 //
-//  The panel's Agent section: whether the agent CLI is ready (and what to do
-//  if it isn't), how it's signed in, which model it uses, and which voice
-//  speaks its answers. Every list here comes from the system at runtime.
+//  The panel's Agent section: which agent answers (Claude Code or Codex),
+//  whether its CLI is ready (and what to do if it isn't), how it's signed in,
+//  which model it uses, and which voice speaks its answers. Every list here
+//  comes from the system at runtime.
 //
 
 import AVFoundation
+import OpenClickyCore
 import SwiftUI
 
 struct AgentSettingsSection: View {
     @ObservedObject var agentSetupManager: AgentSetupManager
     @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
     @ObservedObject var buddyDictationManager: BuddyDictationManager
+
+    /// Brightens the agent's name under the pointer, so the row title reads
+    /// as the menu it is.
+    @State private var isAgentPickerHovered = false
 
     /// System Settings › Accessibility › Spoken Content, where more and
     /// better voices are downloaded.
@@ -72,9 +78,7 @@ struct AgentSettingsSection: View {
                         .foregroundColor(isAgentStatusAProblem ? DS.Colors.warning : DS.Colors.textTertiary)
                         .frame(width: 16)
 
-                    Text(AgentSetupManager.agentDisplayName)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(DS.Colors.textSecondary)
+                    agentPicker
                 }
 
                 Spacer()
@@ -115,7 +119,7 @@ struct AgentSettingsSection: View {
             problemBadge("Not installed")
         case .notLoggedIn:
             problemBadge("Not logged in")
-        case .needsUpdate:
+        case .needsUpdate, .lockdownSettingsRejected:
             problemBadge("Needs update")
         case .failed:
             problemBadge("Couldn't start")
@@ -132,25 +136,60 @@ struct AgentSettingsSection: View {
         switch agentSetupManager.setupStatus {
         case .checking, .ready:
             return false
-        case .notInstalled, .notLoggedIn, .needsUpdate, .failed:
+        case .notInstalled, .notLoggedIn, .needsUpdate, .lockdownSettingsRejected, .failed:
             return true
         }
     }
 
     /// The one-line fix for a status that isn't ready.
     private var agentStatusHintText: String? {
+        let selectedAgentKind = agentSetupManager.selectedAgentKind
         switch agentSetupManager.setupStatus {
         case .checking, .ready:
             return nil
         case .notInstalled:
-            return AgentSetupManager.installHint
+            return selectedAgentKind.installHint
         case .notLoggedIn:
-            return AgentSetupManager.loginHint
+            return selectedAgentKind.loginHint
         case .needsUpdate(let installedVersion, let minimumTestedVersion):
-            return "\(installedVersion) is older than \(minimumTestedVersion). \(AgentSetupManager.updateHint)"
+            return "\(installedVersion) is older than \(minimumTestedVersion). \(selectedAgentKind.updateHint)"
+        case .lockdownSettingsRejected:
+            return "Update \(selectedAgentKind.displayName); this version rejects OpenClicky's safety settings. \(selectedAgentKind.updateHint)"
         case .failed(let message):
             return message
         }
+    }
+
+    // MARK: - Agent
+
+    /// The agent's name, as a menu that switches to the other agent. The
+    /// section header already says this is the agent, so the name is the
+    /// row's only label. It keeps the row-title colour until hovered.
+    private var agentPicker: some View {
+        Menu {
+            Picker("Agent", selection: selectedAgentKindBinding) {
+                ForEach(AgentKind.allCases) { agentKind in
+                    Text(agentKind.displayName).tag(agentKind)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Text(agentSetupManager.selectedAgentKind.displayName)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(isAgentPickerHovered ? DS.Colors.textPrimary : DS.Colors.textSecondary)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .onHover { isAgentPickerHovered = $0 }
+        .pointerCursor()
+    }
+
+    private var selectedAgentKindBinding: Binding<AgentKind> {
+        Binding(
+            get: { agentSetupManager.selectedAgentKind },
+            set: { agentSetupManager.selectAgent($0) }
+        )
     }
 
     // MARK: - Model
@@ -167,14 +206,14 @@ struct AgentSettingsSection: View {
                 } else {
                     Menu {
                         Picker("Model", selection: selectedModelValueBinding) {
-                            ForEach(agentSetupManager.availableModelOptions.filter { !$0.isListedUnderMoreModels }) { modelOption in
+                            ForEach(agentSetupManager.availableModelOptions.filter { !$0.isOverflow }) { modelOption in
                                 Text(modelOption.displayName).tag(modelOption.value)
                             }
                         }
                         .pickerStyle(.inline)
                         .labelsHidden()
 
-                        let moreModelOptions = agentSetupManager.availableModelOptions.filter(\.isListedUnderMoreModels)
+                        let moreModelOptions = agentSetupManager.availableModelOptions.filter(\.isOverflow)
                         if !moreModelOptions.isEmpty {
                             Menu("More models") {
                                 Picker("More models", selection: selectedModelValueBinding) {

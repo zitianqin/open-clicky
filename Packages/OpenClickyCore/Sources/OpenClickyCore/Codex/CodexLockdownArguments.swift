@@ -1,11 +1,11 @@
 import Foundation
 import os
 
-public enum CodexLockdownArgumentsError: Error, Sendable, Equatable, CustomStringConvertible {
+enum CodexLockdownArgumentsError: Error, Sendable, Equatable, CustomStringConvertible {
     case mcpServerListFailed(exitStatus: ChildProcessExitStatus, standardError: String)
     case unreadableMCPServerList(decodingError: String)
 
-    public var description: String {
+    var description: String {
         switch self {
         case .mcpServerListFailed(let exitStatus, let standardError):
             return "`codex mcp list --json` \(exitStatus): \(standardError)"

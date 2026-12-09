@@ -1,21 +1,6 @@
 import Foundation
 import os
 
-// What the panel needs to show about the Codex harness.
-public struct CodexHarnessStatus: Sendable, Equatable {
-    public let state: AgentHarnessState
-    // The models the installed CLI offers, from `model/list`. Empty until the first
-    // launch lists them; kept while a replacement process starts.
-    public let availableModels: [CodexModelOption]
-    // The model the current thread runs, as Codex resolved it (its default when none
-    // was chosen). Nil until a thread has started.
-    public let activeModel: String?
-    // Instruction files Codex adds to every thread on its own, such as the user's
-    // ~/.codex/AGENTS.md, which can contradict OpenClicky's instructions. There is no
-    // flag to leave them out short of a separate CODEX_HOME (and a second login).
-    public let instructionSourcePaths: [String]
-}
-
 // Talks to one long-running `codex app-server` process over newline-delimited
 // JSON-RPC, so turns skip the CLI's start-up cost and the thread remembers earlier turns.
 //
@@ -33,21 +18,21 @@ public struct CodexHarnessStatus: Sendable, Equatable {
 //   config value it no longer accepts), the harness fails instead of starting Codex
 //   without them: measured on 0.167.0 without the flags, a command finished before the
 //   turn tracker's interrupt landed. The app asks the user to update Codex.
-public actor CodexHarness {
-    public struct Configuration: Sendable {
-        public var executableURL: URL
+actor CodexHarness: AgentHarness {
+    struct Configuration: Sendable {
+        var executableURL: URL
         // Must put `node` on PATH: `codex` is a Node script.
-        public var environment: [String: String]
+        var environment: [String: String]
         // An empty directory: the agent has no tools, but this keeps it from picking up
         // any project context from wherever the app happened to start.
-        public var workingDirectoryURL: URL
+        var workingDirectoryURL: URL
         // A `model` from `CodexModelOption`, or nil for Codex's default.
-        public var model: String?
-        public var baseSystemPrompt: String
+        var model: String?
+        var baseSystemPrompt: String
         // The app's version, sent in `initialize`.
-        public var clientVersion: String
+        var clientVersion: String
 
-        public init(executableURL: URL, environment: [String: String], workingDirectoryURL: URL, model: String?, baseSystemPrompt: String, clientVersion: String) {
+        init(executableURL: URL, environment: [String: String], workingDirectoryURL: URL, model: String?, baseSystemPrompt: String, clientVersion: String) {
             self.executableURL = executableURL
             self.environment = environment
             self.workingDirectoryURL = workingDirectoryURL
@@ -101,8 +86,8 @@ public actor CodexHarness {
         let onTextDelta: @Sendable (String) -> Void
     }
 
-    public nonisolated let statusUpdates: AsyncStream<CodexHarnessStatus>
-    private let statusContinuation: AsyncStream<CodexHarnessStatus>.Continuation
+    nonisolated let statusUpdates: AsyncStream<AgentHarnessStatus>
+    private let statusContinuation: AsyncStream<AgentHarnessStatus>.Continuation
 
     private var configuration: Configuration
     private var processPhase = ProcessPhase.notRunning
@@ -120,27 +105,24 @@ public actor CodexHarness {
     private var isProcessReplacementRequested = false
     private var recentExchanges: [AgentConversationExchange] = []
     private var availableModels: [CodexModelOption] = []
-    private var activeModel: String?
-    private var instructionSourcePaths: [String] = []
+    // The model Codex resolved for the last thread started without a chosen model.
+    // It is the real default: the user's own Codex config can name a different model
+    // than the one `model/list` marks as default.
+    private var modelRunWithoutChoice: String?
     private var lastAgentOutputInstant = ContinuousClock.now
     private var stallWatchdogTask: Task<Void, Never>?
     private var interruptGraceTask: Task<Void, Never>?
     private var startupTimeoutTask: Task<Void, Never>?
     private var isShutDown = false
-    private var lastPublishedStatus: CodexHarnessStatus?
+    private var lastPublishedStatus: AgentHarnessStatus?
 
     private static let logger = Logger(subsystem: "com.openclicky.core", category: "CodexHarness")
 
     // `statusUpdates` delivers the latest status to a single consumer.
-    public init(configuration: Configuration) {
+    init(configuration: Configuration) {
         self.configuration = configuration
-        (statusUpdates, statusContinuation) = AsyncStream.makeStream(of: CodexHarnessStatus.self, bufferingPolicy: .bufferingNewest(1))
-        statusContinuation.yield(CodexHarnessStatus(
-            state: .idle,
-            availableModels: [],
-            activeModel: nil,
-            instructionSourcePaths: []
-        ))
+        (statusUpdates, statusContinuation) = AsyncStream.makeStream(of: AgentHarnessStatus.self, bufferingPolicy: .bufferingNewest(1))
+        statusContinuation.yield(AgentHarnessStatus(state: .idle, availableModels: []))
     }
 
     deinit {
@@ -155,7 +137,7 @@ public actor CodexHarness {
 
     // Starts the agent process ahead of the first turn so that turn doesn't wait for it.
     // Also retries after a failed launch.
-    public func start() {
+    func start() {
         guard !isShutDown else { return }
         switch processPhase {
         case .notRunning, .failed:
@@ -169,7 +151,7 @@ public actor CodexHarness {
     // Sends one turn and returns the full answer, streaming text through `onTextDelta`
     // as it arrives. Throws `AgentTurnError`, or `CancellationError` if the calling
     // task is cancelled (the turn is then interrupted).
-    public func respond(
+    func respond(
         to turnInput: AgentTurnInput,
         onTextDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
@@ -199,7 +181,7 @@ public actor CodexHarness {
 
     // Uses `model` (nil: Codex's default) from now on. The process is replaced straight
     // away when idle, or after the running turn otherwise; the conversation carries over.
-    public func changeModel(to model: String?) {
+    func changeModel(to model: String?) {
         guard model != configuration.model else { return }
         configuration.model = model
         switch processPhase {
@@ -220,7 +202,7 @@ public actor CodexHarness {
 
     // Fails every turn, interrupts the running one, and waits for the agent process to
     // exit. Codex exits when its stdin closes (measured on 0.167.0).
-    public func shutDown() async {
+    func shutDown() async {
         guard !isShutDown else { return }
         isShutDown = true
         // Interrupt first so Codex doesn't finish the running turn (and spend tokens)
@@ -344,8 +326,9 @@ public actor CodexHarness {
     private func finishLaunching(threadStartResult: CodexThreadStartResult) {
         stopStartupTimeout()
         processPhase = .ready(threadID: threadStartResult.thread.id)
-        activeModel = threadStartResult.model
-        instructionSourcePaths = threadStartResult.instructionSources
+        if configuration.model == nil {
+            modelRunWithoutChoice = threadStartResult.model
+        }
         perform(turnTracker.resumeTurnStarts())
     }
 
@@ -739,11 +722,12 @@ public actor CodexHarness {
         case .failed(let failure):
             state = .failed(failure)
         }
-        let status = CodexHarnessStatus(
+        let status = AgentHarnessStatus(
             state: state,
-            availableModels: availableModels,
-            activeModel: activeModel,
-            instructionSourcePaths: instructionSourcePaths
+            availableModels: CodexModelOption.agentModelOptions(
+                offeredFrom: availableModels,
+                modelRunWithoutChoice: modelRunWithoutChoice
+            )
         )
         guard status != lastPublishedStatus else { return }
         lastPublishedStatus = status

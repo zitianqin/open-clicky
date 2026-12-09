@@ -1,14 +1,6 @@
 import Foundation
 import os
 
-// What the panel needs to show about the Claude Code harness.
-public struct ClaudeCodeHarnessStatus: Sendable, Equatable {
-    public let state: AgentHarnessState
-    // The models the installed CLI offers, from its handshake. Empty until the first
-    // launch completes; kept while a replacement process starts.
-    public let availableModels: [ClaudeCodeModelOption]
-}
-
 // Talks to one long-running `claude -p` process over stream-json, so turns skip the
 // CLI's start-up cost and the session remembers earlier turns.
 //
@@ -31,19 +23,19 @@ public struct ClaudeCodeHarnessStatus: Sendable, Equatable {
 // SIGINT is only the fallback, followed by a fresh process. The `capabilities` in
 // `system/init` can't make this choice because that event first arrives once a turn
 // has already started.
-public actor ClaudeCodeHarness {
-    public struct Configuration: Sendable {
-        public var executableURL: URL
-        public var environment: [String: String]
+actor ClaudeCodeHarness: AgentHarness {
+    struct Configuration: Sendable {
+        var executableURL: URL
+        var environment: [String: String]
         // An empty directory: the agent has no tools, but this keeps it from picking up
         // any project context from wherever the app happened to start.
-        public var workingDirectoryURL: URL
+        var workingDirectoryURL: URL
         // A `value` from `ClaudeCodeModelOption`, passed to `--model`; nil passes no
         // `--model`, so the CLI uses its own default.
-        public var modelValue: String?
-        public var baseSystemPrompt: String
+        var modelValue: String?
+        var baseSystemPrompt: String
 
-        public init(executableURL: URL, environment: [String: String], workingDirectoryURL: URL, modelValue: String?, baseSystemPrompt: String) {
+        init(executableURL: URL, environment: [String: String], workingDirectoryURL: URL, modelValue: String?, baseSystemPrompt: String) {
             self.executableURL = executableURL
             self.environment = environment
             self.workingDirectoryURL = workingDirectoryURL
@@ -83,8 +75,8 @@ public actor ClaudeCodeHarness {
         var streamedText = ""
     }
 
-    public nonisolated let statusUpdates: AsyncStream<ClaudeCodeHarnessStatus>
-    private let statusContinuation: AsyncStream<ClaudeCodeHarnessStatus>.Continuation
+    nonisolated let statusUpdates: AsyncStream<AgentHarnessStatus>
+    private let statusContinuation: AsyncStream<AgentHarnessStatus>.Continuation
 
     private var configuration: Configuration
     private var processPhase = ProcessPhase.notRunning
@@ -110,15 +102,15 @@ public actor ClaudeCodeHarness {
     // requests and fills in the models, it just no longer gates the first turn.
     private var unansweredInitializeRequestID: String?
     private var isShutDown = false
-    private var lastPublishedStatus: ClaudeCodeHarnessStatus?
+    private var lastPublishedStatus: AgentHarnessStatus?
 
     private static let logger = Logger(subsystem: "com.openclicky.core", category: "ClaudeCodeHarness")
 
     // `statusUpdates` delivers the latest status to a single consumer.
-    public init(configuration: Configuration) {
+    init(configuration: Configuration) {
         self.configuration = configuration
-        (statusUpdates, statusContinuation) = AsyncStream.makeStream(of: ClaudeCodeHarnessStatus.self, bufferingPolicy: .bufferingNewest(1))
-        statusContinuation.yield(ClaudeCodeHarnessStatus(state: .idle, availableModels: []))
+        (statusUpdates, statusContinuation) = AsyncStream.makeStream(of: AgentHarnessStatus.self, bufferingPolicy: .bufferingNewest(1))
+        statusContinuation.yield(AgentHarnessStatus(state: .idle, availableModels: []))
     }
 
     deinit {
@@ -133,7 +125,7 @@ public actor ClaudeCodeHarness {
 
     // Starts the agent process ahead of the first turn so that turn doesn't wait for it.
     // Also retries after a failed launch.
-    public func start() {
+    func start() {
         guard !isShutDown else { return }
         switch processPhase {
         case .notRunning, .failed:
@@ -147,7 +139,7 @@ public actor ClaudeCodeHarness {
     // Sends one turn and returns the full answer, streaming text through `onTextDelta`
     // as it arrives. Throws `AgentTurnError`, or `CancellationError` if the calling
     // task is cancelled (the agent is then interrupted).
-    public func respond(
+    func respond(
         to turnInput: AgentTurnInput,
         onTextDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
@@ -178,7 +170,7 @@ public actor ClaudeCodeHarness {
     // Uses `modelValue` (nil: the CLI's default) from now on. The process is replaced
     // straight away when idle, or after the running turn otherwise; the conversation
     // carries over.
-    public func changeModel(to modelValue: String?) {
+    func changeModel(to modelValue: String?) {
         guard modelValue != configuration.modelValue else { return }
         configuration.modelValue = modelValue
         switch processPhase {
@@ -200,7 +192,7 @@ public actor ClaudeCodeHarness {
     // Fails every turn, interrupts the running one, and waits for the agent process to
     // exit. Closing stdin makes Claude Code exit, but only after finishing a running
     // turn, hence the interrupt first.
-    public func shutDown() async {
+    func shutDown() async {
         guard !isShutDown else { return }
         isShutDown = true
         stopAllTimers()
@@ -620,7 +612,17 @@ public actor ClaudeCodeHarness {
         case .failed(let failure):
             state = .failed(failure)
         }
-        let status = ClaudeCodeHarnessStatus(state: state, availableModels: availableModels)
+        let status = AgentHarnessStatus(
+            state: state,
+            availableModels: availableModels.map { claudeCodeModelOption in
+                AgentModelOption(
+                    value: claudeCodeModelOption.value,
+                    displayName: claudeCodeModelOption.displayName,
+                    isOverflow: claudeCodeModelOption.isOverflowModel,
+                    isDefault: claudeCodeModelOption.isCommandLineDefault
+                )
+            }
+        )
         guard status != lastPublishedStatus else { return }
         lastPublishedStatus = status
         statusContinuation.yield(status)

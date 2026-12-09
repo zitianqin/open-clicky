@@ -409,21 +409,6 @@ struct CodexThreadStartResult: Sendable, Equatable, Decodable {
     let thread: Thread
     // The model Codex resolved for this thread (its default when none was chosen).
     let model: String
-    // Instruction files Codex adds on its own, such as the user's ~/.codex/AGENTS.md.
-    let instructionSources: [String]
-
-    private enum CodingKeys: String, CodingKey {
-        case thread
-        case model
-        case instructionSources
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        thread = try container.decode(Thread.self, forKey: .thread)
-        model = try container.decode(String.self, forKey: .model)
-        instructionSources = try container.decodeIfPresent([String].self, forKey: .instructionSources) ?? []
-    }
 }
 
 // `turn/start`'s answer; only the new turn's id is needed.

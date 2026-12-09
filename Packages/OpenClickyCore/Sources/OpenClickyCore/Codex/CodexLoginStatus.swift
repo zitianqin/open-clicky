@@ -2,24 +2,36 @@ import Foundation
 
 // How Codex is signed in. The panel shows it so the user knows which account or bill a
 // turn goes to. OpenClicky only reads this; it never touches Codex's credentials.
-public enum CodexAuthenticationMethod: Sendable, Equatable {
+enum CodexAuthenticationMethod: Sendable, Equatable {
     // "Logged in using ChatGPT": the user's ChatGPT plan.
     case chatGPT
     // Anything else Codex reports, as it words it after "Logged in using", for example
     // "an API key" or "Amazon Bedrock API key". The masked key Codex prints after
     // " - " is cut off, so no part of a key is ever held.
     case other(description: String)
+
+    // How the panel names the sign-in method: "ChatGPT", or Codex's own wording with
+    // a capital ("An API key"); nil when Codex didn't say.
+    var displayName: String? {
+        switch self {
+        case .chatGPT:
+            return "ChatGPT"
+        case .other(let description):
+            guard let firstCharacter = description.first else { return nil }
+            return firstCharacter.uppercased() + description.dropFirst()
+        }
+    }
 }
 
-public enum CodexLoginStatus: Sendable, Equatable {
+enum CodexLoginStatus: Sendable, Equatable {
     case loggedIn(CodexAuthenticationMethod)
     case notLoggedIn
 }
 
-public enum CodexLoginStatusError: Error, Sendable, Equatable, CustomStringConvertible {
+enum CodexLoginStatusError: Error, Sendable, Equatable, CustomStringConvertible {
     case unexpectedExitStatus(ChildProcessExitStatus, standardError: String)
 
-    public var description: String {
+    var description: String {
         switch self {
         case .unexpectedExitStatus(let exitStatus, let standardError):
             return "`codex login status` \(exitStatus): \(standardError)"
@@ -71,7 +83,7 @@ enum CodexLoginStatusQuery {
 }
 
 extension CodexLoginStatus {
-    public static func query(executableURL: URL, environment: [String: String]) async throws -> CodexLoginStatus {
+    static func query(executableURL: URL, environment: [String: String]) async throws -> CodexLoginStatus {
         let commandOutput = try await OneShotCommandRunner.run(
             executableURL: executableURL,
             arguments: ["login", "status"],

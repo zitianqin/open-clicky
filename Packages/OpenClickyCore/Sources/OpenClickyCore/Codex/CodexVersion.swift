@@ -1,9 +1,9 @@
 import Foundation
 
-public enum CodexVersionError: Error, Sendable, Equatable, CustomStringConvertible {
+enum CodexVersionError: Error, Sendable, Equatable, CustomStringConvertible {
     case unreadableOutput(exitStatus: ChildProcessExitStatus, standardOutput: String, standardError: String)
 
-    public var description: String {
+    var description: String {
         switch self {
         case .unreadableOutput(let exitStatus, let standardOutput, let standardError):
             return "`codex --version` \(exitStatus) with unrecognised output \"\(standardOutput)\": \(standardError)"
@@ -17,15 +17,15 @@ public enum CodexVersionError: Error, Sendable, Equatable, CustomStringConvertib
 // methods can be removed. The panel asks the user to update when the installed CLI is
 // older than `minimumTestedVersion`, the version this package's fixtures were
 // recorded with and its protocol types were checked against.
-public struct CodexVersion: AgentCLIVersion {
-    public static let minimumTestedVersion = CodexVersion(numericComponents: [0, 167, 0])
+struct CodexVersion: AgentCLIVersion {
+    static let minimumTestedVersion = CodexVersion(numericComponents: [0, 167, 0])
 
     // `codex` is a Node script; a cold Node start on a busy machine takes a few seconds.
     static let commandTimeout: Duration = .seconds(10)
 
-    public let numericComponents: [Int]
+    let numericComponents: [Int]
 
-    public init(numericComponents: [Int]) {
+    init(numericComponents: [Int]) {
         self.numericComponents = numericComponents
     }
 
@@ -41,7 +41,7 @@ public struct CodexVersion: AgentCLIVersion {
         return nil
     }
 
-    public static func query(executableURL: URL, environment: [String: String]) async throws -> CodexVersion {
+    static func query(executableURL: URL, environment: [String: String]) async throws -> CodexVersion {
         let commandOutput = try await OneShotCommandRunner.run(
             executableURL: executableURL,
             arguments: ["--version"],

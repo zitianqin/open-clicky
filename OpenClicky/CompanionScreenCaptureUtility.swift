@@ -3,7 +3,7 @@
 //  OpenClicky
 //
 //  Screenshot capture for the companion voice flow. Captures every connected
-//  display (cursor screen first) for Claude to see alongside the transcript.
+//  display (cursor screen first) for the agent to see alongside the transcript.
 //
 
 import AppKit
@@ -22,7 +22,7 @@ struct CompanionScreenCapture {
     let screenshotHeightInPixels: Int
 
     /// Converts a point in the screenshot's pixel space (top-left origin, e.g.
-    /// 1280x831, as Claude returns it) to an AppKit global screen point
+    /// 1280x831, as the agent returns it) to an AppKit global screen point
     /// (bottom-left origin, in display points, e.g. on a 1512x982 display).
     func globalAppKitLocation(forScreenshotPixel screenshotPixelCoordinate: CGPoint) -> CGPoint {
         let screenshotWidth = CGFloat(screenshotWidthInPixels)
