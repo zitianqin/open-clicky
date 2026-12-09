@@ -582,8 +582,8 @@ final class CompanionManager: ObservableObject {
     /// Captures a screenshot of every screen, sends it with the transcript to
     /// the agent, and speaks each sentence as soon as it has streamed in. The
     /// cursor shows the spinner until the first sentence is audible. The
-    /// answer may end with a [POINT:x,y:label] tag, which flies the buddy to
-    /// that element; the tag itself is never spoken.
+    /// answer may end with a [POINT:x,y:label] tag (any case), which flies
+    /// the buddy to that element; the tag itself is never spoken.
     private func sendTranscriptToAgentWithScreenshot(transcript: String) {
         currentResponseTask?.cancel()
         localSpeechSynthesizer.stopSpeaking()
@@ -606,14 +606,15 @@ final class CompanionManager: ObservableObject {
             guard !Task.isCancelled else { return }
 
             do {
-                let fullResponseText = try await respondWhileSpeakingSentences(
+                let agentReplyEnding = try await respondWhileSpeakingSentences(
                     to: AgentTurnInput(
                         userText: transcript,
                         images: screenCaptures.map(Self.makeAgentTurnImage(from:))
                     )
                 )
                 guard !Task.isCancelled else { return }
-                pointAtElementIfRequested(in: fullResponseText, screenCaptures: screenCaptures)
+                Self.logIgnoredJobDirective(in: agentReplyEnding)
+                pointAtElementIfRequested(by: agentReplyEnding.pointTarget, screenCaptures: screenCaptures)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 print("⚠️ Agent response error: \(error)")
@@ -628,17 +629,19 @@ final class CompanionManager: ObservableObject {
     }
 
     /// Runs one agent turn and speaks its answer sentence by sentence while it
-    /// streams. Returns the full answer, including any pointing tag. Text
-    /// from the first "[" onward is held back until the end, so a pointing
-    /// tag is never spoken; cancelling the task stops both the agent turn and
-    /// the speaking.
-    private func respondWhileSpeakingSentences(to agentTurnInput: AgentTurnInput) async throws -> String {
+    /// streams. Returns how the answer ended: the last sentences (already
+    /// spoken), the pointing target and any JOB directive. Text from the
+    /// first "[" onward is held back until the end, so a pointing tag or a
+    /// job brief is never spoken; cancelling the task stops both the agent
+    /// turn and the speaking, and throws `CancellationError`.
+    private func respondWhileSpeakingSentences(to agentTurnInput: AgentTurnInput) async throws -> AgentReplyEnding {
         let (streamedTextDeltas, streamedTextDeltasContinuation) = AsyncStream.makeStream(of: String.self)
-        async let streamedSentencesSpoken: Void = speakSentencesAsTheyStream(from: streamedTextDeltas)
+        async let streamedReplyEnding: AgentReplyEnding? = speakSentencesAsTheyStream(from: streamedTextDeltas)
 
-        let fullResponseText: String
         do {
-            fullResponseText = try await agentSetupManager.respond(
+            // The returned full answer isn't needed: the parser reads the
+            // directives from the same streamed text it speaks.
+            _ = try await agentSetupManager.respond(
                 to: agentTurnInput,
                 onTextDelta: { textDelta in
                     streamedTextDeltasContinuation.yield(textDelta)
@@ -651,22 +654,51 @@ final class CompanionManager: ObservableObject {
             throw error
         }
         streamedTextDeltasContinuation.finish()
-        await streamedSentencesSpoken
-        return fullResponseText
+        guard let agentReplyEnding = await streamedReplyEnding else {
+            throw CancellationError()
+        }
+        return agentReplyEnding
     }
 
-    private func speakSentencesAsTheyStream(from streamedTextDeltas: AsyncStream<String>) async {
-        var spokenSentenceChunker = SpokenSentenceChunker()
+    /// Speaks the streamed answer and reads its ending through one
+    /// `AgentReplyStreamParser`, so speech and the POINT/JOB directives come
+    /// from the same parse of the same text. Returns nil when cancelled.
+    private func speakSentencesAsTheyStream(from streamedTextDeltas: AsyncStream<String>) async -> AgentReplyEnding? {
+        var agentReplyStreamParser = Self.makeAgentReplyStreamParser()
         for await textDelta in streamedTextDeltas {
-            guard !Task.isCancelled else { return }
-            for completedSentence in spokenSentenceChunker.appendStreamedText(textDelta) {
+            guard !Task.isCancelled else { return nil }
+            for completedSentence in agentReplyStreamParser.appendStreamedText(textDelta) {
                 localSpeechSynthesizer.speak(completedSentence)
             }
         }
-        guard !Task.isCancelled else { return }
-        for remainingSentence in spokenSentenceChunker.finishStream() {
+        guard !Task.isCancelled else { return nil }
+        let agentReplyEnding = agentReplyStreamParser.finishStream()
+        for remainingSentence in agentReplyEnding.remainingSentences {
             localSpeechSynthesizer.speak(remainingSentence)
         }
+        return agentReplyEnding
+    }
+
+    /// Background jobs aren't wired up yet, so no job ids are offered to the
+    /// agent: a `[JOB:continue:…]` or `[JOB:cancel:…]` is always refused.
+    private static func makeAgentReplyStreamParser() -> AgentReplyStreamParser {
+        AgentReplyStreamParser(jobShortIDsInRecallBlock: [])
+    }
+
+    /// Background jobs aren't wired up yet, so a JOB directive is only logged
+    /// and nothing is started. The parser never returns the brief as speech.
+    private static func logIgnoredJobDirective(in agentReplyEnding: AgentReplyEnding) {
+        guard let jobDirective = agentReplyEnding.jobDirective else { return }
+        // Only the kind of directive is printed: a start directive's brief can
+        // carry the user's screen content.
+        let directiveDescription: String
+        switch jobDirective {
+        case .success(.start): directiveDescription = "start"
+        case .success(.continueJob): directiveDescription = "continue"
+        case .success(.cancel): directiveDescription = "cancel"
+        case .failure(let rejection): directiveDescription = "rejected (\(rejection))"
+        }
+        print("🧰 Ignoring JOB directive (\(directiveDescription)), jobs aren't wired up yet")
     }
 
     /// Labels each screenshot with its pixel dimensions so the agent's
@@ -680,22 +712,22 @@ final class CompanionManager: ObservableObject {
     }
 
     /// Flies the buddy to the element named by the answer's [POINT:…] tag,
-    /// on the screen the tag names (the cursor's screen by default).
-    private func pointAtElementIfRequested(in fullResponseText: String, screenCaptures: [CompanionScreenCapture]) {
-        let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
-
+    /// on the screen the tag names (the cursor's screen by default). A nil
+    /// target (no tag, or [POINT:none]) leaves the buddy where it is.
+    private func pointAtElementIfRequested(by pointTarget: AgentPointTarget?, screenCaptures: [CompanionScreenCapture]) {
         let targetScreenCapture: CompanionScreenCapture? = {
-            if let screenNumber = parseResult.screenNumber,
+            if let screenNumber = pointTarget?.screenNumber,
                screenNumber >= 1 && screenNumber <= screenCaptures.count {
                 return screenCaptures[screenNumber - 1]
             }
             return screenCaptures.first(where: { $0.isCursorScreen })
         }()
 
-        guard let pointCoordinate = parseResult.coordinate, let targetScreenCapture else {
-            print("🎯 Element pointing: \(parseResult.elementLabel ?? "no element")")
+        guard let pointTarget, let targetScreenCapture else {
+            print("🎯 Element pointing: no element")
             return
         }
+        let pointCoordinate = CGPoint(x: pointTarget.pixelX, y: pointTarget.pixelY)
 
         // The spinner hides the triangle, so make sure the flight is visible.
         if voiceState == .processing {
@@ -705,7 +737,7 @@ final class CompanionManager: ObservableObject {
             forScreenshotPixel: pointCoordinate
         )
         detectedElementDisplayFrame = targetScreenCapture.displayFrame
-        print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(parseResult.elementLabel ?? "element")\"")
+        print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(pointTarget.elementLabel ?? "element")\"")
     }
 
     /// Marks the response as over. The cursor leaves the speaking state when
@@ -819,63 +851,6 @@ final class CompanionManager: ObservableObject {
         case .processExited:
             return "\(agentName) stopped unexpectedly. Try again, or open the OpenClicky menu to check it."
         }
-    }
-
-    // MARK: - Point Tag Parsing
-
-    /// Result of parsing a [POINT:...] tag from the agent's answer.
-    struct PointingParseResult {
-        /// The response text with the [POINT:...] tag removed — this is what gets spoken.
-        let spokenText: String
-        /// The parsed pixel coordinate, or nil if the agent said "none" or no tag was found.
-        let coordinate: CGPoint?
-        /// Short label describing the element (e.g. "run button"), or "none".
-        let elementLabel: String?
-        /// Which screen the coordinate refers to (1-based), or nil to default to cursor screen.
-        let screenNumber: Int?
-    }
-
-    /// Parses a [POINT:x,y:label:screenN] or [POINT:none] tag from the end of the agent's answer.
-    /// Returns the spoken text (tag removed) and the optional coordinate + label + screen number.
-    static func parsePointingCoordinates(from responseText: String) -> PointingParseResult {
-        // Match [POINT:none] or [POINT:123,456:label] or [POINT:123,456:label:screen2]
-        let pattern = #"\[POINT:(?:none|(\d+)\s*,\s*(\d+)(?::([^\]:\s][^\]:]*?))?(?::screen(\d+))?)\]\s*$"#
-
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []),
-              let match = regex.firstMatch(in: responseText, range: NSRange(responseText.startIndex..., in: responseText)) else {
-            // No tag found at all
-            return PointingParseResult(spokenText: responseText, coordinate: nil, elementLabel: nil, screenNumber: nil)
-        }
-
-        // Remove the tag from the spoken text
-        let tagRange = Range(match.range, in: responseText)!
-        let spokenText = String(responseText[..<tagRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // Check if it's [POINT:none]
-        guard match.numberOfRanges >= 3,
-              let xRange = Range(match.range(at: 1), in: responseText),
-              let yRange = Range(match.range(at: 2), in: responseText),
-              let x = Double(responseText[xRange]),
-              let y = Double(responseText[yRange]) else {
-            return PointingParseResult(spokenText: spokenText, coordinate: nil, elementLabel: "none", screenNumber: nil)
-        }
-
-        var elementLabel: String? = nil
-        if match.numberOfRanges >= 4, let labelRange = Range(match.range(at: 3), in: responseText) {
-            elementLabel = String(responseText[labelRange]).trimmingCharacters(in: .whitespaces)
-        }
-
-        var screenNumber: Int? = nil
-        if match.numberOfRanges >= 5, let screenRange = Range(match.range(at: 4), in: responseText) {
-            screenNumber = Int(responseText[screenRange])
-        }
-
-        return PointingParseResult(
-            spokenText: spokenText,
-            coordinate: CGPoint(x: x, y: y),
-            elementLabel: elementLabel,
-            screenNumber: screenNumber
-        )
     }
 
     // MARK: - Onboarding Sequence
@@ -1049,9 +1024,15 @@ final class CompanionManager: ObservableObject {
                 onTextDelta: { _ in }
             )
 
-            let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
+            // The whole answer is already here, so it goes through the parser
+            // in one piece. Its sentences are the comment, without the tag.
+            var agentReplyStreamParser = Self.makeAgentReplyStreamParser()
+            let commentSentencesBeforeTag = agentReplyStreamParser.appendStreamedText(fullResponseText)
+            let agentReplyEnding = agentReplyStreamParser.finishStream()
+            Self.logIgnoredJobDirective(in: agentReplyEnding)
+            let demoCommentText = (commentSentencesBeforeTag + agentReplyEnding.remainingSentences).joined(separator: " ")
 
-            guard let pointCoordinate = parseResult.coordinate else {
+            guard let pointTarget = agentReplyEnding.pointTarget else {
                 print("🎯 Onboarding demo: no element to point at")
                 return false
             }
@@ -1064,12 +1045,12 @@ final class CompanionManager: ObservableObject {
 
             // Set custom bubble text so the pointing animation uses the
             // agent's comment instead of a random phrase
-            detectedElementBubbleText = parseResult.spokenText
+            detectedElementBubbleText = demoCommentText
             detectedElementScreenLocation = cursorScreenCapture.globalAppKitLocation(
-                forScreenshotPixel: pointCoordinate
+                forScreenshotPixel: CGPoint(x: pointTarget.pixelX, y: pointTarget.pixelY)
             )
             detectedElementDisplayFrame = cursorScreenCapture.displayFrame
-            print("🎯 Onboarding demo: pointing at \"\(parseResult.elementLabel ?? "element")\" — \"\(parseResult.spokenText)\"")
+            print("🎯 Onboarding demo: pointing at \"\(pointTarget.elementLabel ?? "element")\" — \"\(demoCommentText)\"")
             return true
         } catch {
             // A cancelled turn is expected (hotkey or restart); the caller
