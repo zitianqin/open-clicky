@@ -48,8 +48,10 @@ enum BuddyTranscriptionProviderFactory {
             .lowercased()
         let preferredProvider = preferredProviderRawValue.flatMap(PreferredProvider.init(rawValue:))
 
-        let assemblyAIProvider = AssemblyAIStreamingTranscriptionProvider()
-        let openAIProvider = OpenAIAudioTranscriptionProvider()
+        // Lazy so a provider is only built if it is checked or returned:
+        // the AssemblyAI provider starts fetching a token as soon as it exists.
+        lazy var assemblyAIProvider = AssemblyAIStreamingTranscriptionProvider()
+        lazy var openAIProvider = OpenAIAudioTranscriptionProvider()
 
         if preferredProvider == .appleSpeech {
             return AppleSpeechTranscriptionProvider()
