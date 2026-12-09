@@ -5,77 +5,79 @@
 
 ## Overview
 
-macOS menu bar companion app. Lives entirely in the macOS status bar (no dock icon, no main window). Clicking the menu bar icon opens a custom floating panel with companion voice controls. Uses push-to-talk (ctrl+option) to capture voice input, transcribes it via AssemblyAI streaming, and sends the transcript + a screenshot of the user's screen to Claude. Claude responds with text (streamed via SSE) and voice (ElevenLabs TTS). A blue cursor overlay can fly to and point at UI elements Claude references on any connected monitor.
+macOS menu bar companion app. Lives entirely in the macOS status bar (no dock icon, no main window). Clicking the menu bar icon opens a custom floating panel with companion voice controls. Push-to-talk (ctrl+option) records the user's voice, transcribes it on-device with Apple's Speech framework, and sends the transcript plus a screenshot of every screen to the user's own local agent CLI (Claude Code today, Codex planned). The answer streams back, is spoken sentence by sentence with the Mac's built-in speech synthesizer, and a blue cursor overlay can fly to and point at UI elements the agent references on any connected monitor.
 
-All API keys live on a Cloudflare Worker proxy — nothing sensitive ships in the app.
+There is no server, telemetry or API key. The app makes no network requests itself; the agent CLI does its own networking under the user's account.
 
 ## Architecture
 
-- **App Type**: Menu bar-only (`LSUIElement=true`), no dock icon or main window
+- **App Type**: Menu bar-only (`LSUIElement=true`), no dock icon or main window. Not sandboxed (hardened runtime only), so it can launch the agent CLI.
 - **Framework**: SwiftUI (macOS native) with AppKit bridging for menu bar panel and cursor overlay
 - **Pattern**: MVVM with `@StateObject` / `@Published` state management
-- **AI Chat**: Claude (Sonnet 4.6 default, Opus 4.6 optional) via Cloudflare Worker proxy with SSE streaming
-- **Speech-to-Text**: AssemblyAI real-time streaming (`u3-rt-pro` model) via websocket, with OpenAI and Apple Speech as fallbacks
-- **Text-to-Speech**: ElevenLabs (`eleven_flash_v2_5` model) via Cloudflare Worker proxy
+- **Agent**: the user's Claude Code CLI, driven by `ClaudeCodeHarness` from the local `OpenClickyCore` package over stream-json, as one long-running process (pre-warmed at launch, shut down on quit). It runs with `--safe-mode --tools "" --no-session-persistence` in an empty working directory, so it can only look and talk. The harness keeps the conversation's memory; the app stores no history.
+- **Speech-to-Text**: Apple Speech (`SFSpeechRecognizer`), on-device only (`requiresOnDeviceRecognition`). If the user's locale has no on-device model, dictation refuses and the panel says "Turn on Dictation and download your language in System Settings".
+- **Text-to-Speech**: `LocalSpeechSynthesizer`, one long-lived `AVSpeechSynthesizer`. Voices come from `AVSpeechSynthesisVoice.speechVoices()` for the user's language (novelty voices excluded); the highest-quality installed voice is used until the user picks one. Rate is the system default.
+- **Streamed speech**: harness text deltas feed OpenClickyCore's `SpokenSentenceChunker`, which returns each sentence as soon as it's complete. Text from the first `[` is held back so a `[POINT:…]` tag is never spoken.
 - **Screen Capture**: ScreenCaptureKit (macOS 14.2+), multi-monitor support
-- **Voice Input**: Push-to-talk via `AVAudioEngine` + pluggable transcription-provider layer. System-wide keyboard shortcut via listen-only CGEvent tap.
-- **Element Pointing**: Claude embeds `[POINT:x,y:label:screenN]` tags in responses. The overlay parses these, maps coordinates to the correct monitor, and animates the blue cursor along a bezier arc to the target.
-- **Concurrency**: `@MainActor` isolation, async/await throughout
+- **Voice Input**: Push-to-talk via `AVAudioEngine`. System-wide keyboard shortcut via listen-only CGEvent tap.
+- **Element Pointing**: The agent ends answers with `[POINT:x,y:label:screenN]` tags. The overlay parses these, maps coordinates to the correct monitor, and animates the blue cursor along a bezier arc to the target.
+- **Concurrency**: `@MainActor` isolation (the app target's default), async/await throughout. The harness is an actor in the package.
 - **Analytics**: None. The app sends no telemetry.
 
-### API Proxy (Cloudflare Worker)
+### OpenClickyCore (`Packages/OpenClickyCore`)
 
-The app never calls external APIs directly. All requests go through a Cloudflare Worker (`worker/src/index.ts`) that holds the real API keys as secrets.
+A local Swift package holding all non-UI agent logic, linked by the app target:
 
-| Route | Upstream | Purpose |
-|-------|----------|---------|
-| `POST /chat` | `api.anthropic.com/v1/messages` | Claude vision + streaming chat |
-| `POST /tts` | `api.elevenlabs.io/v1/text-to-speech/{voiceId}` | ElevenLabs TTS audio |
-| `POST /transcribe-token` | `streaming.assemblyai.com/v3/token` | Fetches a short-lived (480s) AssemblyAI websocket token |
+- `Process/`: `AgentProcess` (child process with line-based stdout, stderr ring buffer, generation numbers) and `OneShotCommandRunner`.
+- `Locator/`: `AgentExecutableLocator` finds a CLI through the user's login-shell environment, then a documented list of install directories.
+- `Claude/`: `ClaudeCodeHarness` (turn queue, interrupt, stall watchdog, model change, session recycling), the stream-json wire types, `ClaudeCodeVersion` and `ClaudeCodeAuthStatus`.
+- `Harness/`: agent-neutral turn types and `AgentTurnScheduler` (at most one running and one pending turn).
+- `Speech/`: `SpokenSentenceChunker`.
 
-Worker secrets: `ANTHROPIC_API_KEY`, `ASSEMBLYAI_API_KEY`, `ELEVENLABS_API_KEY`
-Worker vars: `ELEVENLABS_VOICE_ID`
+Its tests use recorded, scrubbed CLI fixtures. See Build & Run for how to run them.
 
 ### Key Architecture Decisions
 
-**Menu Bar Panel Pattern**: The companion panel uses `NSStatusItem` for the menu bar icon and a custom borderless `NSPanel` for the floating control panel. This gives full control over appearance (dark, rounded corners, custom shadow) and avoids the standard macOS menu/popover chrome. The panel is non-activating so it doesn't steal focus. A global event monitor auto-dismisses it on outside clicks.
+**Menu Bar Panel Pattern**: The companion panel uses `NSStatusItem` for the menu bar icon and a custom borderless `NSPanel` for the floating control panel. This gives full control over appearance (dark, rounded corners, custom shadow) and avoids the standard macOS menu/popover chrome. The panel is non-activating so it doesn't steal focus. A global event monitor auto-dismisses it on outside clicks. The panel re-fits its height through `onGeometryChange` whenever lines appear or disappear.
 
 **Cursor Overlay**: One full-screen transparent borderless `NSWindow` per screen (`OverlayWindow`) hosts the blue cursor companion. It can't become key or main, ignores mouse events, joins all Spaces, and never steals focus. The cursor position, response text, waveform, and pointing animations all render in this overlay via SwiftUI through `NSHostingView`.
 
 **Global Push-To-Talk Shortcut**: Background push-to-talk uses a listen-only `CGEvent` tap instead of an AppKit global monitor so modifier-based shortcuts like `ctrl + option` are detected more reliably while the app is running in the background.
 
-**Shared URLSession per transcription provider**: The AssemblyAI and OpenAI providers each own a single long-lived `URLSession` shared across all of their sessions (owned by the provider, not the session). Creating and invalidating a URLSession per session corrupts the OS connection pool and causes "Socket is not connected" errors after a few rapid reconnections. Sessions cancel their own tasks; they never invalidate the shared session.
+**Agent Setup**: `AgentSetupManager` owns the agent's lifecycle and everything the panel's Agent section shows. At launch it resolves the CLI, reads `claude --version` (older than `ClaudeCodeVersion.minimumTestedVersion` → "needs update") and `claude auth status` (signed out → "not logged in"; the sign-in method is shown so the user sees which account or bill turns go to), then starts the harness. Any status short of ready is checked again each time the panel opens, so installing or logging in needs no restart. Models come live from the harness's handshake: aliases are listed directly and pinned versions (the CLI's `overflow` models) under "More models". The choice is saved in UserDefaults by its value; if it's no longer offered, `AgentKind.preferredDefaultModelValue` (or the CLI's first model) is used and the panel says so. `AgentKind` holds everything agent-specific, so another CLI slots in as a new case. Quitting waits (`applicationShouldTerminate` → `.terminateLater`) for the harness to stop its process.
 
-**Onboarding Sequence**: Pressing Start (or "Watch Onboarding Again") plays one sequence, owned by `CompanionManager`, with no hosted media: the "hey! i'm openclicky" welcome bubble → when its fade-out animation completes, the overlay calls `onboardingWelcomeAnimationDidFinish`, which starts the demo task that asks Claude to point at something on screen → when the pointing flight finishes, the overlay calls `detectedElementPointingDidFinish` and the "press control + option and introduce yourself" prompt streams in (straight away if there's nothing to point at). Each run has an identifier, passed to the overlay views, so a late welcome completion from a replaced overlay is ignored. Pressing the hotkey, replaying onboarding, rebuilding the overlay, or `CompanionManager` hiding the overlay cancels the run (welcome callback, demo task, prompt typing and auto-dismiss). Starting or replaying onboarding first ends any in-flight voice response (Claude request, TTS, pointing target), the same way the hotkey does. Onboarding needs only the four permissions, no email.
+**Response Pipeline**: Hotkey release → on-device transcript → screenshots → `AgentSetupManager.respond` → sentences spoken as they complete → `[POINT:]` parsed from the full answer. The cursor shows the spinner until the synthesizer's first `didStart`, then the speaking state until its last queued utterance finishes. Pressing the hotkey again, Start, or replaying onboarding calls `endInFlightVoiceInteraction()`, which cancels the response task (interrupting the agent turn through Task cancellation) and stops speech. Failures are spoken with the same voice, with a specific message (agent not installed or logged in, agent error, stalled, dictation unavailable).
 
-**Launch At Login**: Opt-in via the panel's "Launch at login" toggle, backed by `SMAppService.mainApp` through `LaunchAtLoginManager`. The toggle always shows `SMAppService.mainApp.status`, re-read every time the panel opens and after every register/unregister; nothing is stored in UserDefaults. If turning it on needs approval, the toggle opens Login Items in System Settings and a one-line hint shows under it until a status read stops reporting `.requiresApproval`; it is never shown just because the item is disabled in System Settings. A failed register/unregister shows its error there too, until the next attempt or the next time the panel opens. The panel re-fits its height while open when these lines appear or disappear.
+**Onboarding Sequence**: Pressing Start (or "Watch Onboarding Again") plays one sequence, owned by `CompanionManager`: the "hey! i'm openclicky" welcome bubble → when its fade-out animation completes, the overlay calls `onboardingWelcomeAnimationDidFinish`, which starts the demo task: one screenshot of the cursor's screen is sent to the agent on the shared session, with the demo instructions as the user's message → when the pointing flight finishes, the overlay calls `detectedElementPointingDidFinish` and the "press control + option and introduce yourself" prompt streams in (straight away if there's nothing to point at, or if the agent isn't ready, in which case the demo is skipped). Each run has an identifier, passed to the overlay views, so a late welcome completion from a replaced overlay is ignored. Pressing the hotkey, replaying onboarding, rebuilding the overlay, or `CompanionManager` hiding the overlay cancels the run.
 
-**Transient Cursor Mode**: When "Show OpenClicky" is off, pressing the hotkey fades in the cursor overlay for the duration of the interaction (recording → response → TTS → optional pointing), then fades it out automatically after 1 second of inactivity.
+**Permissions**: Microphone, Speech Recognition, Accessibility, Screen Recording and Screen Content, each with its own panel row. `allPermissionsGranted` requires all five; a denied permission keeps its row visible with a button that opens System Settings.
+
+**Launch At Login**: Opt-in via the panel's "Launch at login" toggle, backed by `SMAppService.mainApp` through `LaunchAtLoginManager`. The toggle always shows `SMAppService.mainApp.status`, re-read every time the panel opens and after every register/unregister; nothing is stored in UserDefaults. If turning it on needs approval, the toggle opens Login Items in System Settings and a one-line hint shows under it until a status read stops reporting `.requiresApproval`. A failed register/unregister shows its error there too, until the next attempt or the next time the panel opens.
+
+**Transient Cursor Mode**: When "Show OpenClicky" is off, pressing the hotkey fades in the cursor overlay for the interaction. Every event that ends part of it (dictation idle, response finished, synthesizer stopped speaking, pointing finished) calls `scheduleTransientHideIfNeeded()`, which fades the overlay out `transientOverlayLingerDuration` after the last of them. No polling.
 
 ## Key Files
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `OpenClickyApp.swift` | ~51 | Menu bar app entry point. Uses `@NSApplicationDelegateAdaptor` with `CompanionAppDelegate` which creates `MenuBarPanelManager` and starts `CompanionManager`. No main window — the app lives entirely in the status bar. |
-| `CompanionManager.swift` | ~915 | Central state machine. Owns dictation, shortcut monitoring, screen capture, Claude API, ElevenLabs TTS, and overlay management. Tracks voice state (idle/listening/processing/responding), conversation history, model selection, and cursor visibility. Coordinates the full push-to-talk → screenshot → Claude → TTS → pointing pipeline and the onboarding demo + prompt. |
-| `MenuBarPanelManager.swift` | ~243 | NSStatusItem + custom NSPanel lifecycle. Creates the menu bar icon, manages the floating companion panel (show/hide/position), installs click-outside-to-dismiss monitor. |
-| `CompanionPanelView.swift` | ~580 | SwiftUI panel content for the menu bar dropdown. Shows companion status, push-to-talk instructions, model picker (Sonnet/Opus), launch-at-login toggle, permissions UI, and quit button. Dark aesthetic using `DS` design system. |
-| `LaunchAtLoginManager.swift` | ~84 | Observable launch-at-login state for the panel toggle. Reads and changes `SMAppService.mainApp` registration and explains approval or failure in one line. |
+| `OpenClickyApp.swift` | ~62 | Menu bar app entry point. `CompanionAppDelegate` creates `MenuBarPanelManager`, starts `CompanionManager`, and waits for the agent to shut down on quit. |
+| `CompanionManager.swift` | ~1055 | Central state machine. Owns dictation, shortcut monitoring, screen capture, the agent turn and streamed speech, pointing, the onboarding demo and prompt, permissions, and overlay visibility (including transient mode). |
+| `AgentSetupManager.swift` | ~333 | Finds and checks the agent CLI (install, version, sign-in), owns the harness lifecycle, the live model list and the persisted model choice. Defines `AgentKind` and `AgentSetupStatus`. |
+| `AgentSettingsSection.swift` | ~334 | The panel's Agent section: status with its fix, sign-in method, model picker (with "More models"), voice picker, Spoken Content link, and the Dictation warning. |
+| `LocalSpeechSynthesizer.swift` | ~205 | On-device text-to-speech. One `AVSpeechSynthesizer`; delegate-driven `isSpeaking`; installed-voice list and the user's voice choice. |
+| `MenuBarPanelManager.swift` | ~267 | NSStatusItem + custom NSPanel lifecycle. Creates the menu bar icon, manages the floating companion panel (show/hide/position), refreshes system-backed state when it opens, installs click-outside-to-dismiss monitor. |
+| `CompanionPanelView.swift` | ~575 | SwiftUI panel content. Companion status, permissions, Agent section, Start button, "Show OpenClicky" and launch-at-login toggles, quit button. Dark aesthetic using `DS` design system. |
+| `LaunchAtLoginManager.swift` | ~109 | Observable launch-at-login state for the panel toggle. Reads and changes `SMAppService.mainApp` registration and explains approval or failure in one line. |
 | `OverlayWindow.swift` | ~860 | Full-screen transparent overlay hosting the blue cursor, response text, waveform, and spinner. Plays the onboarding welcome animation. Handles cursor animation, element pointing with bezier arcs, multi-monitor coordinate mapping, and fade-out transitions. |
 | `CompanionScreenCaptureUtility.swift` | ~217 | Multi-monitor screenshot capture using ScreenCaptureKit. Captures displays in parallel and encodes JPEGs off the main thread. Returns labeled image data for each connected display, plus the screenshot-pixel → AppKit-point mapping used for pointing. |
-| `BuddyDictationManager.swift` | ~606 | Push-to-talk voice pipeline. Handles microphone capture via `AVAudioEngine`, provider-aware permission checks, keyboard-shortcut dictation sessions, transcript finalization, shortcut parsing, transcription keyterms, and live audio-level reporting for waveform feedback. |
-| `BuddyTranscriptionProvider.swift` | ~100 | Protocol surface and provider factory for voice transcription backends. Resolves provider based on `VoiceTranscriptionProvider` in Info.plist — AssemblyAI, OpenAI, or Apple Speech. |
-| `AssemblyAIStreamingTranscriptionProvider.swift` | ~478 | Streaming transcription provider. Fetches temp tokens from the Cloudflare Worker, opens an AssemblyAI v3 websocket, streams PCM16 audio, tracks turn-based transcripts, and delivers finalized text on key-up. Shares a single URLSession across all sessions. |
-| `OpenAIAudioTranscriptionProvider.swift` | ~317 | Upload-based transcription provider. Buffers push-to-talk audio locally, uploads as WAV on release, returns finalized transcript. Shares a single URLSession across uploads. |
-| `AppleSpeechTranscriptionProvider.swift` | ~147 | Local fallback transcription provider backed by Apple's Speech framework. |
-| `BuddyAudioConversionSupport.swift` | ~108 | Audio conversion helpers. Converts live mic buffers to PCM16 mono audio and builds WAV payloads for upload-based providers. |
+| `BuddyDictationManager.swift` | ~629 | Push-to-talk voice pipeline. Microphone capture via `AVAudioEngine`, permission checks, dictation sessions, transcript finalization, shortcut parsing, transcription keyterms, on-device availability, and live audio level for the waveform. |
+| `AppleSpeechTranscriptionProvider.swift` | ~163 | On-device-only Apple Speech recognition for the user's locale, with keyterms as `contextualStrings`. |
 | `GlobalPushToTalkShortcutMonitor.swift` | ~132 | System-wide push-to-talk monitor. Owns the listen-only `CGEvent` tap and publishes press/release transitions. |
-| `ClaudeAPI.swift` | ~210 | Claude vision API client with SSE streaming. TLS warmup optimization, image MIME detection, conversation history support. |
-| `ElevenLabsTTSClient.swift` | ~81 | ElevenLabs TTS client. Sends text to the Worker proxy, plays back audio via `AVAudioPlayer`. Exposes `isPlaying` for transient cursor scheduling. |
 | `DesignSystem.swift` | ~147 | Design system tokens — colors, corner radii, and the `pointerCursor()` modifier. All UI references `DS.Colors`, `DS.CornerRadius`, etc. |
 | `WindowPositionManager.swift` | ~126 | Screen Recording and Accessibility permission helpers. |
-| `AppBundleConfiguration.swift` | ~28 | Runtime configuration reader for keys stored in the app bundle Info.plist. |
-| `worker/src/index.ts` | ~142 | Cloudflare Worker proxy. Three routes: `/chat` (Claude), `/tts` (ElevenLabs), `/transcribe-token` (AssemblyAI temp token). |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Claude/ClaudeCodeHarness.swift` | ~611 | The Claude Code stream-json harness actor. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Process/AgentProcess.swift` | ~262 | Agent child-process I/O. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Speech/SpokenSentenceChunker.swift` | ~200 | Splits streamed text into speakable sentences and holds back `[POINT:]` tags. |
 
 ## Build & Run
 
@@ -89,25 +91,31 @@ open OpenClicky.xcodeproj
 # deprecated onChange warning in OverlayWindow.swift. Do NOT attempt to fix these.
 ```
 
-**Do NOT run `xcodebuild` from the terminal** — it invalidates TCC (Transparency, Consent, and Control) permissions and the app will need to re-request screen recording, accessibility, etc.
-
-## Cloudflare Worker
+**Package tests** (never launch the app):
 
 ```bash
-cd worker
-npm install
+cd Packages/OpenClickyCore
+swift test
 
-# Add secrets
-npx wrangler secret put ANTHROPIC_API_KEY
-npx wrangler secret put ASSEMBLYAI_API_KEY
-npx wrangler secret put ELEVENLABS_API_KEY
-
-# Deploy
-npx wrangler deploy
-
-# Local dev (create worker/.dev.vars with your keys)
-npx wrangler dev
+# Live smoke test against the installed, logged-in Claude Code (a few cheap Haiku turns on that account)
+OPENCLICKY_LIVE_CLI_TESTS=1 swift test --filter LiveClaudeCodeSmokeTests
 ```
+
+**Command-line builds**: only this unsigned build into a scratch DerivedData is allowed. A signed or launched copy changes the app's code identity and invalidates TCC (Transparency, Consent, and Control) permissions, and a second copy with the same bundle ID confuses LaunchServices.
+
+```bash
+SCRATCH=$(mktemp -d)
+xcodebuild build -project OpenClicky.xcodeproj -scheme OpenClicky -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath "$SCRATCH/DerivedData" -clonedSourcePackagesDirPath "$SCRATCH/SourcePackages" \
+  CODE_SIGNING_ALLOWED=NO
+# build-for-testing takes the same flags.
+rm -rf "$SCRATCH"
+```
+
+- Never launch the built app from the terminal.
+- Never run `xcodebuild test`: the app-hosted tests launch the app.
+- Delete the scratch DerivedData afterwards.
 
 ## Code Style & Conventions
 
@@ -143,7 +151,7 @@ IMPORTANT: Follow these naming rules strictly. Clarity is the top priority.
 - Do not add features, refactor code, or make "improvements" beyond what was asked
 - Do not add docstrings, comments, or type annotations to code you did not change
 - Do not try to fix the known non-blocking warnings (Swift 6 concurrency, deprecated onChange)
-- Do not run `xcodebuild` from the terminal — it invalidates TCC permissions
+- Do not run `xcodebuild` from the terminal except the unsigned scratch build in Build & Run, and never `xcodebuild test`
 
 ## Git Workflow
 
