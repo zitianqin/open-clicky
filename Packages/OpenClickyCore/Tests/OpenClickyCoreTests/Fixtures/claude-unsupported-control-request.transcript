@@ -1,0 +1,2 @@
+sent {"type":"control_request","request_id":"req_bogus","request":{"subtype":"definitely_not_real"}}
+received {"type":"control_response","response":{"subtype":"error","request_id":"req_bogus","error":"Unsupported control request subtype: definitely_not_real","error_code":"unsupported_request"}}

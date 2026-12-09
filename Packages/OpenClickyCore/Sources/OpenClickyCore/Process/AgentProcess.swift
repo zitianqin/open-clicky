@@ -1,0 +1,262 @@
+import Darwin
+import Dispatch
+import Foundation
+import os
+
+// What an agent CLI child process reports, in order. `exited` is always the last event
+// and only arrives after every stdout line has been delivered, so a final `result` line
+// can never be overtaken by the exit.
+public enum AgentProcessEvent: Sendable, Equatable {
+    case standardOutputLine(String)
+    case exited(AgentProcessExitReport)
+}
+
+// Why an agent process stopped, with the end of its stderr for diagnosis.
+public struct AgentProcessExitReport: Sendable, Equatable, CustomStringConvertible {
+    public let generation: Int
+    public let exitStatus: ChildProcessExitStatus
+    public let recentStandardError: String
+
+    public var description: String {
+        let trimmedStandardError = recentStandardError.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedStandardError.isEmpty {
+            return "Agent process \(exitStatus)"
+        }
+        return "Agent process \(exitStatus): \(trimmedStandardError)"
+    }
+}
+
+public enum AgentProcessWriteError: Error, Sendable, Equatable {
+    case standardInputAlreadyClosed
+}
+
+// A long-running agent CLI (`claude -p --input-format stream-json …`, later
+// `codex app-server`) that we talk to with newline-delimited JSON over stdio.
+//
+// Each process carries the `generation` number its owner gave it. Owners bump their
+// generation whenever they replace a process, and drop events tagged with an older
+// one, so a dying process can never complete work that belongs to its successor.
+//
+// How children are kept from outliving the app: both agent CLIs exit when their stdin
+// reaches end-of-file (measured for Claude Code 2.1.340: about 0.5s when idle; mid-turn
+// it finishes the turn first, so owners interrupt before closing). If the app crashes,
+// the kernel closes our end of the pipe, which has the same effect. `shutDown()`
+// additionally escalates to SIGTERM and then SIGKILL on the process group if the
+// child ignores end-of-file.
+public final class AgentProcess: Sendable {
+    // How long a child gets to exit after stdin closes (and again after SIGTERM) before
+    // the next, harsher step. Measured idle exit is about 0.5s; a turn that is still
+    // winding down after an interrupt can take a little longer.
+    public static let gracefulExitPeriod: Duration = .seconds(3)
+
+    // How much of the child's most recent stderr is kept for error reports. Enough for
+    // a stack trace or a few lines of CLI diagnostics without growing without bound.
+    static let standardErrorRetentionByteCount = 8 * 1024
+
+    public let generation: Int
+    public let events: AsyncStream<AgentProcessEvent>
+
+    private let spawnedChildProcess: SpawnedChildProcess
+    private let standardErrorRingBuffer: StandardErrorRingBuffer
+    // Writes and the final close are serialised here: a line is never interleaved with
+    // another, and `FileHandle.write(contentsOf:)` may block while the pipe is full,
+    // which must not happen on the main actor or the cooperative thread pool.
+    private let standardInputQueue: DispatchQueue
+    private let isStandardInputClosed = OSAllocatedUnfairLock(initialState: false)
+
+    private static let logger = Logger(subsystem: "com.openclicky.core", category: "AgentProcess")
+
+    public var processIdentifier: pid_t {
+        spawnedChildProcess.processIdentifier
+    }
+
+    public var recentStandardError: String {
+        standardErrorRingBuffer.contents
+    }
+
+    private init(generation: Int, spawnedChildProcess: SpawnedChildProcess) {
+        self.generation = generation
+        self.spawnedChildProcess = spawnedChildProcess
+        self.standardErrorRingBuffer = StandardErrorRingBuffer(capacityInBytes: Self.standardErrorRetentionByteCount)
+        self.standardInputQueue = DispatchQueue(label: "com.openclicky.core.agent-process-stdin.\(generation)")
+
+        let (events, eventsContinuation) = AsyncStream.makeStream(of: AgentProcessEvent.self)
+        self.events = events
+
+        Self.startDrainingStandardError(
+            from: spawnedChildProcess.standardErrorReader,
+            into: standardErrorRingBuffer
+        )
+        Self.startDeliveringEvents(
+            generation: generation,
+            spawnedChildProcess: spawnedChildProcess,
+            standardErrorRingBuffer: standardErrorRingBuffer,
+            eventsContinuation: eventsContinuation
+        )
+    }
+
+    // Starts the child. `events` must be consumed by exactly one reader.
+    public static func launch(
+        executableURL: URL,
+        arguments: [String],
+        environment: [String: String],
+        workingDirectoryURL: URL,
+        generation: Int
+    ) throws -> AgentProcess {
+        _ = ignoreBrokenPipeSignals
+        let spawnedChildProcess = try SpawnedChildProcess.spawn(
+            executableURL: executableURL,
+            arguments: arguments,
+            environment: environment,
+            workingDirectoryURL: workingDirectoryURL,
+            standardInputSource: .pipeFromParent
+        )
+        return AgentProcess(generation: generation, spawnedChildProcess: spawnedChildProcess)
+    }
+
+    // Writing to a pipe whose reader has exited raises SIGPIPE, whose default action
+    // terminates the whole app. Ignoring it turns that into an EPIPE error from the
+    // write, which fails the turn instead. The setting is process-wide and idempotent;
+    // children get default signal handling back at spawn.
+    private static let ignoreBrokenPipeSignals: Void = {
+        signal(SIGPIPE, SIG_IGN)
+    }()
+
+    // Queues `line` plus a newline for stdin. Lines are written in the order this is
+    // called, on a background queue. `onWriteFailure` runs (on that queue) if the write
+    // fails, which in practice means the child has exited.
+    public func enqueueLineWrite(_ line: String, onWriteFailure: @escaping @Sendable (any Error) -> Void) {
+        let lineData = Data((line + "\n").utf8)
+        standardInputQueue.async { [spawnedChildProcess, isStandardInputClosed] in
+            guard let standardInputWriter = spawnedChildProcess.standardInputWriter,
+                  !isStandardInputClosed.withLock({ $0 })
+            else {
+                onWriteFailure(AgentProcessWriteError.standardInputAlreadyClosed)
+                return
+            }
+            do {
+                try standardInputWriter.write(contentsOf: lineData)
+            } catch {
+                onWriteFailure(error)
+            }
+        }
+    }
+
+    // Closes stdin after any writes already queued. Agent CLIs exit on end-of-file.
+    public func closeStandardInput() {
+        standardInputQueue.async { [spawnedChildProcess, isStandardInputClosed] in
+            let wasAlreadyClosed = isStandardInputClosed.withLock { isClosed in
+                defer { isClosed = true }
+                return isClosed
+            }
+            guard !wasAlreadyClosed, let standardInputWriter = spawnedChildProcess.standardInputWriter else { return }
+            do {
+                try standardInputWriter.close()
+            } catch {
+                Self.logger.error("Closing agent stdin failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    // Asks the child to exit by closing stdin, then escalates to SIGTERM and SIGKILL on
+    // its process group if it is still running after each `gracefulExitPeriod`.
+    // Returns immediately; await `waitForExit()` to know when it is gone.
+    public func shutDown() {
+        closeStandardInput()
+        Task.detached { [spawnedChildProcess] in
+            for escalationSignal in [SIGTERM, SIGKILL] {
+                do {
+                    try await Task.sleep(for: Self.gracefulExitPeriod)
+                } catch {
+                    // Nothing cancels this task; if something ever does, escalate now
+                    // rather than leave a child behind.
+                }
+                guard !spawnedChildProcess.hasExited else { return }
+                spawnedChildProcess.signalProcessGroup(escalationSignal)
+            }
+        }
+    }
+
+    // Sends SIGINT to the child's process group. For `claude -p` this ends the running
+    // turn (it still emits that turn's `result`) and then the process exits (measured
+    // on 2.1.340, see claude-sigint-mid-stream.transcript).
+    public func sendInterruptSignal() {
+        spawnedChildProcess.signalProcessGroup(SIGINT)
+    }
+
+    // Stops the child immediately (SIGTERM to its process group), for when there is no
+    // time to wait for a graceful exit.
+    public func terminate() {
+        spawnedChildProcess.signalProcessGroup(SIGTERM)
+    }
+
+    public func waitForExit() async -> ChildProcessExitStatus {
+        await spawnedChildProcess.waitForExit()
+    }
+
+    private static func startDrainingStandardError(
+        from standardErrorReader: FileHandle,
+        into standardErrorRingBuffer: StandardErrorRingBuffer
+    ) {
+        Task.detached {
+            do {
+                for try await standardErrorLine in NewlineDelimitedLines(chunks: PipeChunks.chunks(from: standardErrorReader)) {
+                    standardErrorRingBuffer.append(standardErrorLine + "\n")
+                }
+            } catch {
+                logger.error("Reading agent stderr failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private static func startDeliveringEvents(
+        generation: Int,
+        spawnedChildProcess: SpawnedChildProcess,
+        standardErrorRingBuffer: StandardErrorRingBuffer,
+        eventsContinuation: AsyncStream<AgentProcessEvent>.Continuation
+    ) {
+        Task.detached {
+            do {
+                for try await standardOutputLine in NewlineDelimitedLines(chunks: PipeChunks.chunks(from: spawnedChildProcess.standardOutputReader)) {
+                    eventsContinuation.yield(.standardOutputLine(standardOutputLine))
+                }
+            } catch {
+                // The exit below still arrives (stalls are caught by the owner's watchdog),
+                // so the failure is recorded alongside it rather than raised separately.
+                standardErrorRingBuffer.append("OpenClicky couldn't read agent stdout: \(error.localizedDescription)\n")
+            }
+            let exitStatus = await spawnedChildProcess.waitForExit()
+            eventsContinuation.yield(.exited(AgentProcessExitReport(
+                generation: generation,
+                exitStatus: exitStatus,
+                recentStandardError: standardErrorRingBuffer.contents
+            )))
+            eventsContinuation.finish()
+        }
+    }
+}
+
+// Keeps only the most recent `capacityInBytes` of a child's stderr.
+final class StandardErrorRingBuffer: Sendable {
+    private let capacityInBytes: Int
+    private let retainedBytes = OSAllocatedUnfairLock(initialState: [UInt8]())
+
+    init(capacityInBytes: Int) {
+        self.capacityInBytes = capacityInBytes
+    }
+
+    func append(_ text: String) {
+        retainedBytes.withLock { retainedBytes in
+            retainedBytes.append(contentsOf: Array(text.utf8))
+            let overflowByteCount = retainedBytes.count - capacityInBytes
+            if overflowByteCount > 0 {
+                retainedBytes.removeFirst(overflowByteCount)
+            }
+        }
+    }
+
+    // Decoded leniently: trimming can cut a multi-byte character in half at the start.
+    var contents: String {
+        retainedBytes.withLock { String(decoding: $0, as: UTF8.self) }
+    }
+}

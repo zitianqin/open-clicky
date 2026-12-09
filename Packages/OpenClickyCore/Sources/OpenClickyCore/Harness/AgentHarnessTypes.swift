@@ -1,0 +1,108 @@
+import Foundation
+
+// One screenshot attached to a turn. `label` tells the model which screen it is
+// (for example "Screen 1 of 2, where the cursor is"), which `[POINT:…:screenN]` relies on.
+public struct AgentTurnImage: Sendable, Equatable {
+    public let label: String
+    public let base64EncodedJPEG: String
+
+    public init(label: String, base64EncodedJPEG: String) {
+        self.label = label
+        self.base64EncodedJPEG = base64EncodedJPEG
+    }
+}
+
+// What the user said, plus the screenshots taken when they said it.
+public struct AgentTurnInput: Sendable, Equatable {
+    public let userText: String
+    public let images: [AgentTurnImage]
+
+    public init(userText: String, images: [AgentTurnImage]) {
+        self.userText = userText
+        self.images = images
+    }
+}
+
+// A finished question and answer, kept as text so a fresh session can be told what
+// was said earlier without resending screenshots.
+public struct AgentConversationExchange: Sendable, Equatable {
+    public let userText: String
+    public let assistantText: String
+
+    public init(userText: String, assistantText: String) {
+        self.userText = userText
+        self.assistantText = assistantText
+    }
+}
+
+// Why a harness can't currently run turns.
+public struct AgentHarnessFailure: Error, Sendable, Equatable, CustomStringConvertible {
+    public let summary: String
+    public let recentStandardError: String
+
+    public init(summary: String, recentStandardError: String) {
+        self.summary = summary
+        self.recentStandardError = recentStandardError
+    }
+
+    public var description: String {
+        let trimmedStandardError = recentStandardError.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedStandardError.isEmpty ? summary : "\(summary): \(trimmedStandardError)"
+    }
+}
+
+// The lifecycle every harness reports.
+// - idle: no agent process (not started yet, or shut down)
+// - launching: the process is starting and hasn't answered its handshake yet
+// - ready: the process is up and no turn is running
+// - busy: a turn is running (including one being interrupted)
+// - failed: the process couldn't start; the next turn or `start()` tries again
+public enum AgentHarnessState: Sendable, Equatable {
+    case idle
+    case launching
+    case ready
+    case busy
+    case failed(AgentHarnessFailure)
+}
+
+// Why a turn didn't produce an answer. Cancelling the calling task throws
+// `CancellationError` instead.
+public enum AgentTurnError: Error, Sendable, Equatable, CustomStringConvertible {
+    // A newer turn was submitted while this one was still waiting to start.
+    case replacedByNewerTurn
+    // The agent produced no output for the stall timeout, so the turn was interrupted.
+    case stalled
+    // The agent ended the turn with an error (for example an unknown model or a usage limit).
+    case agentReportedError(message: String)
+    // The agent process exited (or its stdin broke) while the turn was running.
+    case processExited(AgentProcessExitReport)
+    // The agent process couldn't be started.
+    case harnessUnavailable(AgentHarnessFailure)
+    // `shutDown()` was called.
+    case harnessShutDown
+
+    public var description: String {
+        switch self {
+        case .replacedByNewerTurn:
+            return "A newer request replaced this one before it started"
+        case .stalled:
+            return "The agent stopped responding"
+        case .agentReportedError(let message):
+            return message
+        case .processExited(let exitReport):
+            return exitReport.description
+        case .harnessUnavailable(let failure):
+            return failure.description
+        case .harnessShutDown:
+            return "The agent was shut down"
+        }
+    }
+}
+
+public struct AgentTurnID: Sendable, Hashable, CustomStringConvertible {
+    let rawValue: UInt64
+
+    public var description: String {
+        "turn-\(rawValue)"
+    }
+}
