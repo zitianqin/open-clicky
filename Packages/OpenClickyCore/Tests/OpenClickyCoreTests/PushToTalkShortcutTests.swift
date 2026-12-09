@@ -184,6 +184,10 @@ struct PushToTalkShortcutFormattingTests {
         let optionCommandZ = PushToTalkShortcut(modifierKeys: [.option, .command], keyCode: UInt16(kVK_ANSI_Y))
         #expect(optionCommandZ.displayText(keyName: germanZKeyName) == "⌥⌘Z")
         #expect(optionCommandZ.spokenText(keyName: germanZKeyName) == "option command Z")
+
+        // ß has no single-character capital, so it keeps its own name rather than "SS".
+        let germanSharpSKeyName = PushToTalkKeyName.forKey(keyCode: UInt16(kVK_ANSI_Minus), layoutCharacter: "ß")
+        #expect(germanSharpSKeyName == PushToTalkKeyName(displayName: "ß", spokenName: "ß"))
     }
 
     // Layouts give control characters (or a space) for these keys, never a name.

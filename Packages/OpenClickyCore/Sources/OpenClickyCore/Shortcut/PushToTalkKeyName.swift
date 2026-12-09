@@ -24,10 +24,11 @@ public struct PushToTalkKeyName: Equatable, Sendable {
             return nonPrintingKeyName
         }
         if let layoutCharacter, isVisibleCharacter(layoutCharacter) {
-            return PushToTalkKeyName(
-                displayName: layoutCharacter.uppercased(),
-                spokenName: layoutCharacter.uppercased()
-            )
+            // Keycaps show capitals, but only where the capital is still one character:
+            // ß would otherwise become "SS".
+            let uppercasedLayoutCharacter = layoutCharacter.uppercased()
+            let keycapName = uppercasedLayoutCharacter.count == 1 ? uppercasedLayoutCharacter : layoutCharacter
+            return PushToTalkKeyName(displayName: keycapName, spokenName: keycapName)
         }
         return PushToTalkKeyName(displayName: "Key \(keyCode)", spokenName: "key \(keyCode)")
     }
