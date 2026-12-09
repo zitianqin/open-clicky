@@ -3,8 +3,7 @@
 //  OpenClicky
 //
 //  The settings window's content: a tab bar (General, Shortcut, Voice,
-//  Cursor) and
-//  the selected tab's rows. Each setting lives only here; the menu bar
+//  Cursor) and the selected tab's rows. Each setting lives only here; the menu bar
 //  panel keeps status, the agent and model, permissions, and the way in.
 //
 
@@ -41,10 +40,17 @@ enum SettingsTab: CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @ObservedObject var companionManager: CompanionManager
+    /// The selected tab, kept by SettingsWindowController so it can tell when
+    /// the Voice tab (and its microphone level meter) is on screen.
+    @ObservedObject var settingsWindowState: SettingsWindowState
     /// Refreshed by SettingsWindowController each time the window opens or
     /// becomes key; this view is created once and kept between openings.
     @ObservedObject var launchAtLoginManager: LaunchAtLoginManager
     @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
+    /// Passed on to the Microphone and Speaker rows, which observe them
+    /// themselves so the level meter's updates redraw only that row.
+    let audioDeviceCatalog: AudioDeviceCatalog
+    let buddyDictationManager: BuddyDictationManager
     @ObservedObject var globalPushToTalkShortcutMonitor: GlobalPushToTalkShortcutMonitor
     /// Owned by SettingsWindowController, which cancels a recording when the
     /// window closes or stops being key.
@@ -52,8 +58,6 @@ struct SettingsView: View {
     /// Replays the onboarding tour; the window controller also closes this
     /// window so the tour isn't hidden behind it.
     let replayOnboarding: () -> Void
-
-    @State private var selectedSettingsTab: SettingsTab = .general
 
     /// Wide enough for the longest row (a voice name with its region) to sit
     /// on one line beside its label.
@@ -91,9 +95,9 @@ struct SettingsView: View {
             ForEach(SettingsTab.allCases) { settingsTab in
                 SettingsTabButton(
                     settingsTab: settingsTab,
-                    isSelected: settingsTab == selectedSettingsTab
+                    isSelected: settingsTab == settingsWindowState.selectedSettingsTab
                 ) {
-                    selectedSettingsTab = settingsTab
+                    settingsWindowState.selectedSettingsTab = settingsTab
                 }
             }
         }
@@ -103,7 +107,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var selectedSettingsTabContent: some View {
-        switch selectedSettingsTab {
+        switch settingsWindowState.selectedSettingsTab {
         case .general:
             generalSettingsTab
         case .shortcut:
@@ -212,9 +216,24 @@ struct SettingsView: View {
 
     // MARK: - Voice
 
+    /// What hears the user and what answers them: the microphone (with its live
+    /// level), the speaker, then the voice and its speed. Device rows live here
+    /// rather than in a tab of their own because they are about speech in and
+    /// out, and the tab stays short enough to need no scrolling.
     private var voiceSettingsTab: some View {
         VStack(alignment: .leading, spacing: 2) {
-            SettingsRow(systemImageName: "speaker.wave.2", title: "Voice") {
+            MicrophoneSettingsRow(
+                audioDeviceCatalog: audioDeviceCatalog,
+                buddyDictationManager: buddyDictationManager,
+                hasMicrophonePermission: companionManager.hasMicrophonePermission
+            )
+
+            SpeakerSettingsRow(
+                audioDeviceCatalog: audioDeviceCatalog,
+                localSpeechSynthesizer: localSpeechSynthesizer
+            )
+
+            SettingsRow(systemImageName: "person.wave.2", title: "Voice") {
                 if let selectedVoiceOption = localSpeechSynthesizer.selectedVoiceOption {
                     PanelMenu(selectedOptionDisplayName: selectedVoiceOption.displayName) {
                         Picker("Voice", selection: selectedVoiceIdentifierBinding) {
@@ -361,6 +380,165 @@ struct SettingsView: View {
                 )
             )
         }
+    }
+}
+
+// MARK: - Audio devices
+
+/// The Microphone row: the live level of the chosen microphone beside a menu of
+/// "System default (<device>)" and every connected microphone. The hint says
+/// why the level isn't showing, or that a saved microphone isn't connected
+/// (the system default is used until it comes back or another is picked).
+private struct MicrophoneSettingsRow: View {
+    @ObservedObject var audioDeviceCatalog: AudioDeviceCatalog
+    @ObservedObject var buddyDictationManager: BuddyDictationManager
+    let hasMicrophonePermission: Bool
+
+    var body: some View {
+        SettingsRow(
+            systemImageName: "mic",
+            title: "Microphone",
+            hintText: hintText,
+            isHintAFailure: hintText != nil
+        ) {
+            HStack(spacing: 10) {
+                MicrophoneLevelMeter(audioLevel: buddyDictationManager.microphoneLevelMeterAudioLevel)
+
+                AudioDeviceMenu(
+                    accessibilityLabel: "Microphone",
+                    connectedDevices: audioDeviceCatalog.connectedMicrophones,
+                    systemDefaultDevice: audioDeviceCatalog.systemDefaultMicrophone,
+                    savedChoice: audioDeviceCatalog.savedMicrophoneChoice,
+                    resolution: audioDeviceCatalog.microphoneResolution,
+                    chooseDevice: audioDeviceCatalog.chooseMicrophone
+                )
+            }
+        }
+    }
+
+    private var hintText: String? {
+        if let deviceListFailureExplanation = audioDeviceCatalog.deviceListFailureExplanation {
+            return deviceListFailureExplanation
+        }
+        if let disconnectedSavedDeviceName = audioDeviceCatalog.microphoneResolution.disconnectedSavedDeviceName {
+            return "\(disconnectedSavedDeviceName) isn't connected"
+        }
+        if !hasMicrophonePermission {
+            return "Allow the microphone in the menu bar panel to see its level"
+        }
+        return buddyDictationManager.microphoneLevelMeterFailureExplanation
+    }
+}
+
+/// The Speaker row: a menu of "System default (<device>)" and every connected
+/// speaker. The hint says that a saved speaker isn't connected, or why speech
+/// last failed to play.
+private struct SpeakerSettingsRow: View {
+    @ObservedObject var audioDeviceCatalog: AudioDeviceCatalog
+    @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
+
+    var body: some View {
+        SettingsRow(
+            systemImageName: "speaker.wave.2",
+            title: "Speaker",
+            hintText: hintText,
+            isHintAFailure: hintText != nil
+        ) {
+            AudioDeviceMenu(
+                accessibilityLabel: "Speaker",
+                connectedDevices: audioDeviceCatalog.connectedSpeakers,
+                systemDefaultDevice: audioDeviceCatalog.systemDefaultSpeaker,
+                savedChoice: audioDeviceCatalog.savedSpeakerChoice,
+                resolution: audioDeviceCatalog.speakerResolution,
+                chooseDevice: audioDeviceCatalog.chooseSpeaker
+            )
+        }
+    }
+
+    private var hintText: String? {
+        if let disconnectedSavedDeviceName = audioDeviceCatalog.speakerResolution.disconnectedSavedDeviceName {
+            return "\(disconnectedSavedDeviceName) isn't connected"
+        }
+        return localSpeechSynthesizer.speechPlaybackFailureExplanation
+    }
+}
+
+/// A device menu: "System default (<current default>)" first, then each
+/// connected device by name. Its label names the device in use, so while a
+/// saved device is away it reads "System default (…)", which is what plays or
+/// records.
+private struct AudioDeviceMenu: View {
+    let accessibilityLabel: String
+    let connectedDevices: [AudioDevice]
+    let systemDefaultDevice: AudioDevice?
+    let savedChoice: SavedAudioDeviceChoice?
+    let resolution: AudioDeviceResolution
+    let chooseDevice: (AudioDevice?) -> Void
+
+    var body: some View {
+        PanelMenu(selectedOptionDisplayName: selectedOptionDisplayName) {
+            Picker(accessibilityLabel, selection: selectedDeviceUniqueIdentifierBinding) {
+                Section {
+                    Text(systemDefaultOptionTitle).tag(String?.none)
+                }
+                Section {
+                    ForEach(connectedDevices) { connectedDevice in
+                        Text(connectedDevice.name).tag(String?.some(connectedDevice.uniqueIdentifier))
+                    }
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(selectedOptionDisplayName)
+    }
+
+    private var systemDefaultOptionTitle: String {
+        guard let systemDefaultDevice else { return "System default" }
+        return "System default (\(systemDefaultDevice.name))"
+    }
+
+    private var selectedOptionDisplayName: String {
+        if resolution.isUsingSystemDefault {
+            return systemDefaultOptionTitle
+        }
+        return resolution.deviceToUse?.name ?? systemDefaultOptionTitle
+    }
+
+    /// The saved device's identifier, or nil for System default. A saved device
+    /// that isn't connected has no item, so none is ticked until it returns.
+    private var selectedDeviceUniqueIdentifierBinding: Binding<String?> {
+        Binding(
+            get: { savedChoice?.uniqueIdentifier },
+            set: { chosenUniqueIdentifier in
+                let chosenDevice = connectedDevices.first { $0.uniqueIdentifier == chosenUniqueIdentifier }
+                chooseDevice(chosenDevice)
+            }
+        )
+    }
+}
+
+/// A small horizontal bar showing the microphone's live level. It only
+/// displays, so it keeps the arrow cursor and has no hover state.
+private struct MicrophoneLevelMeter: View {
+    let audioLevel: CGFloat
+
+    private static let meterWidth: CGFloat = 56
+    private static let meterHeight: CGFloat = 4
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(DS.Colors.surfaceSelected)
+            Capsule()
+                .fill(DS.Colors.accent)
+                .frame(width: Self.meterWidth * min(max(audioLevel, 0), 1))
+        }
+        .frame(width: Self.meterWidth, height: Self.meterHeight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Microphone level")
+        .accessibilityValue("\(Int((min(max(audioLevel, 0), 1) * 100).rounded())) percent")
     }
 }
 

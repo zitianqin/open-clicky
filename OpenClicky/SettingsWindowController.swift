@@ -8,7 +8,16 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
+
+/// What the settings window is showing, owned by SettingsWindowController so
+/// it knows when the Voice tab is actually on screen.
+@MainActor
+final class SettingsWindowState: ObservableObject {
+    @Published var selectedSettingsTab: SettingsTab = .general
+    @Published var isSettingsWindowVisible = false
+}
 
 /// Created once by CompanionAppDelegate; the window is made on first use and
 /// kept (hidden) after it's closed, so reopening it keeps the last tab.
@@ -26,7 +35,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let companionManager: CompanionManager
     private let launchAtLoginManager = LaunchAtLoginManager()
     private let pushToTalkShortcutRecorder: PushToTalkShortcutRecorder
+    private let settingsWindowState = SettingsWindowState()
     private var settingsWindow: NSWindow?
+    private var microphoneLevelMeterVisibilityCancellable: AnyCancellable?
 
     init(companionManager: CompanionManager) {
         self.companionManager = companionManager
@@ -34,6 +45,32 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor
         )
         super.init()
+        bindMicrophoneLevelMeterToVoiceTabVisibility()
+    }
+
+    /// The Microphone row's level meter listens only while the Voice tab is on
+    /// screen and microphone access is granted (granting it while the tab is
+    /// open starts the meter). The window is kept, hidden, after it closes, so
+    /// SwiftUI's appear and disappear events can't be relied on for this; the
+    /// window's own close and show are.
+    private func bindMicrophoneLevelMeterToVoiceTabVisibility() {
+        let buddyDictationManager = companionManager.buddyDictationManager
+        microphoneLevelMeterVisibilityCancellable = Publishers.CombineLatest3(
+            settingsWindowState.$selectedSettingsTab,
+            settingsWindowState.$isSettingsWindowVisible,
+            companionManager.$hasMicrophonePermission
+        )
+        .map { selectedSettingsTab, isSettingsWindowVisible, hasMicrophonePermission in
+            selectedSettingsTab == .voice && isSettingsWindowVisible && hasMicrophonePermission
+        }
+        .removeDuplicates()
+        .sink { shouldShowMicrophoneLevel in
+            if shouldShowMicrophoneLevel {
+                buddyDictationManager.startMicrophoneLevelMeter()
+            } else {
+                buddyDictationManager.stopMicrophoneLevelMeter()
+            }
+        }
     }
 
     /// Brings the settings window to the front, creating it the first time.
@@ -61,6 +98,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         NSApp.activate()
         settingsWindow.makeKeyAndOrderFront(nil)
         settingsWindow.orderFrontRegardless()
+        settingsWindowState.isSettingsWindowVisible = true
     }
 
     /// Replays the onboarding tour and closes this window, so the tour and
@@ -88,13 +126,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         pushToTalkShortcutRecorder.cancelRecording()
+        settingsWindowState.isSettingsWindowVisible = false
     }
 
     private func makeSettingsWindow() -> NSWindow {
         let settingsView = SettingsView(
             companionManager: companionManager,
+            settingsWindowState: settingsWindowState,
             launchAtLoginManager: launchAtLoginManager,
             localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
+            audioDeviceCatalog: companionManager.audioDeviceCatalog,
+            buddyDictationManager: companionManager.buddyDictationManager,
             globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor,
             pushToTalkShortcutRecorder: pushToTalkShortcutRecorder,
             replayOnboarding: { [weak self] in
