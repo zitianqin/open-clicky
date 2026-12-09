@@ -3,11 +3,6 @@ import Testing
 @testable import OpenClickyCore
 
 struct CodexHarnessLaunchTests {
-    // How long a harness that has failed is watched for a relaunch. A relaunch would
-    // follow the failed process's exit within milliseconds (one actor hop); checking
-    // that nothing happens can only be done over a window.
-    private static let relaunchObservationWindow: Duration = .seconds(2)
-
     private func makeCodexHarness(for fakeCodex: FakeAgentExecutable) -> CodexHarness {
         CodexHarness(configuration: CodexHarness.Configuration(
             executableURL: fakeCodex.executableURL,
@@ -17,17 +12,6 @@ struct CodexHarnessLaunchTests {
             baseSystemPrompt: "Answer briefly.",
             clientVersion: "0.0.0-test"
         ))
-    }
-
-    private func firstFailure(of codexHarness: CodexHarness) async throws -> AgentHarnessFailure {
-        var startupFailure: AgentHarnessFailure?
-        for await status in codexHarness.statusUpdates {
-            if case .failed(let failure) = status.state {
-                startupFailure = failure
-                break
-            }
-        }
-        return try #require(startupFailure)
     }
 
     // Regression: Codex used to be restarted without the lockdown flags when it exited
@@ -47,7 +31,7 @@ struct CodexHarnessLaunchTests {
         let codexHarness = makeCodexHarness(for: fakeCodex)
         await codexHarness.start()
 
-        let startupFailure = try await firstFailure(of: codexHarness)
+        let startupFailure = try #require(await codexHarness.firstReportedFailure())
         // It may be the flags or the user's own config: both are named, neither assumed.
         #expect(startupFailure.summary.contains("safety settings"))
         #expect(startupFailure.summary.contains("Codex config"))
@@ -99,7 +83,7 @@ struct CodexHarnessLaunchTests {
             }
             return nil
         }
-        try await Task.sleep(for: Self.relaunchObservationWindow)
+        try await Task.sleep(for: FakeAgentExecutable.relaunchObservationWindow)
         statusAfterFailureTask.cancel()
         let statusAfterFailure = await statusAfterFailureTask.value
         #expect(statusAfterFailure == nil, "The harness published \(String(describing: statusAfterFailure)) after failing")
@@ -119,7 +103,7 @@ struct CodexHarnessLaunchTests {
         let codexHarness = makeCodexHarness(for: fakeCodex)
         await codexHarness.start()
 
-        let startupFailure = try await firstFailure(of: codexHarness)
+        let startupFailure = try #require(await codexHarness.firstReportedFailure())
         #expect(startupFailure.summary.contains("~/.codex/config.toml"))
         #expect(startupFailure.privateDetail == "team.tools")
         #expect(!startupFailure.summary.contains("team.tools"))
@@ -144,6 +128,57 @@ struct CodexHarnessLaunchTests {
             return try await codexHarness.respond(to: AgentTurnInput(userText: "Hello", images: []), onTextDelta: { _ in })
         }
         await #expect(throws: CancellationError.self) { try await cancelledTurnTask.value }
+        await codexHarness.shutDown()
+    }
+
+    // Answers `initialize` and `thread/start` (request ids 1 and 2), as a fresh
+    // process does, then runs the shell command line `afterThreadStarted`.
+    private func fakeCodexWithAReadyThread(afterThreadStarted: String) throws -> FakeAgentExecutable {
+        try FakeAgentExecutable(named: "codex", scriptBody: """
+            if [ "$1" = "app-server" ]; then
+                read initializeRequest
+                echo '{"id":1,"result":{}}'
+                read initializedNotification
+                read threadStartRequest
+                echo '{"id":2,"result":{"thread":{"id":"thread-1"},"model":"test-model"}}'
+                \(afterThreadStarted)
+            fi
+            echo '[]'
+            """)
+    }
+
+    // Regression: a process that exited while idle was relaunched at once, so one that
+    // dies right after every start looped forever. With no turn sent to it, the
+    // harness fails instead; the next turn or `start()` retries.
+    @Test(.timeLimit(.minutes(1)))
+    func idleExitBeforeAnyTurnFailsInsteadOfRelaunching() async throws {
+        let fakeCodex = try fakeCodexWithAReadyThread(afterThreadStarted: #"echo "crashed by the test" >&2; exit 3"#)
+        defer { fakeCodex.remove() }
+        let codexHarness = makeCodexHarness(for: fakeCodex)
+        await codexHarness.start()
+
+        let idleFailure = try #require(await codexHarness.firstReportedFailure())
+        #expect(idleFailure.summary.contains("while idle"))
+        #expect(idleFailure.privateDetail.contains("crashed by the test"))
+        try await Task.sleep(for: FakeAgentExecutable.relaunchObservationWindow)
+        #expect(try fakeCodex.invocations(startingWith: "app-server").count == 1)
+        await codexHarness.shutDown()
+    }
+
+    // Forbidden activity from a process that hasn't been sent a turn (here a hook,
+    // which an admin-managed config can keep on) would repeat after every relaunch, so
+    // the harness fails instead of replacing the process forever.
+    @Test(.timeLimit(.minutes(1)))
+    func forbiddenActivityBeforeAnyTurnFailsInsteadOfRelaunching() async throws {
+        let fakeCodex = try fakeCodexWithAReadyThread(afterThreadStarted: #"echo '{"method":"hook/started","params":{"threadId":"thread-1","run":{}}}'; exec cat > /dev/null"#)
+        defer { fakeCodex.remove() }
+        let codexHarness = makeCodexHarness(for: fakeCodex)
+        await codexHarness.start()
+
+        let forbiddenActivityFailure = try #require(await codexHarness.firstReportedFailure())
+        #expect(forbiddenActivityFailure.summary.contains("before it was asked anything"))
+        try await Task.sleep(for: FakeAgentExecutable.relaunchObservationWindow)
+        #expect(try fakeCodex.invocations(startingWith: "app-server").count == 1)
         await codexHarness.shutDown()
     }
 }

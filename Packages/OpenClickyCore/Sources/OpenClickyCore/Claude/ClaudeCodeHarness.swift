@@ -6,10 +6,11 @@ import os
 //
 // - Turns run one at a time (see `AgentTurnScheduler`); a newer turn replaces one that
 //   is still waiting, and a cancelled turn is interrupted rather than killed.
-// - The process is replaced only when it crashes, after
+// - The process is replaced only when it crashes after being sent a turn, after
 //   `AgentHarnessLimits.maximumTurnsPerSession` turns (every screenshot stays in its
 //   context), or when the model changes. The new session is told the recent
-//   conversation through its system prompt.
+//   conversation through its system prompt. A process that exits before it was sent a
+//   turn leaves the harness failed instead, so a crash at start-up can't loop.
 // - A turn that produces no output for the stall timeout is interrupted; if the agent
 //   ignores the interrupt for the grace period, its process is replaced (see
 //   `AgentTurnWatchdog`).
@@ -461,6 +462,14 @@ actor ClaudeCodeHarness: AgentHarness {
             // flags, broken install); retrying straight away would only repeat that.
             enterFailedState(AgentHarnessFailure(
                 summary: "Claude Code \(exitReport.exitStatus) while starting",
+                privateDetail: exitReport.recentStandardError
+            ))
+        } else if turnsSentToCurrentProcess == 0 {
+            // A fresh process that dies with nothing asked of it would most likely die
+            // the same way after a relaunch, in a loop. `start()` and the next turn
+            // try again.
+            enterFailedState(AgentHarnessFailure(
+                summary: "Claude Code \(exitReport.exitStatus) while idle, before OpenClicky asked it anything",
                 privateDetail: exitReport.recentStandardError
             ))
         } else {

@@ -13,11 +13,13 @@ import os
 //   killed. Each `turn/start` asks for low reasoning effort when the model the thread
 //   runs (named in the `thread/start` answer) lists it in `model/list`; otherwise
 //   Codex keeps its own setting.
-// - The process is replaced only when it crashes, ignores an interrupt, has run
-//   `AgentHarnessLimits.maximumTurnsPerSession` turns (every screenshot stays in the
-//   thread's context), the model changes, or a turn did something forbidden (its
-//   thread may hold a tool's output or a running sub-agent). The new thread is told
-//   the recent conversation.
+// - The process is replaced only when it crashes after being sent a turn, ignores an
+//   interrupt, has run `AgentHarnessLimits.maximumTurnsPerSession` turns (every
+//   screenshot stays in the thread's context), the model changes, or it did something
+//   forbidden after being sent a turn (its thread may hold a tool's output or a
+//   running sub-agent). The new thread is told the recent conversation. A process
+//   that exits or acts before it was sent a turn leaves the harness failed instead,
+//   so it can't loop.
 // - Codex only ever runs with the lockdown flags (see `CodexLockdownArguments`). If they
 //   can't be built, or Codex exits before answering `initialize` (a config value it
 //   rejects, an error in the user's own config, a crash), the harness fails instead of
@@ -565,6 +567,14 @@ actor CodexHarness: AgentHarness {
                 ? "Codex \(exitReport.exitStatus) while starting"
                 : "Codex \(exitReport.exitStatus) while starting (it may have rejected OpenClicky's safety settings, or your Codex config has an error)"
             enterFailedState(AgentHarnessFailure(summary: summary, privateDetail: exitReport.recentStandardError))
+        } else if turnsSentToCurrentProcess == 0 {
+            // A fresh process that dies with nothing asked of it would most likely die
+            // the same way after a relaunch, in a loop. `start()` and the next turn
+            // try again.
+            enterFailedState(AgentHarnessFailure(
+                summary: "Codex \(exitReport.exitStatus) while idle, before OpenClicky asked it anything",
+                privateDetail: exitReport.recentStandardError
+            ))
         } else {
             Self.logger.error("Codex \(exitReport.exitStatus.description, privacy: .public) unexpectedly, restarting it; stderr: \(exitReport.recentStandardError, privacy: .private)")
             processPhase = .notRunning
@@ -592,11 +602,21 @@ actor CodexHarness: AgentHarness {
             case .interruptOtherCodexTurn(let codexThreadID, let codexTurnID):
                 sendInterrupt(codexThreadID: codexThreadID, codexTurnID: codexTurnID)
             case .discardThread:
-                Self.logger.error("Codex did something forbidden; discarding its thread for a fresh one")
-                if turnTracker.runningAgentTurnID == nil {
-                    replaceProcess()
-                } else {
+                if turnTracker.runningAgentTurnID != nil {
+                    Self.logger.error("Codex did something forbidden; discarding its thread after the running turn")
                     requestProcessReplacementAfterRunningTurn()
+                } else if turnsSentToCurrentProcess == 0 {
+                    // A fresh process acting before it was asked anything would most
+                    // likely do it again after a relaunch, in a loop (a hook the user's
+                    // admin-managed config keeps on, for example). `start()` and the
+                    // next turn try again.
+                    enterFailedState(AgentHarnessFailure(
+                        summary: "Codex did something OpenClicky doesn't allow before it was asked anything, so it was stopped",
+                        privateDetail: ""
+                    ))
+                } else {
+                    Self.logger.error("Codex did something forbidden; discarding its thread for a fresh one")
+                    replaceProcess()
                 }
             case .declineServerRequest(let requestID):
                 guard let process = currentProcess else { continue }

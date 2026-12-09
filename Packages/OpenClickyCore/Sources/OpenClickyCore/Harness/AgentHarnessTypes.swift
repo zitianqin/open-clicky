@@ -76,7 +76,8 @@ public struct AgentHarnessFailure: Error, Sendable, Equatable, CustomStringConve
 // - launching: the process is starting and hasn't answered its handshake yet
 // - ready: the process is up and no turn is running
 // - busy: a turn is running (including one being interrupted)
-// - failed: the process couldn't start; the next turn or `start()` tries again
+// - failed: the process couldn't start, or exited (Codex: or acted) before it was
+//   sent a turn; the next turn or `start()` tries again
 public enum AgentHarnessState: Sendable, Equatable {
     case idle
     case launching
