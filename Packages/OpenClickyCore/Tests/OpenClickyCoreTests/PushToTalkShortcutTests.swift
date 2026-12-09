@@ -85,15 +85,17 @@ struct PushToTalkShortcutValidationTests {
         #expect(rejection([.control, .option], nil) == nil)
         #expect(rejection([.shift, .command], nil) == nil)
         #expect(rejection([.command, .shift], kVK_Space) == nil)
-        #expect(rejection([.option], kVK_Space) == nil)
+        #expect(rejection([.control, .option], kVK_Space) == nil)
         #expect(rejection([.control], kVK_ANSI_K) == nil)
         #expect(rejection([.option, .command], kVK_ANSI_K) == nil)
     }
 
     @Test func refusesKeysThatAreTyping() {
-        #expect(rejection([], kVK_ANSI_A) == .keyNeedsControlOptionOrCommand)
-        #expect(rejection([.shift], kVK_ANSI_A) == .keyNeedsControlOptionOrCommand)
-        #expect(rejection([], kVK_F5) == .keyNeedsControlOptionOrCommand)
+        #expect(rejection([], kVK_ANSI_A) == .keyNeedsControlOrCommand)
+        #expect(rejection([.shift], kVK_ANSI_A) == .keyNeedsControlOrCommand)
+        #expect(rejection([], kVK_F5) == .keyNeedsControlOrCommand)
+        #expect(rejection([.option], kVK_Space) == .keyNeedsControlOrCommand)
+        #expect(rejection([.option, .shift], kVK_ANSI_L) == .keyNeedsControlOrCommand)
     }
 
     @Test func refusesCommandWithOnlyOneKey() {
@@ -178,10 +180,10 @@ struct PushToTalkShortcutFormattingTests {
     // Printing keys are named by the layout's character, whatever key code they are.
     @Test func printingKeysUseTheLayoutCharacter() {
         let germanZKeyName = PushToTalkKeyName.forKey(keyCode: UInt16(kVK_ANSI_Y), layoutCharacter: "z")
-        #expect(germanZKeyName == PushToTalkKeyName(displayName: "Z", spokenName: "z"))
+        #expect(germanZKeyName == PushToTalkKeyName(displayName: "Z", spokenName: "Z"))
         let optionCommandZ = PushToTalkShortcut(modifierKeys: [.option, .command], keyCode: UInt16(kVK_ANSI_Y))
         #expect(optionCommandZ.displayText(keyName: germanZKeyName) == "⌥⌘Z")
-        #expect(optionCommandZ.spokenText(keyName: germanZKeyName) == "option command z")
+        #expect(optionCommandZ.spokenText(keyName: germanZKeyName) == "option command Z")
     }
 
     // Layouts give control characters (or a space) for these keys, never a name.

@@ -26,7 +26,7 @@ public struct PushToTalkKeyName: Equatable, Sendable {
         if let layoutCharacter, isVisibleCharacter(layoutCharacter) {
             return PushToTalkKeyName(
                 displayName: layoutCharacter.uppercased(),
-                spokenName: layoutCharacter.lowercased()
+                spokenName: layoutCharacter.uppercased()
             )
         }
         return PushToTalkKeyName(displayName: "Key \(keyCode)", spokenName: "key \(keyCode)")

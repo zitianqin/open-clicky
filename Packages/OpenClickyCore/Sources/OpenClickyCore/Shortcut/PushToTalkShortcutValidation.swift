@@ -34,9 +34,10 @@ public struct SystemKeyboardShortcut: Equatable, Sendable {
 
 // Why a shortcut can't be push-to-talk. The previous shortcut stays in place.
 public enum PushToTalkShortcutRejection: Error, Equatable, Sendable {
-    // A bare key, or Shift plus a key: that's typing, so every letter or capital typed
-    // anywhere would start listening.
-    case keyNeedsControlOptionOrCommand
+    // A bare key, Shift plus a key, or Option (with or without Shift) plus a key: that's
+    // typing. Option plus a key types a character on a Mac (⌥Space is a non-breaking space,
+    // ⌥L is @ on a German layout), and the exclusive hot key would take it from every app.
+    case keyNeedsControlOrCommand
     // Command plus one key is the territory of every app's menus (⌘C, ⌘V, ⌘S). The hot key
     // would take it away from all of them.
     case commandWithOnlyOneKeyIsAnAppShortcut
@@ -53,8 +54,8 @@ public enum PushToTalkShortcutRejection: Error, Equatable, Sendable {
     // One line for the settings window, saying what's wrong and, where it helps, what to do.
     public var explanation: String {
         switch self {
-        case .keyNeedsControlOptionOrCommand:
-            return "Add Control, Option or Command, so typing can't trigger it."
+        case .keyNeedsControlOrCommand:
+            return "Add Control or Command, so typing can't trigger it."
         case .commandWithOnlyOneKeyIsAnAppShortcut:
             return "Command plus one key belongs to apps (like ⌘C). Add another modifier."
         case .modifierOnlyNeedsTwoModifiers:
@@ -87,8 +88,8 @@ extension PushToTalkShortcut {
         guard !isModifierOnly else {
             return modifierKeys.count >= 2 ? nil : .modifierOnlyNeedsTwoModifiers
         }
-        if modifierKeys.isDisjoint(with: [.control, .option, .command]) {
-            return .keyNeedsControlOptionOrCommand
+        if modifierKeys.isDisjoint(with: [.control, .command]) {
+            return .keyNeedsControlOrCommand
         }
         if modifierKeys == [.command] {
             return .commandWithOnlyOneKeyIsAnAppShortcut

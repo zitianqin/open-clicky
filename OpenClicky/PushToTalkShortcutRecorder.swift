@@ -60,7 +60,7 @@ extension PushToTalkShortcut {
                 UInt16(kUCKeyActionDisplay),
                 0,
                 UInt32(LMGetKbdType()),
-                OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                OptionBits(kUCKeyTranslateNoDeadKeysMask),
                 &deadKeyState,
                 maximumCharacterCount,
                 &typedCharacterCount,
@@ -110,7 +110,12 @@ final class PushToTalkShortcutRecorder: ObservableObject {
         shortcutRecording = PushToTalkShortcutRecording()
 
         globalPushToTalkShortcutMonitor.suspendForShortcutRecording()
-        symbolicHotKeyModeToken = PushSymbolicHotKeyMode(OptionBits(kHIHotKeyModeAllDisabled))
+        // macOS only undoes this mode by itself when the app that pushed it stops being
+        // frontmost, so it is only pushed while OpenClicky is the active app. Recording
+        // can't receive keys otherwise anyway (the monitor below is a local one).
+        if NSApp.isActive {
+            symbolicHotKeyModeToken = PushSymbolicHotKeyMode(OptionBits(kHIHotKeyModeAllDisabled))
+        }
 
         localKeyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] keyEvent in
             guard let self else { return keyEvent }

@@ -115,8 +115,8 @@ public struct PushToTalkShortcut: Codable, Hashable, Sendable {
         return modifierSymbols + keyName.displayName
     }
 
-    // The shortcut as it reads in a sentence, all lowercase like the companion's voice:
-    // "control option" or "command shift space".
+    // The shortcut as it reads in a sentence: "control option", "command shift space" or
+    // "option command K". A letter key stays uppercase so a lone "k" isn't misread.
     public func spokenText(keyName: PushToTalkKeyName?) -> String {
         var spokenParts = PushToTalkModifierKey.spokenOrder
             .filter { modifierKeys.contains($0) }

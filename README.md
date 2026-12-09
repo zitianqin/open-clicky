@@ -30,7 +30,7 @@ Click the agent's name in the Agent section to switch between Claude Code and Co
 
 **Settings…** in the panel (or Cmd+, while the panel is open) opens the Settings window:
 - **General:** launch at login, and replay the onboarding tour.
-- **Shortcut:** the push-to-talk shortcut. Click **Record** and either press a key with modifiers (like ⇧⌘Space) or hold modifiers and let go (like ⌃⌥); Esc cancels and **Default** goes back to Control + Option. A key needs Control, Option or Command (Command plus one key is left to apps), and a modifier-only shortcut needs at least two modifiers. Shortcuts macOS or another app already uses are refused, with the reason.
+- **Shortcut:** the push-to-talk shortcut. Click **Record** and either press a key with modifiers (like ⇧⌘Space) or hold modifiers and let go (like ⌃⌥); Esc cancels and **Default** goes back to Control + Option. A key needs Control or Command (Option plus a key types a character, and Command plus one key is left to apps), and a modifier-only shortcut needs at least two modifiers. Shortcuts macOS or another app already uses are refused, with the reason.
 - **Voice:** the voice that speaks answers and its speed. Better voices can be downloaded in System Settings › Accessibility › Spoken Content.
 - **Cursor:** **Always show cursor** (off: the cursor only appears while you ask), and **Show in screen recordings**, whether the cursor and panel show up in screenshots, screen recordings and screen sharing. An open pop-up menu or tooltip may still show up in a capture.
 
