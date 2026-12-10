@@ -33,6 +33,13 @@ import Foundation
 ///   a new one, which would cut off anything still playing. So a buffer whose
 ///   format differs from the one playing waits until playback drains, then
 ///   plays in order.
+/// - **An utterance starts playing when its first buffer reaches the
+///   player with nothing earlier left to play**: either it is scheduled while
+///   the player is idle, or the previous utterance's last buffer reports
+///   playing back (the player plays scheduled buffers in order). That moment,
+///   not rendering, is what `utterancePlaybackStarted` reports, so captions
+///   change when the listener hears the next sentence. Rendering runs ahead of
+///   playback, so a sentence can be fully rendered long before it is heard.
 /// - **The engine can stop by itself** (the speaker is unplugged, AirPods switch
 ///   to their call profile). The app then calls `stopAll()`, which empties the
 ///   queue so `isSpeaking` and `hasQueuedSpeech` can't stay stuck on.
@@ -60,30 +67,55 @@ public struct SpeechPlaybackQueue<Utterance, Buffer, BufferFormat: Equatable> {
         /// Speech began: the first event of the first utterance since the
         /// queue was last empty. `isSpeaking` is now true.
         case speakingStarted
+        /// The utterance's audio started playing: its first buffer was just
+        /// scheduled with nothing earlier left to play, or the previous
+        /// utterance's last buffer just played back. Comes after the
+        /// `schedule` of that first buffer, once per utterance that has audio.
+        /// An utterance that renders no audio, or is stopped before it plays,
+        /// never gets one.
+        case utterancePlaybackStarted(Utterance)
         /// Everything queued has been played, or was stopped. `isSpeaking` and
         /// `hasQueuedSpeech` are now false, and the audio output can stop so it
         /// doesn't hold the speaker while idle.
         case queueEmptied
     }
 
+    private struct QueuedUtterance {
+        let utterance: Utterance
+        let ticket: UtteranceTicket
+    }
+
     private struct BufferWaitingToBeScheduled {
         let buffer: Buffer
         let format: BufferFormat
-        let ticket: UtteranceTicket
+        let queuedUtterance: QueuedUtterance
+    }
+
+    /// An utterance with buffers handed to the player that haven't reported
+    /// playing back yet.
+    private struct UtteranceAwaitingPlayback {
+        let queuedUtterance: QueuedUtterance
+        var scheduledBufferCountAwaitingPlayback: Int
     }
 
     private var stopGeneration = 0
     private var nextSequenceNumber = 0
 
     /// Utterances queued but not yet handed to the synthesizer, oldest first.
-    private var utterancesWaitingToRender: [(utterance: Utterance, ticket: UtteranceTicket)] = []
+    private var utterancesWaitingToRender: [QueuedUtterance] = []
     /// The utterance the synthesizer is rendering, if any.
-    private var renderingUtteranceTicket: UtteranceTicket?
+    private var renderingUtterance: QueuedUtterance?
     /// Rendered buffers held back because the player is still playing buffers
     /// of another format, oldest first.
     private var buffersWaitingToBeScheduled: [BufferWaitingToBeScheduled] = []
-    /// Buffers handed to the player whose playback hasn't been reported yet.
-    private var scheduledBufferCountAwaitingPlayback = 0
+    /// Utterances with buffers handed to the player whose playback hasn't
+    /// been reported yet, in the order the player plays them. The first one
+    /// is the utterance being heard.
+    private var utterancesAwaitingPlayback: [UtteranceAwaitingPlayback] = []
+    /// The last utterance `utterancePlaybackStarted` was reported for, so an
+    /// utterance whose playback briefly caught up with its rendering isn't
+    /// reported again when its next buffer arrives.
+    private var ticketOfLastUtteranceThatStartedPlaying: UtteranceTicket?
     /// The format of the buffers the player is playing, or nil once they have
     /// all played (the player may then be reconnected for any format).
     private var formatBeingPlayed: BufferFormat?
@@ -97,16 +129,16 @@ public struct SpeechPlaybackQueue<Utterance, Buffer, BufferFormat: Equatable> {
     /// utterance queued a moment ago that hasn't started rendering yet.
     public var hasQueuedSpeech: Bool {
         !utterancesWaitingToRender.isEmpty
-            || renderingUtteranceTicket != nil
+            || renderingUtterance != nil
             || !buffersWaitingToBeScheduled.isEmpty
-            || scheduledBufferCountAwaitingPlayback > 0
+            || !utterancesAwaitingPlayback.isEmpty
     }
 
     /// Queues an utterance after everything already queued.
     public mutating func enqueue(_ utterance: Utterance) -> [Command] {
         let ticket = UtteranceTicket(stopGeneration: stopGeneration, sequenceNumber: nextSequenceNumber)
         nextSequenceNumber += 1
-        utterancesWaitingToRender.append((utterance: utterance, ticket: ticket))
+        utterancesWaitingToRender.append(QueuedUtterance(utterance: utterance, ticket: ticket))
         return startRenderingNextUtteranceIfIdle()
     }
 
@@ -114,10 +146,11 @@ public struct SpeechPlaybackQueue<Utterance, Buffer, BufferFormat: Equatable> {
     /// names. A zero-length buffer carries no audio and doesn't mark the end
     /// (see the rules above), so it changes nothing.
     public mutating func receiveRenderedBuffer(_ buffer: Buffer, frameCount: Int, format: BufferFormat, for ticket: UtteranceTicket) -> [Command] {
-        guard ticket == renderingUtteranceTicket, frameCount > 0 else { return [] }
+        guard let renderingUtterance, ticket == renderingUtterance.ticket, frameCount > 0 else { return [] }
         var commands = markSpeakingStartedIfNeeded()
-        buffersWaitingToBeScheduled.append(BufferWaitingToBeScheduled(buffer: buffer, format: format, ticket: ticket))
+        buffersWaitingToBeScheduled.append(BufferWaitingToBeScheduled(buffer: buffer, format: format, queuedUtterance: renderingUtterance))
         commands += scheduleWaitingBuffersThatCanPlayNow()
+        commands += reportPlaybackStartOfUtteranceBeingHeardIfNew()
         return commands
     }
 
@@ -127,22 +160,31 @@ public struct SpeechPlaybackQueue<Utterance, Buffer, BufferFormat: Equatable> {
     /// that rendered no audio still counts as speech starting and ending, so
     /// observers always see both.
     public mutating func finishRendering(_ ticket: UtteranceTicket) -> [Command] {
-        guard ticket == renderingUtteranceTicket else { return [] }
+        guard ticket == renderingUtterance?.ticket else { return [] }
         var commands = markSpeakingStartedIfNeeded()
-        renderingUtteranceTicket = nil
+        renderingUtterance = nil
         commands += startRenderingNextUtteranceIfIdle()
         commands += emptyQueueIfFinished()
         return commands
     }
 
     /// The player finished playing one buffer scheduled with this ticket.
+    /// When that was the utterance's last scheduled buffer, the next utterance
+    /// already scheduled starts playing.
     public mutating func bufferPlayedBack(for ticket: UtteranceTicket) -> [Command] {
-        guard ticket.stopGeneration == stopGeneration, scheduledBufferCountAwaitingPlayback > 0 else { return [] }
-        scheduledBufferCountAwaitingPlayback -= 1
-        guard scheduledBufferCountAwaitingPlayback == 0 else { return [] }
+        guard ticket.stopGeneration == stopGeneration,
+              let awaitingPlaybackIndex = utterancesAwaitingPlayback.firstIndex(where: { $0.queuedUtterance.ticket == ticket })
+        else { return [] }
+        utterancesAwaitingPlayback[awaitingPlaybackIndex].scheduledBufferCountAwaitingPlayback -= 1
+        guard utterancesAwaitingPlayback[awaitingPlaybackIndex].scheduledBufferCountAwaitingPlayback == 0 else { return [] }
+        utterancesAwaitingPlayback.remove(at: awaitingPlaybackIndex)
 
-        formatBeingPlayed = nil
-        var commands = scheduleWaitingBuffersThatCanPlayNow()
+        var commands: [Command] = []
+        if utterancesAwaitingPlayback.isEmpty {
+            formatBeingPlayed = nil
+            commands += scheduleWaitingBuffersThatCanPlayNow()
+        }
+        commands += reportPlaybackStartOfUtteranceBeingHeardIfNew()
         commands += emptyQueueIfFinished()
         return commands
     }
@@ -156,9 +198,10 @@ public struct SpeechPlaybackQueue<Utterance, Buffer, BufferFormat: Equatable> {
         let hadQueuedSpeech = hasQueuedSpeech
         stopGeneration += 1
         utterancesWaitingToRender.removeAll()
-        renderingUtteranceTicket = nil
+        renderingUtterance = nil
         buffersWaitingToBeScheduled.removeAll()
-        scheduledBufferCountAwaitingPlayback = 0
+        utterancesAwaitingPlayback.removeAll()
+        ticketOfLastUtteranceThatStartedPlaying = nil
         formatBeingPlayed = nil
         isSpeaking = false
         return hadQueuedSpeech ? [.queueEmptied] : []
@@ -167,9 +210,9 @@ public struct SpeechPlaybackQueue<Utterance, Buffer, BufferFormat: Equatable> {
     // MARK: - Internals
 
     private mutating func startRenderingNextUtteranceIfIdle() -> [Command] {
-        guard renderingUtteranceTicket == nil, !utterancesWaitingToRender.isEmpty else { return [] }
+        guard renderingUtterance == nil, !utterancesWaitingToRender.isEmpty else { return [] }
         let nextUtterance = utterancesWaitingToRender.removeFirst()
-        renderingUtteranceTicket = nextUtterance.ticket
+        renderingUtterance = nextUtterance
         return [.startRendering(nextUtterance.utterance, nextUtterance.ticket)]
     }
 
@@ -191,10 +234,31 @@ public struct SpeechPlaybackQueue<Utterance, Buffer, BufferFormat: Equatable> {
             }
             buffersWaitingToBeScheduled.removeFirst()
             formatBeingPlayed = nextBuffer.format
-            scheduledBufferCountAwaitingPlayback += 1
-            commands.append(.schedule(nextBuffer.buffer, nextBuffer.format, nextBuffer.ticket))
+            let ticket = nextBuffer.queuedUtterance.ticket
+            if let lastIndex = utterancesAwaitingPlayback.indices.last,
+               utterancesAwaitingPlayback[lastIndex].queuedUtterance.ticket == ticket {
+                utterancesAwaitingPlayback[lastIndex].scheduledBufferCountAwaitingPlayback += 1
+            } else {
+                utterancesAwaitingPlayback.append(UtteranceAwaitingPlayback(
+                    queuedUtterance: nextBuffer.queuedUtterance,
+                    scheduledBufferCountAwaitingPlayback: 1
+                ))
+            }
+            commands.append(.schedule(nextBuffer.buffer, nextBuffer.format, ticket))
         }
         return commands
+    }
+
+    /// Reports `utterancePlaybackStarted` for the utterance the player is
+    /// playing (the first one awaiting playback) unless it was already
+    /// reported. Called after anything that schedules buffers or finishes
+    /// an utterance's playback.
+    private mutating func reportPlaybackStartOfUtteranceBeingHeardIfNew() -> [Command] {
+        guard let utteranceBeingHeard = utterancesAwaitingPlayback.first?.queuedUtterance,
+              utteranceBeingHeard.ticket != ticketOfLastUtteranceThatStartedPlaying
+        else { return [] }
+        ticketOfLastUtteranceThatStartedPlaying = utteranceBeingHeard.ticket
+        return [.utterancePlaybackStarted(utteranceBeingHeard.utterance)]
     }
 
     private mutating func emptyQueueIfFinished() -> [Command] {

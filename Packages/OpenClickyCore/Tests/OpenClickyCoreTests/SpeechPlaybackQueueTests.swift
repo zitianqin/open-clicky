@@ -31,7 +31,7 @@ struct SpeechPlaybackQueueTests {
         #expect(!queue.isSpeaking)
 
         #expect(queue.receiveRenderedBuffer("first-a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: firstTicket) == [
-            .speakingStarted, .schedule("first-a", Self.voiceSampleRate, firstTicket),
+            .speakingStarted, .schedule("first-a", Self.voiceSampleRate, firstTicket), .utterancePlaybackStarted("First."),
         ])
         #expect(queue.isSpeaking)
         let afterFirstRendered = queue.finishRendering(firstTicket)
@@ -44,7 +44,7 @@ struct SpeechPlaybackQueueTests {
         #expect(queue.finishRendering(secondTicket) == [])
 
         // Speech is over only once the last scheduled buffer has played.
-        #expect(queue.bufferPlayedBack(for: firstTicket) == [])
+        #expect(queue.bufferPlayedBack(for: firstTicket) == [.utterancePlaybackStarted("Second.")])
         #expect(queue.isSpeaking)
         #expect(queue.bufferPlayedBack(for: secondTicket) == [.queueEmptied])
         #expect(!queue.isSpeaking)
@@ -109,7 +109,8 @@ struct SpeechPlaybackQueueTests {
         #expect(queue.finishRendering(thirdTicket) == [])
         #expect(queue.finishRendering(thirdTicket) == [])
 
-        #expect(queue.bufferPlayedBack(for: firstTicket) == [])
+        // The third rendered no audio, so only the second is reported playing.
+        #expect(queue.bufferPlayedBack(for: firstTicket) == [.utterancePlaybackStarted("Second.")])
         #expect(queue.bufferPlayedBack(for: secondTicket) == [.queueEmptied])
     }
 
@@ -158,7 +159,7 @@ struct SpeechPlaybackQueueTests {
 
         let nextTicket = try #require(renderedTicket(in: queue.enqueue("Next answer.")))
         #expect(queue.receiveRenderedBuffer("b", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: nextTicket) == [
-            .speakingStarted, .schedule("b", Self.voiceSampleRate, nextTicket),
+            .speakingStarted, .schedule("b", Self.voiceSampleRate, nextTicket), .utterancePlaybackStarted("Next answer."),
         ])
     }
 
@@ -185,8 +186,96 @@ struct SpeechPlaybackQueueTests {
         #expect(queue.bufferPlayedBack(for: firstTicket) == [
             .schedule("new-a", Self.otherVoiceSampleRate, secondTicket),
             .schedule("new-b", Self.otherVoiceSampleRate, secondTicket),
+            .utterancePlaybackStarted("New voice."),
         ])
         #expect(queue.bufferPlayedBack(for: secondTicket) == [])
         #expect(queue.bufferPlayedBack(for: secondTicket) == [.queueEmptied])
+    }
+
+    // MARK: - Playback start (captions follow it)
+
+    // Rendering runs ahead of playback: the second sentence is scheduled while the first
+    // is still playing, and is only reported once the first one's last buffer has played.
+    @Test func nextUtteranceStartsPlayingWhenThePreviousOnesLastBufferPlaysBack() throws {
+        var queue = Queue()
+        let firstTicket = try #require(renderedTicket(in: queue.enqueue("First.")))
+        _ = queue.enqueue("Second.")
+        #expect(queue.receiveRenderedBuffer("first-a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: firstTicket) == [
+            .speakingStarted, .schedule("first-a", Self.voiceSampleRate, firstTicket), .utterancePlaybackStarted("First."),
+        ])
+        #expect(queue.receiveRenderedBuffer("first-b", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: firstTicket) == [
+            .schedule("first-b", Self.voiceSampleRate, firstTicket),
+        ])
+        let secondTicket = try #require(renderedTicket(in: queue.finishRendering(firstTicket)))
+        #expect(queue.receiveRenderedBuffer("second-a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: secondTicket) == [
+            .schedule("second-a", Self.voiceSampleRate, secondTicket),
+        ])
+        #expect(queue.finishRendering(secondTicket) == [])
+
+        #expect(queue.bufferPlayedBack(for: firstTicket) == [])
+        #expect(queue.bufferPlayedBack(for: firstTicket) == [.utterancePlaybackStarted("Second.")])
+        #expect(queue.bufferPlayedBack(for: secondTicket) == [.queueEmptied])
+    }
+
+    // With the player idle when a sentence's first buffer arrives, it starts at once.
+    @Test func utteranceScheduledWhileThePlayerIsIdleStartsPlayingAtOnce() throws {
+        var queue = Queue()
+        let firstTicket = try #require(renderedTicket(in: queue.enqueue("First.")))
+        _ = queue.enqueue("Second.")
+        _ = queue.receiveRenderedBuffer("first-a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: firstTicket)
+        let secondTicket = try #require(renderedTicket(in: queue.finishRendering(firstTicket)))
+        #expect(queue.bufferPlayedBack(for: firstTicket) == [])
+
+        #expect(queue.receiveRenderedBuffer("second-a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: secondTicket) == [
+            .schedule("second-a", Self.voiceSampleRate, secondTicket), .utterancePlaybackStarted("Second."),
+        ])
+    }
+
+    // Playback can catch up with rendering mid-sentence; the sentence's next buffer
+    // continues it rather than starting it again.
+    @Test func utteranceIsReportedStartingOnlyOnceWhenPlaybackCatchesUpWithRendering() throws {
+        var queue = Queue()
+        let ticket = try #require(renderedTicket(in: queue.enqueue("Long sentence.")))
+        _ = queue.receiveRenderedBuffer("a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: ticket)
+        #expect(queue.bufferPlayedBack(for: ticket) == [])
+        #expect(queue.receiveRenderedBuffer("b", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: ticket) == [
+            .schedule("b", Self.voiceSampleRate, ticket),
+        ])
+    }
+
+    // After a stop, the player's completion handlers for dropped buffers must not report
+    // the next answer's sentence as playing early, and the next answer gets its own start.
+    @Test func staleEventsAfterStopDoNotReportPlaybackStarts() throws {
+        var queue = Queue()
+        let stoppedTicket = try #require(renderedTicket(in: queue.enqueue("Stopped.")))
+        _ = queue.receiveRenderedBuffer("stopped-a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: stoppedTicket)
+        _ = queue.receiveRenderedBuffer("stopped-b", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: stoppedTicket)
+        #expect(queue.stopAll() == [.queueEmptied])
+
+        let nextTicket = try #require(renderedTicket(in: queue.enqueue("After the stop.")))
+        #expect(queue.receiveRenderedBuffer("next-a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: nextTicket) == [
+            .speakingStarted, .schedule("next-a", Self.voiceSampleRate, nextTicket), .utterancePlaybackStarted("After the stop."),
+        ])
+        _ = queue.enqueue("Queued after it.")
+        let queuedTicket = try #require(renderedTicket(in: queue.finishRendering(nextTicket)))
+        #expect(queue.receiveRenderedBuffer("queued-a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: queuedTicket) == [
+            .schedule("queued-a", Self.voiceSampleRate, queuedTicket),
+        ])
+
+        #expect(queue.bufferPlayedBack(for: stoppedTicket) == [])
+        #expect(queue.bufferPlayedBack(for: stoppedTicket) == [])
+        #expect(queue.bufferPlayedBack(for: nextTicket) == [.utterancePlaybackStarted("Queued after it.")])
+    }
+
+    // A sentence that renders no audio is never heard, so it gets no start; the one
+    // after it still does.
+    @Test func utteranceWithNoAudioIsNotReportedPlaying() throws {
+        var queue = Queue()
+        let silentTicket = try #require(renderedTicket(in: queue.enqueue("…")))
+        _ = queue.enqueue("Heard.")
+        let heardTicket = try #require(renderedTicket(in: queue.finishRendering(silentTicket)))
+        #expect(queue.receiveRenderedBuffer("heard-a", frameCount: Self.someFrames, format: Self.voiceSampleRate, for: heardTicket) == [
+            .schedule("heard-a", Self.voiceSampleRate, heardTicket), .utterancePlaybackStarted("Heard."),
+        ])
     }
 }

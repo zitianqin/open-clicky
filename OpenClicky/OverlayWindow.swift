@@ -333,6 +333,17 @@ struct BlueCursorView: View {
                 .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
                 .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
 
+            // Caption of the sentence being spoken, at the bottom centre of
+            // the screen the buddy is on (where it's pointing, during a
+            // flight to another screen), so only one screen shows it.
+            if companionManager.isCaptionsEnabled && buddyIsVisibleOnThisScreen {
+                SpeechCaptionView(
+                    localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
+                    screenFrame: screenFrame
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            }
+
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
         .ignoresSafeArea()
@@ -766,6 +777,80 @@ private struct BlueCursorWaveformView: View {
         let reactiveHeight = easedAudioPowerLevel * 10 * listeningBarProfile[barIndex]
         let idlePulse = (sin(animationPhase) + 1) / 2 * 1.5
         return 3 + reactiveHeight + idlePulse
+    }
+}
+
+// MARK: - Speech Caption
+
+/// The sentence OpenClicky is saying, as a caption: light text on a nearly
+/// opaque dark plate with a hairline border, so it stays legible over any
+/// background, light or dark. Shown from the moment a sentence is heard
+/// until the next one is heard, and gone once speech stops or the queue
+/// empties (`LocalSpeechSynthesizer.sentenceBeingSpoken`).
+///
+/// Hidden from VoiceOver: the same words are already being spoken aloud,
+/// and announcing them would talk over the speech. The overlay ignores the
+/// mouse, so the caption has no hover or pointer behaviour.
+private struct SpeechCaptionView: View {
+    @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
+    /// The frame of the screen this caption is drawn on.
+    let screenFrame: CGRect
+
+    /// Keeps the caption in the middle of the screen rather than stretched
+    /// edge to edge on a narrow display.
+    static let maximumWidthFractionOfScreen: CGFloat = 0.6
+    /// About 75 characters a line at the caption's font size, a comfortable
+    /// reading length on a wide display.
+    static let maximumReadableWidth: CGFloat = 640
+    /// Gap between the caption and the bottom of the screen (or the Dock).
+    static let bottomMargin: CGFloat = 48
+    /// Large enough to read at a glance from normal viewing distance, and
+    /// the size `maximumReadableWidth`'s line length is measured at.
+    static let captionFontSize: CGFloat = 15
+    /// Nearly opaque, so light text stays legible even over a white page,
+    /// while a hint of what's behind keeps the plate from feeling like a hole.
+    static let plateBackgroundOpacity: Double = 0.9
+
+    private var maximumCaptionWidth: CGFloat {
+        min(screenFrame.width * Self.maximumWidthFractionOfScreen, Self.maximumReadableWidth)
+    }
+
+    /// Space below the caption: the Dock's height when it sits at the bottom
+    /// of this screen, plus a margin. Read from the live screen on every
+    /// layout (the body re-runs for each new sentence), so moving, resizing
+    /// or hiding the Dock is picked up without a screen-change listener.
+    private var captionBottomInset: CGFloat {
+        let screenVisibleFrame = NSScreen.screens.first { $0.frame == screenFrame }?.visibleFrame ?? screenFrame
+        let dockHeightAtBottom = screenVisibleFrame.minY - screenFrame.minY
+        return dockHeightAtBottom + Self.bottomMargin
+    }
+
+    var body: some View {
+        ZStack {
+            if let sentenceBeingSpoken = localSpeechSynthesizer.sentenceBeingSpoken {
+                Text(sentenceBeingSpoken)
+                    .font(.system(size: Self.captionFontSize, weight: .medium))
+                    .foregroundColor(DS.Colors.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: DS.CornerRadius.large, style: .continuous)
+                            .fill(DS.Colors.background.opacity(Self.plateBackgroundOpacity))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DS.CornerRadius.large, style: .continuous)
+                                    .stroke(DS.Colors.borderSubtle, lineWidth: 0.8)
+                            )
+                            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
+                    )
+                    .frame(maxWidth: maximumCaptionWidth)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.bottom, captionBottomInset)
+        .animation(.easeOut(duration: 0.15), value: localSpeechSynthesizer.sentenceBeingSpoken)
+        .accessibilityHidden(true)
     }
 }
 
