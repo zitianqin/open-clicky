@@ -85,9 +85,62 @@ struct ConversationTranscriptTests {
     @Test func aNewConversationClearsIt() {
         var transcript = ConversationTranscript()
         let entryID = transcript.userSent("hi", origin: .voice)
-        transcript.startedNewConversation()
+        transcript.startedNewConversation(withAgentNamed: "Codex")
         transcript.answerTextAppended("hello", to: entryID)
         transcript.finished(entryID, with: replyEnding(suggestedNextSteps: ["and?"]))
         #expect(transcript.entries.isEmpty)
+        #expect(transcript.newConversationAgentDisplayName == "Codex")
+    }
+
+    // The divider isn't an entry: it doesn't take a place under the cap, and it stays
+    // above the entries of the conversation it started.
+    @Test func theNewChatDividerIsNotAnEntry() {
+        var transcript = ConversationTranscript()
+        #expect(transcript.newConversationAgentDisplayName == nil)
+        transcript.startedNewConversation(withAgentNamed: "Claude Code")
+        for messageNumber in 1...ConversationTranscript.maximumShownEntryCount {
+            let entryID = transcript.userSent("message \(messageNumber)", origin: .typed)
+            transcript.finished(entryID, with: replyEnding())
+        }
+        #expect(transcript.entries.count == ConversationTranscript.maximumShownEntryCount)
+        #expect(transcript.entries.first?.userText == "message 1")
+        #expect(transcript.newConversationAgentDisplayName == "Claude Code")
+    }
+
+    // Voice answers are spoken and typed ones aren't; a suggestion follows the answer
+    // it was offered under.
+    @Test func aSuggestionIsSpokenOnlyIfTheAnswerItCameFromWas() {
+        var transcript = ConversationTranscript()
+        transcript.userSent("from a suggestion with nothing before it", origin: .suggestion)
+        transcript.userSent("typed", origin: .typed)
+        transcript.userSent("suggested under a typed answer", origin: .suggestion)
+        transcript.userSent("spoken", origin: .voice)
+        transcript.userSent("suggested under a spoken answer", origin: .suggestion)
+        #expect(transcript.entries.map(\.isAnswerSpoken) == [true, false, false, true, true])
+    }
+
+    // A silent answer shows what became of its JOB directive, once it's answered.
+    @Test func aJobDirectiveOutcomeIsAddedToAnAnsweredEntry() throws {
+        var transcript = ConversationTranscript()
+        let entryID = transcript.userSent("start a report", origin: .typed)
+        transcript.jobDirectiveOutcomeAdded("too early", to: entryID)
+        #expect(try #require(transcript.entries.first).jobDirectiveOutcomeLine == nil)
+        transcript.finished(entryID, with: replyEnding())
+        transcript.jobDirectiveOutcomeAdded("Jobs aren't available with Codex", to: entryID)
+        #expect(try #require(transcript.entries.first).jobDirectiveOutcomeLine == "Jobs aren't available with Codex")
+    }
+}
+
+struct MessageComposerRulesTests {
+    @Test func onlyADraftWithTextIsSentTrimmedWithItsInnerLineBreaks() {
+        #expect(MessageComposerRules.messageToSend(fromDraft: "") == nil)
+        #expect(MessageComposerRules.messageToSend(fromDraft: " \n\t ") == nil)
+        #expect(MessageComposerRules.messageToSend(fromDraft: "  where's save?\n") == "where's save?")
+        #expect(MessageComposerRules.messageToSend(fromDraft: "line one\nline two") == "line one\nline two")
+    }
+
+    @Test func theButtonStopsWhileAnAnswerIsInFlight() {
+        #expect(MessageComposerRules.primaryAction(isAnswerInFlight: true) == .stop)
+        #expect(MessageComposerRules.primaryAction(isAnswerInFlight: false) == .send)
     }
 }

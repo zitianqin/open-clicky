@@ -433,6 +433,14 @@ struct CompanionPanelView: View {
 
             Spacer()
 
+            // Opens the shelf with the composer focused, on every screen: on
+            // a Mac without a notch it's the way back to the conversation.
+            PanelFooterButton(systemImageName: "text.bubble", title: "Message") {
+                companionManager.openMessageComposer()
+            }
+
+            Spacer()
+
             PanelFooterButton(systemImageName: "gearshape", title: "Settings…") {
                 openSettingsWindow()
             }

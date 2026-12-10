@@ -162,10 +162,10 @@ struct SettingsView: View {
 
     // MARK: - Shortcut
 
-    /// One row per shortcut purpose: push to talk, then dictation. Each has
-    /// its shortcut, a Record button that captures a new one (Cancel while
-    /// recording) and a reset button: Default goes back to ⌃⌥ for push to
-    /// talk, Clear turns dictation off. The hint line says how to record, or
+    /// One row per shortcut purpose: push to talk, dictation, then Open
+    /// Message. Each has its shortcut, a Record button that captures a new
+    /// one (Cancel while recording) and a reset button: Default goes back to
+    /// ⌃⌥ for push to talk, Clear turns dictation or Open Message off. The hint line says how to record, or
     /// why a shortcut was refused or isn't being listened for.
     private var shortcutSettingsTab: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -227,8 +227,8 @@ struct SettingsView: View {
 
     /// How to record while recording; otherwise why the last change was
     /// refused or the shortcut isn't being listened for; otherwise, for
-    /// dictation only, what its shortcut does, since "Dictate" alone doesn't
-    /// say where the words go.
+    /// dictation, what its shortcut does, since "Dictate" alone doesn't say
+    /// where the words go.
     private func shortcutHintText(for shortcutPurpose: ShortcutPurpose) -> (text: String?, isFailure: Bool) {
         if shortcutRecorder.recordingPurpose == shortcutPurpose {
             return ("Press a key with modifiers, or hold modifiers and let go. Esc cancels.", false)
@@ -238,7 +238,7 @@ struct SettingsView: View {
             return (failureExplanation, true)
         }
         switch shortcutPurpose {
-        case .pushToTalk:
+        case .pushToTalk, .openMessage:
             return (nil, false)
         case .dictation:
             return ("Hold it and speak to type into the focused field.", false)
@@ -997,6 +997,7 @@ private extension ShortcutPurpose {
         switch self {
         case .pushToTalk: return "Push to talk"
         case .dictation: return "Dictate"
+        case .openMessage: return "Open Message"
         }
     }
 
@@ -1004,6 +1005,7 @@ private extension ShortcutPurpose {
         switch self {
         case .pushToTalk: return "keyboard"
         case .dictation: return "text.cursor"
+        case .openMessage: return "text.bubble"
         }
     }
 }

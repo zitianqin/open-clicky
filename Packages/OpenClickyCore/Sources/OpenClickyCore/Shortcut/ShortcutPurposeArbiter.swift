@@ -1,10 +1,12 @@
-// Keeps OpenClicky's shortcut purposes (push to talk, dictation) from getting in each
-// other's way. Pure: the app's shortcut monitor feeds it and does what it says.
+// Keeps OpenClicky's shortcut purposes (push to talk, dictation, Open Message) from
+// getting in each other's way. Pure: the app's shortcut monitor feeds it and does what it says.
 //
 // - At launch, `resolvedShortcutsByPurpose(loadedShortcutsByPurpose:)` makes sure the
 //   saved shortcuts can sit side by side.
 // - While listening, `admit(_:for:)` lets only one purpose's press through at a time:
-//   both use the microphone, so the first press wins.
+//   push to talk and dictation both use the microphone, so the first press wins, and
+//   Open Message follows the same rule so it can't open the composer in the middle of
+//   a recording.
 public struct ShortcutPurposeArbiter: Sendable {
     // What the monitor should do with a gesture a purpose's detector produced.
     public enum GestureAdmission: Equatable, Sendable {

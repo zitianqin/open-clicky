@@ -341,11 +341,13 @@ final class CompanionManager: ObservableObject {
         selectedAgentKindCancellable = agentSetupManager.$selectedAgentKind
             .removeDuplicates()
             .dropFirst()
-            .sink { [weak self] _ in
+            .sink { [weak self] newAgentKind in
                 // The turn in flight belongs to the agent being left, as
                 // New chat ends the one belonging to the chat being left.
+                // The new agent comes from the sink: `@Published` emits
+                // before the property changes.
                 self?.endInFlightVoiceInteraction()
-                self?.clearConversationTranscript()
+                self?.clearConversationTranscript(startingConversationWith: newAgentKind)
             }
         jobAnnouncementFeedCancellable = jobsModel.jobAnnouncementFeed
             .sink { [weak self] jobAnnouncementFeedEvent in
@@ -448,13 +450,23 @@ final class CompanionManager: ObservableObject {
     func startNewChat() {
         endInFlightVoiceInteraction()
         agentSetupManager.startNewConversation()
-        clearConversationTranscript()
+        clearConversationTranscript(startingConversationWith: agentSetupManager.selectedAgentKind)
     }
 
-    private func clearConversationTranscript() {
-        conversationTranscript.startedNewConversation()
+    /// Empties the transcript, which then shows "New chat with <agent>".
+    private func clearConversationTranscript(startingConversationWith agentKind: AgentKind) {
+        conversationTranscript.startedNewConversation(withAgentNamed: agentKind.displayName)
         currentConversationEntryID = nil
         shelfEvents.send(.conversationCleared)
+    }
+
+    /// The menu panel's Message button and the Open Message shortcut: the
+    /// shelf opens with the composer focused (the shelf takes the keyboard
+    /// only for requests like these, which the user made). The menu panel
+    /// closes first so it doesn't cover the shelf or keep the keyboard.
+    func openMessageComposer() {
+        NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
+        shelfEvents.send(.messageComposerRequested)
     }
 
     /// Called by MenuBarPanelManager each time the panel opens. The user may
@@ -741,6 +753,8 @@ final class CompanionManager: ObservableObject {
                     self?.handlePushToTalkGesture(shortcutGestureEvent.shortcutGesture)
                 case .dictation:
                     self?.dictationController.handleDictationGesture(shortcutGestureEvent.shortcutGesture)
+                case .openMessage:
+                    self?.handleOpenMessageGesture(shortcutGestureEvent.shortcutGesture)
                 }
             }
     }
@@ -868,6 +882,20 @@ final class CompanionManager: ObservableObject {
             finishPushToTalkPress()
         case .cancelled:
             cancelPushToTalkPress()
+        }
+    }
+
+    /// The Open Message shortcut opens the composer once per press, when the
+    /// press ends as a tap or a hold: the composer has nothing to do while
+    /// keys are held, and a press cancelled by another key (a modifier-only
+    /// shortcut held with an arrow) was another app's shortcut, so it opens
+    /// nothing.
+    private func handleOpenMessageGesture(_ shortcutGesture: ShortcutGesture) {
+        switch shortcutGesture {
+        case .tapped, .holdConfirmed:
+            openMessageComposer()
+        case .pressBegan, .doubleTapped, .cancelled:
+            break
         }
     }
 
@@ -1065,15 +1093,67 @@ final class CompanionManager: ObservableObject {
     /// click while the microphone is recording is ignored: the user is
     /// already saying something else.
     func sendSuggestion(_ suggestedNextStep: String) {
-        guard !buddyDictationManager.isDictationInProgress,
-              !dictationController.isDictating,
-              !isPushToTalkPressInProgress
+        guard isMicrophoneFreeForAShelfInteraction else { return }
+        replaceTheAnswerInFlightForAShelfInteraction()
+        sendUserMessage(suggestedNextStep, origin: .suggestion)
+    }
+
+    /// Sends what the user typed in the shelf's composer, unless it's empty
+    /// (`MessageComposerRules`). Like a press, it replaces whatever
+    /// OpenClicky was saying or working on, so Return with new text while an
+    /// answer runs ends that answer and asks this instead. The answer isn't
+    /// spoken (it has Read aloud). Returns whether it was sent, so the
+    /// composer keeps a draft that wasn't.
+    @discardableResult
+    func sendTypedMessage(_ draftText: String) -> Bool {
+        guard isMicrophoneFreeForAShelfInteraction,
+              let typedMessage = MessageComposerRules.messageToSend(fromDraft: draftText)
+        else { return false }
+        replaceTheAnswerInFlightForAShelfInteraction()
+        sendUserMessage(typedMessage, origin: .typed)
+        return true
+    }
+
+    /// Read aloud under an answer that wasn't spoken: says its shown text,
+    /// sentence by sentence, through the router, so during a call it's the
+    /// caption instead. It's an interaction like any other: it ends the
+    /// answer in flight first, and Stop or the next press stops it. The
+    /// cursor shows the spinner until the speech starts, then speaking.
+    func readAloud(_ conversationEntryID: ConversationEntry.ID) {
+        guard isMicrophoneFreeForAShelfInteraction,
+              let conversationEntry = conversationTranscript.entries.first(where: { $0.id == conversationEntryID })
         else { return }
+        replaceTheAnswerInFlightForAShelfInteraction()
+        var spokenSentenceChunker = SpokenSentenceChunker()
+        let sentencesToSay = spokenSentenceChunker.appendStreamedText(conversationEntry.answerText)
+            + spokenSentenceChunker.finishStream()
+        guard !sentencesToSay.isEmpty else { return }
+        voiceState = .processing
+        for sentenceToSay in sentencesToSay {
+            answerSpeechRouter.say(sentenceToSay)
+        }
+        // With the sentences queued, the speaking state takes over when the
+        // first one starts; silent during a call, it's over now.
+        finishCurrentResponse()
+    }
+
+    /// A shelf click or a typed message is ignored while the microphone is
+    /// recording a press or a dictation: the user is already saying
+    /// something else.
+    private var isMicrophoneFreeForAShelfInteraction: Bool {
+        !buddyDictationManager.isDictationInProgress
+            && !dictationController.isDictating
+            && !isPushToTalkPressInProgress
+    }
+
+    /// What a shelf interaction (a suggestion, a typed message, Read aloud)
+    /// does to what was going on, as a press does: the answer in flight and
+    /// the rest of onboarding end, and the transient cursor comes back, since
+    /// the new answer may point.
+    private func replaceTheAnswerInFlightForAShelfInteraction() {
         endInFlightVoiceInteraction()
         cancelOnboardingSequence()
-        // The answer may point, so the transient cursor comes back for it.
         bringTransientCursorBack()
-        sendUserMessage(suggestedNextStep, origin: .suggestion)
     }
 
     /// The one turn pipeline for every message, however it was asked (D4:
@@ -1092,11 +1172,15 @@ final class CompanionManager: ObservableObject {
         answerSpeechRouter.stopSaying()
         let conversationEntryID = conversationTranscript.userSent(userText, origin: origin)
         currentConversationEntryID = conversationEntryID
+        // A typed answer (or a suggestion under one) is only shown, never
+        // said: it doesn't go through the router, so it's never spoken or
+        // shown in the caption, and the shelf is where it's read.
+        let isAnswerSpoken = conversationTranscript.entries.last?.isAnswerSpoken ?? true
         shelfEvents.send(.answerStarted(origin: origin))
-        // During a call this answer will be shown in the overlay's caption,
-        // so it isn't peeked as well (see `bindSilentAnswerState` for a call
-        // starting mid-answer). It's still in the transcript.
-        if answerSpeechRouter.isKeepingQuiet {
+        // During a call a spoken answer will be shown in the overlay's
+        // caption, so it isn't peeked as well (see `bindSilentAnswerState`
+        // for a call starting mid-answer). It's still in the transcript.
+        if isAnswerSpoken && answerSpeechRouter.isKeepingQuiet {
             shelfEvents.send(.answerShownSilently)
         }
 
@@ -1122,7 +1206,9 @@ final class CompanionManager: ObservableObject {
                 print("⚠️ Screen capture failed: \(error)")
                 let screenCaptureFailureMessage = "I couldn't take a screenshot. Open the OpenClicky menu to check Screen Recording."
                 conversationTranscript.failed(conversationEntryID, message: screenCaptureFailureMessage)
-                speakErrorMessage(screenCaptureFailureMessage)
+                if isAnswerSpoken {
+                    speakErrorMessage(screenCaptureFailureMessage)
+                }
                 finishCurrentResponse()
                 return
             }
@@ -1137,10 +1223,14 @@ final class CompanionManager: ObservableObject {
                         turnContext: jobRecallBlock?.promptText
                     ),
                     conversationEntryID: conversationEntryID,
+                    isAnswerSpoken: isAnswerSpoken,
                     jobShortIDsInRecallBlock: jobRecallBlock?.jobShortIDs ?? []
                 )
                 guard !Task.isCancelled else { return }
                 conversationTranscript.finished(conversationEntryID, with: agentReplyEnding)
+                if !isAnswerSpoken {
+                    announceUnspokenAnswerToVoiceOver(conversationEntryID)
+                }
                 pointAtElementIfRequested(by: agentReplyEnding.pointTarget, screenCaptures: screenCaptures)
                 if let jobDirective = agentReplyEnding.jobDirective {
                     // The directive's ids and rules belong to the agent the turn
@@ -1148,7 +1238,13 @@ final class CompanionManager: ObservableObject {
                     // the user's chat, so its directive is dropped, not routed.
                     let currentAgentKind = agentSetupManager.selectedAgentKind
                     if currentAgentKind == chatAgentKind {
-                        await carryOutJobDirective(jobDirective, chatAgentKind: chatAgentKind, newJobModelIdentifier: newJobModelIdentifier)
+                        await carryOutJobDirective(
+                            jobDirective,
+                            chatAgentKind: chatAgentKind,
+                            newJobModelIdentifier: newJobModelIdentifier,
+                            conversationEntryID: conversationEntryID,
+                            isAnswerSpoken: isAnswerSpoken
+                        )
                     } else {
                         Self.logger.notice("Dropped a JOB directive: the agent changed from \(chatAgentKind.displayName, privacy: .private) to \(currentAgentKind.displayName, privacy: .private) during the turn")
                     }
@@ -1158,8 +1254,10 @@ final class CompanionManager: ObservableObject {
                 print("⚠️ Agent response error: \(error)")
                 if let spokenErrorMessage = Self.spokenMessage(forAgentResponseError: error, agentKind: agentSetupManager.selectedAgentKind) {
                     conversationTranscript.failed(conversationEntryID, message: spokenErrorMessage)
-                    answerSpeechRouter.stopSaying()
-                    speakErrorMessage(spokenErrorMessage)
+                    if isAnswerSpoken {
+                        answerSpeechRouter.stopSaying()
+                        speakErrorMessage(spokenErrorMessage)
+                    }
                 } else {
                     // Replaced by a newer turn, or the agent shut down: nothing to say.
                     conversationTranscript.stopped(conversationEntryID)
@@ -1168,6 +1266,23 @@ final class CompanionManager: ObservableObject {
 
             finishCurrentResponse()
         }
+    }
+
+    /// A typed answer isn't spoken, so a VoiceOver user hears it read once
+    /// it has finished (medium priority: it doesn't cut off what VoiceOver
+    /// is reading, such as the user's own typing echo).
+    private func announceUnspokenAnswerToVoiceOver(_ conversationEntryID: ConversationEntry.ID) {
+        guard let answerText = conversationTranscript.entries.first(where: { $0.id == conversationEntryID })?.answerText,
+              !answerText.isEmpty
+        else { return }
+        NSAccessibility.post(
+            element: NSApplication.shared,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: answerText,
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ]
+        )
     }
 
     /// Runs one agent turn and speaks its answer sentence by sentence while it
@@ -1179,12 +1294,14 @@ final class CompanionManager: ObservableObject {
     private func respondWhileSpeakingSentences(
         to agentTurnInput: AgentTurnInput,
         conversationEntryID: ConversationEntry.ID,
+        isAnswerSpoken: Bool,
         jobShortIDsInRecallBlock: Set<JobShortID>
     ) async throws -> AgentReplyEnding {
         let (streamedTextDeltas, streamedTextDeltasContinuation) = AsyncStream.makeStream(of: String.self)
         async let streamedReplyEnding: AgentReplyEnding? = speakSentencesAsTheyStream(
             from: streamedTextDeltas,
             conversationEntryID: conversationEntryID,
+            isAnswerSpoken: isAnswerSpoken,
             jobShortIDsInRecallBlock: jobShortIDsInRecallBlock
         )
 
@@ -1217,17 +1334,19 @@ final class CompanionManager: ObservableObject {
     /// Continue and cancel may only name the jobs in this turn's recall
     /// block. Returns nil when cancelled, so a cut-off reply never reaches
     /// its directive. The ending's displayable remainder is added by
-    /// `ConversationTranscript.finished`, with the suggestions.
+    /// `ConversationTranscript.finished`, with the suggestions. An answer
+    /// that isn't spoken (typed) is only shown.
     private func speakSentencesAsTheyStream(
         from streamedTextDeltas: AsyncStream<String>,
         conversationEntryID: ConversationEntry.ID,
+        isAnswerSpoken: Bool,
         jobShortIDsInRecallBlock: Set<JobShortID>
     ) async -> AgentReplyEnding? {
         var agentReplyStreamParser = AgentReplyStreamParser(jobShortIDsInRecallBlock: jobShortIDsInRecallBlock)
         for await textDelta in streamedTextDeltas {
             guard !Task.isCancelled else { return nil }
             let agentReplyStreamUpdate = agentReplyStreamParser.appendStreamedText(textDelta)
-            for completedSentence in agentReplyStreamUpdate.spokenSentences {
+            for completedSentence in agentReplyStreamUpdate.spokenSentences where isAnswerSpoken {
                 answerSpeechRouter.say(completedSentence)
             }
             if !agentReplyStreamUpdate.displayableTextDelta.isEmpty {
@@ -1236,7 +1355,7 @@ final class CompanionManager: ObservableObject {
         }
         guard !Task.isCancelled else { return nil }
         let agentReplyEnding = agentReplyStreamParser.finishStream()
-        for remainingSentence in agentReplyEnding.remainingSentences {
+        for remainingSentence in agentReplyEnding.remainingSentences where isAnswerSpoken {
             answerSpeechRouter.say(remainingSentence)
         }
         return agentReplyEnding
@@ -1244,13 +1363,16 @@ final class CompanionManager: ObservableObject {
 
     /// Hands the reply's JOB directive to the jobs, then says what became of
     /// it (after the answer's own sentences): a refusal, or which job a
-    /// continue or cancel changed. The directive runs in its own task, so a
+    /// continue or cancel changed. A typed answer isn't spoken, so the line
+    /// is shown under it instead. The directive runs in its own task, so a
     /// new push-to-talk press can't cut a job's creation in half; it only
     /// keeps the line from being said over the new interaction.
     private func carryOutJobDirective(
         _ parsedJobDirective: Result<JobDirective, JobDirectiveRejection>,
         chatAgentKind: AgentKind,
-        newJobModelIdentifier: String
+        newJobModelIdentifier: String,
+        conversationEntryID: ConversationEntry.ID,
+        isAnswerSpoken: Bool
     ) async {
         let jobsModel = jobsModel
         let jobDirectiveHandling = Task {
@@ -1258,6 +1380,10 @@ final class CompanionManager: ObservableObject {
         }
         let lineToSay = await jobDirectiveHandling.value
         guard !Task.isCancelled, let lineToSay else { return }
+        guard isAnswerSpoken else {
+            conversationTranscript.jobDirectiveOutcomeAdded(lineToSay, to: conversationEntryID)
+            return
+        }
         answerSpeechRouter.say(lineToSay)
     }
 

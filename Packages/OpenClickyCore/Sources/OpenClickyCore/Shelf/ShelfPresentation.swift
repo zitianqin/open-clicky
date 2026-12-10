@@ -14,7 +14,7 @@ public enum ShelfVoiceActivity: Hashable, Sendable {
 // - collapsed: on a notch screen, the pill hugging the notch; at the screen edge, the
 //   job cards alone (there's no notch for a pill to hug)
 // - peek: the latest answer and its suggestions, dropped down after a voice answer
-// - expanded: the conversation and the job cards
+// - expanded: the conversation with its message composer, and the job cards
 public enum ShelfMode: Hashable, Sendable {
     case hidden
     case collapsed
@@ -41,6 +41,9 @@ public enum ShelfEvent: Hashable, Sendable {
     case peekClicked
     // The user asked to see a job's card (the menu panel's Jobs list).
     case jobCardShowRequested
+    // The user asked to type a message: the menu panel's Message button or the Open
+    // Message shortcut.
+    case messageComposerRequested
     // Esc, or a click outside the shelf.
     case dismissRequested
     // A push-to-talk or dictation press turned out to be the user talking.
@@ -57,19 +60,21 @@ public enum ShelfEvent: Hashable, Sendable {
 }
 
 // The shelf's state machine. It remembers what the user (or a job needing them)
-// opened, and, from the events, whether there is a conversation and any job card,
-// so it never shows an empty box: whenever the open mode would have nothing to show
-// (New chat, the last card dismissed, an agent switch), it closes, and the next
-// answer peeks again rather than reopening an old expansion.
+// opened, and, from the events, whether there is a conversation and any job card.
+// The expanded shelf always holds the message composer, so it is never empty and
+// stays open through New chat, an agent switch or the last card going (the user may
+// be about to type). A peek shows only the latest answer, so it closes when the
+// conversation is cleared, and the next answer peeks again.
 //
-// - A click on the pill or the peek expands it. That is the only way it is opened
-//   with the keyboard focus (the app makes it key there and nowhere else).
+// - A click on the pill or the peek, the Message button and the Open Message shortcut
+//   expand it. Those are the only ways it is opened with the keyboard focus (the app
+//   makes it key for them and nowhere else).
 // - A job entering needs-you, or a job's card asked for from the Jobs list, expands
 //   it, without the focus.
-// - A voice or suggestion answer starting peeks, when nothing is open, unless the
-//   answer is shown silently during a call.
-// - Esc or a click outside closes it; so does the next press for a peek, and
-//   clearing the conversation for either.
+// - A voice answer, or a spoken suggestion answer, starting peeks, when nothing is
+//   open, unless the answer is shown silently during a call.
+// - Esc or a click outside closes it; so do the next press and clearing the
+//   conversation for a peek.
 public struct ShelfPresentation: Hashable, Sendable {
     private enum Openness: Hashable, Sendable {
         case closed
@@ -91,7 +96,7 @@ public struct ShelfPresentation: Hashable, Sendable {
 
     public mutating func handle(_ shelfEvent: ShelfEvent) {
         switch shelfEvent {
-        case .pillClicked, .peekClicked, .jobCardShowRequested:
+        case .pillClicked, .peekClicked, .jobCardShowRequested, .messageComposerRequested:
             openness = .expanded
         case .dismissRequested:
             openness = .closed
@@ -101,9 +106,11 @@ public struct ShelfPresentation: Hashable, Sendable {
             }
         case .conversationCleared:
             hasConversation = false
-            // The user left that conversation (New chat) or the agent that had it:
-            // what was open belonged to it.
-            openness = .closed
+            // A peek showed an answer from the conversation the user left. The
+            // expanded shelf stays: its composer is where the next message goes.
+            if openness == .peeking {
+                openness = .closed
+            }
         case .answerStarted(let origin):
             hasConversation = true
             switch origin {
@@ -126,15 +133,11 @@ public struct ShelfPresentation: Hashable, Sendable {
         closeIfNothingToShow()
     }
 
-    // An open mode with nothing in it closes, rather than waiting, invisible, to come
-    // back when something unrelated arrives.
+    // A peek with no answer to show closes, rather than waiting, invisible, to come
+    // back when something unrelated arrives. The expanded shelf always has its composer.
     private mutating func closeIfNothingToShow() {
-        switch openness {
-        case .expanded where !hasConversation && !hasJobCards,
-             .peeking where !hasConversation:
+        if openness == .peeking && !hasConversation {
             openness = .closed
-        case .closed, .peeking, .expanded:
-            break
         }
     }
 

@@ -85,4 +85,32 @@ struct ShortcutPurposeArbiterTests {
         #expect(resolvedShortcuts.shortcutsByPurpose == [.pushToTalk: Self.commandShiftSpace])
         #expect(resolvedShortcuts.clashingPurposesByPurpose == [.dictation: .pushToTalk])
     }
+
+    // Open Message is read last: one that clashes with dictation's is dropped, and
+    // being unbound by default it stays unbound rather than falling back.
+    @Test func aClashingOpenMessageShortcutIsDropped() {
+        let resolvedShortcuts = ShortcutPurposeArbiter.resolvedShortcutsByPurpose(loadedShortcutsByPurpose: [
+            .pushToTalk: Self.controlOption,
+            .dictation: Self.commandShiftSpace,
+            .openMessage: Self.commandShiftSpace,
+        ])
+        #expect(resolvedShortcuts.shortcutsByPurpose == [.pushToTalk: Self.controlOption, .dictation: Self.commandShiftSpace])
+        #expect(resolvedShortcuts.clashingPurposesByPurpose == [.openMessage: .dictation])
+        #expect(ShortcutPurpose.openMessage.defaultShortcut == nil)
+    }
+
+    // Open Message can't open the composer in the middle of a recording, nor start one
+    // while it's held.
+    @Test func openMessageWaitsForTheOtherPressesLikeThemselves() {
+        #expect(admissions([
+            (.pressBegan, .pushToTalk),
+            (.pressBegan, .openMessage),
+            (.tapped, .openMessage),
+            (.holdConfirmed, .pushToTalk),
+            (.pressBegan, .openMessage),
+            (.pressBegan, .dictation),
+            (.tapped, .openMessage),
+        ]) == [.report, .ignore, .ignore, .report, .report, .ignore, .report])
+        #expect(PushToTalkShortcutRejection.sameAsShortcut(for: .openMessage).explanation == "Already used for Open Message.")
+    }
 }
