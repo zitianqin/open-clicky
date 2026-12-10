@@ -316,8 +316,11 @@ Fixtures: `claude-mcp-safe-mode-drops-mcp-config`, `claude-mcp-restricted-withou
 
 **Design:** connector jobs drop `--safe-mode` and keep `--restricted --strict-mcp-config --disable-slash-commands`.
 Plain jobs could keep `--safe-mode`, but one argv for both is simpler and init shows the same lockdown; the existing
-init checks (builtin plugins only, empty skills, slash commands and additional directories) still hold. Add
-`agents` to the checks only if it matters (it doesn't without the Task tool).
+init checks (no MCP servers, empty skills, slash commands and additional directories) still hold. The init check
+no longer requires builtin plugins only: admin-managed plugins load even under `--safe-mode`, so that check would
+fail every job on a managed Mac. What keeps the user's own plugins, and their hooks, off is `--safe-mode`
+(measured above), and anything a plugin could add (MCP servers, skills, slash commands) shows in the fields that
+are still checked. Add `agents` to the checks only if it matters (it doesn't without the Task tool).
 
 ## 14. `--mcp-config` input forms and `${VAR}` expansion — measured
 Fixtures: `claude-mcp-config-json-string-with-expansion`, `claude-mcp-config-file-path`, `claude-mcp-config-two-values`,

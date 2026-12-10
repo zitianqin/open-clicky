@@ -69,6 +69,13 @@ struct SkillManifestTests {
         #expect(throws: SkillManifestError.unsupportedValue(key: "description")) { try manifest("---\nname: notes\ndescription: \"a \\n b\"\n---\n") }
         #expect(throws: SkillManifestError.duplicateFrontmatterKey("name")) { try manifest("---\nname: notes\nname: other\ndescription: d\n---\n") }
         #expect(throws: SkillManifestError.unreadableFrontmatterLine(lineNumber: 3)) { try manifest("---\nname: notes\nnot a key\n---\n") }
+        // U+2028 and U+2029 aren't control characters, but the frontmatter line pattern's
+        // "." doesn't match them, so the whole line is refused.
+        for lineBreak in ["\u{2028}", "\u{2029}"] {
+            #expect(throws: SkillManifestError.unreadableFrontmatterLine(lineNumber: 3)) {
+                try manifest("---\nname: notes\ndescription: One\(lineBreak)two\n---\n")
+            }
+        }
         let longDescription = String(repeating: "a", count: SkillManifest.maximumDescriptionLength + 1)
         #expect(throws: SkillManifestError.descriptionTooLong(characterCount: longDescription.count)) {
             try manifest("---\nname: notes\ndescription: \(longDescription)\n---\n")
