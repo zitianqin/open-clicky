@@ -118,6 +118,19 @@ struct JobStoreTests {
         #expect(olderRecord.schemaVersion == JobRecord.currentSchemaVersion)
     }
 
+    // A record saved before skills has no attached skills: it still loads, with none.
+    @Test func recordsFromBeforeSkillsStillLoad() throws {
+        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Minutes", brief: "Tidy them.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: creationDate, attachedSkills: [JobAttachedSkill(name: "humanizer", description: "Strip AI-isms.")])
+        let encodedRecordData = try JSONEncoder().encode(jobRecord)
+        #expect(try JobStore.decodeRecord(from: encodedRecordData) == jobRecord)
+
+        var olderRecordObject = try #require(try JSONSerialization.jsonObject(with: encodedRecordData) as? [String: Any])
+        #expect(olderRecordObject.removeValue(forKey: "attachedSkills") != nil)
+        let olderRecord = try JobStore.decodeRecord(from: try JSONSerialization.data(withJSONObject: olderRecordObject))
+        #expect(olderRecord.attachedSkills.isEmpty)
+        #expect(olderRecord.id == jobRecord.id)
+    }
+
     // The refusals are the latest turn's: a new turn starting clears the last one's.
     @Test func newTurnClearsTheLastTurnsRefusals() throws {
         var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Trip plan", brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .denyAndCarryOn, createdAt: creationDate)
@@ -668,6 +681,26 @@ struct JobStoreTests {
         try await store.create(JobRecord(id: jobID, title: "Trip plan", brief: "b", agentKind: .claudeCode, modelIdentifier: "sonnet", autonomyLevel: .askEachTime, createdAt: creationDate))
 
         await #expect(throws: JobStoreError.storeFolderInsideWorkspace(workspacePath: workspace.folderURL.path)) {
+            try await store.workspace(for: jobID)
+        }
+    }
+
+    // A skills folder inside a job's folder would let that job rewrite the skills later
+    // jobs follow, so the folder isn't handed out, as for the store.
+    @Test func workspaceHoldingASkillsFolderIsRefused() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        defer { try? FileManager.default.removeItem(at: temporaryFolderURL) }
+        let jobID = JobID(uuid: UUID())
+        let workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: "Trip plan", inAgentFolder: agentFolderURL(in: temporaryFolderURL))
+        let skillsFolderURL = workspace.folderURL.appending(path: "Skills", directoryHint: .isDirectory)
+        let store = JobStore(
+            rootDirectoryURL: temporaryFolderURL.appending(path: "store", directoryHint: .isDirectory),
+            agentFolderURL: agentFolderURL(in: temporaryFolderURL),
+            skillsFolderURLs: [temporaryFolderURL.appending(path: "bundled", directoryHint: .isDirectory), skillsFolderURL]
+        )
+        try await store.create(JobRecord(id: jobID, title: "Trip plan", brief: "b", agentKind: .claudeCode, modelIdentifier: "sonnet", autonomyLevel: .askEachTime, createdAt: creationDate))
+
+        await #expect(throws: JobStoreError.skillsFolderInsideWorkspace(workspacePath: workspace.folderURL.path, skillsFolderPath: skillsFolderURL.path)) {
             try await store.workspace(for: jobID)
         }
     }

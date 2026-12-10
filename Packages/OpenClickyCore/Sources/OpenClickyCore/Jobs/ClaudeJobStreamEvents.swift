@@ -73,19 +73,47 @@ struct ClaudeJobStreamLineKind: Decodable {
     }
 }
 
+// Every field is required: an init that leaves one out can't show the lockdown held, so
+// it doesn't decode and the job fails (every recorded init, 2.1.340 and 2.1.341, has them all).
 struct ClaudeJobSystemInitialization: Sendable, Equatable, Decodable {
+    // A plugin the session loaded. `path` is "builtin" for Claude Code's own, and the
+    // plugin's folder for any other (FINDINGS M2 §13, §20). Read so that an init without
+    // the field fails, but not checked (see `ClaudeJobSession.checkLockdown`).
+    struct Plugin: Sendable, Equatable, Decodable {
+        let name: String
+        let path: String
+    }
+
+    // An MCP server the session connected to, or tried to.
+    struct MCPServer: Sendable, Equatable, Decodable {
+        let name: String
+    }
+
     // The folder the CLI runs in, as it resolved it (`/private/tmp/…` for `/tmp/…`).
     let workingDirectoryPath: String
     // The tools the session really has: unknown `--tools` names are dropped silently.
     let toolNames: [String]
     let permissionMode: String
     let sessionID: String
+    let mcpServers: [MCPServer]
+    // Skills Claude Code loaded itself, which a job must never have: a job reads its
+    // copied skills as files (`JobSkillSnapshot`).
+    let skillNames: [String]
+    let slashCommands: [String]
+    let plugins: [Plugin]
+    // Folders beyond the job's that the file tools may reach (`--add-dir`).
+    let additionalDirectories: [String]
 
     private enum CodingKeys: String, CodingKey {
         case workingDirectoryPath = "cwd"
         case toolNames = "tools"
         case permissionMode
         case sessionID = "session_id"
+        case mcpServers = "mcp_servers"
+        case skillNames = "skills"
+        case slashCommands = "slash_commands"
+        case plugins
+        case additionalDirectories = "additional_directories"
     }
 }
 

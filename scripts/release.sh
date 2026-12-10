@@ -197,6 +197,9 @@ else
 fi
 
 [[ -d "$app_path" ]] || die "no app at $app_path"
+# The bundled skills' licences must ship with them (MIT asks for the notice in all copies).
+bundled_skills_notices_path="$app_path/Contents/Resources/OpenClickyCore_OpenClickyCore.bundle/Contents/Resources/BundledSkills/THIRD_PARTY_NOTICES.md"
+[[ -f "$bundled_skills_notices_path" ]] || die "the app has no bundled skills notices at $bundled_skills_notices_path"
 codesign --verify --deep --strict --verbose=2 "$app_path"
 built_version=$(plutil -extract CFBundleShortVersionString raw "$app_path/Contents/Info.plist")
 built_build_number=$(plutil -extract CFBundleVersion raw "$app_path/Contents/Info.plist")

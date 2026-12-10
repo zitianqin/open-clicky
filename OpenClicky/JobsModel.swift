@@ -130,6 +130,7 @@ final class JobsModel: ObservableObject {
         jobCenter = JobCenter(
             storeRootDirectoryURL: Self.jobsStoreFolderURL,
             agentFolderURL: agentFolderURL,
+            skillsFolderURLs: SkillLibrary.foldersJobsMustNotHold,
             resolveClaudeJobConfiguration: Self.resolveClaudeJobConfiguration,
             anyJobRunningChanged: Self.makeAnyJobRunningChangeHandler(yieldingInto: anyJobRunningChangesContinuation)
         )
@@ -214,7 +215,9 @@ final class JobsModel: ObservableObject {
         modelIdentifier: String,
         autonomyLevel: JobAutonomyLevel
     ) async -> String? {
-        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel)
+        // Skills are off by default, and nothing turns one on until Settings has
+        // a Skills tab, so new jobs get none.
+        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skillsForNewJob: [])
         switch jobDirectiveOutcome {
         case .started:
             return nil

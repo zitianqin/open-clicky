@@ -5,10 +5,13 @@ import Foundation
 //     output/     deliverables
 //     tmp/        the child's TMPDIR
 //     memory.md   the agent's note to itself across turns
+//     skills/     copies of the skills enabled when the job was created, one folder each
+//                 (`JobSkillSnapshot`); absent when there were none
 public struct JobWorkspace: Hashable, Sendable {
     static let outputFolderName = "output"
     static let temporaryFolderName = "tmp"
     static let memoryFileName = "memory.md"
+    static let skillsFolderName = "skills"
 
     public let folderURL: URL
 
@@ -22,6 +25,10 @@ public struct JobWorkspace: Hashable, Sendable {
 
     public var temporaryFolderURL: URL {
         folderURL.appending(path: Self.temporaryFolderName, directoryHint: .isDirectory)
+    }
+
+    var skillsFolderURL: URL {
+        folderURL.appending(path: Self.skillsFolderName, directoryHint: .isDirectory)
     }
 
     public var memoryFileURL: URL {

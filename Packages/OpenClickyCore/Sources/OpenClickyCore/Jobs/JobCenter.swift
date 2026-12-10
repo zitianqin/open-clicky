@@ -139,16 +139,20 @@ public actor JobCenter {
     private static let logger = Logger(subsystem: "com.openclicky.core", category: "JobCenter")
 
     // `storeRootDirectoryURL` (Application Support) must stay outside every folder a
-    // job's CLI may write (see `JobRecord`). `events` has a single consumer.
+    // job's CLI may write (see `JobRecord`), and so must `skillsFolderURLs`, the skills
+    // library's folders (bundled and the user's): a job folder holding any of them is
+    // refused. `events` has a single consumer.
     public init(
         storeRootDirectoryURL: URL,
         agentFolderURL: URL,
+        skillsFolderURLs: [URL],
         resolveClaudeJobConfiguration: @escaping ClaudeJobConfigurationResolver,
         anyJobRunningChanged: @escaping AnyJobRunningChangeHandler
     ) {
         self.init(
             storeRootDirectoryURL: storeRootDirectoryURL,
             agentFolderURL: agentFolderURL,
+            skillsFolderURLs: skillsFolderURLs,
             maximumRunningJobCount: JobRunQueue.maximumConcurrentlyRunningJobCount,
             leftoverProcessTerminator: JobLeftoverProcessTerminator(),
             resolveClaudeJobConfiguration: resolveClaudeJobConfiguration,
@@ -159,6 +163,7 @@ public actor JobCenter {
     init(
         storeRootDirectoryURL: URL,
         agentFolderURL: URL,
+        skillsFolderURLs: [URL] = [],
         maximumRunningJobCount: Int,
         leftoverProcessTerminator: JobLeftoverProcessTerminator,
         resolveClaudeJobConfiguration: @escaping ClaudeJobConfigurationResolver,
@@ -177,7 +182,7 @@ public actor JobCenter {
         self.eventsContinuation = eventsContinuation
         // Yielded on the store's actor before the change returns, so a change is in
         // `events` before anything the center sends after it.
-        store = JobStore(rootDirectoryURL: storeRootDirectoryURL, agentFolderURL: agentFolderURL) { storeChange in
+        store = JobStore(rootDirectoryURL: storeRootDirectoryURL, agentFolderURL: agentFolderURL, skillsFolderURLs: skillsFolderURLs) { storeChange in
             eventsContinuation.yield(.storeChanged(storeChange))
         }
         routineStore = RoutineStore(rootDirectoryURL: storeRootDirectoryURL) { routineStoreChange in
@@ -320,14 +325,16 @@ public actor JobCenter {
 
     // Carries out a chat reply's JOB directive. `chatAgentKind` is the agent the chat
     // turn ran on, `modelIdentifier` the model a new job uses (the chat's saved choice
-    // for Claude Code, empty for the CLI's default) and `autonomyLevel` the setting a new
-    // job is created with; a follow-up keeps the job's own. A refusal is logged; the
-    // caller speaks its `spokenLine`.
+    // for Claude Code, empty for the CLI's default), `autonomyLevel` the setting a new
+    // job is created with and `skillsForNewJob` the enabled skills a new job gets a copy
+    // of; a follow-up keeps the job's own. A refusal is logged; the caller speaks its
+    // `spokenLine`.
     public func handle(
         _ parsedDirective: Result<JobDirective, JobDirectiveRejection>,
         chatAgentKind: AgentKind,
         modelIdentifier: String,
-        autonomyLevel: JobAutonomyLevel
+        autonomyLevel: JobAutonomyLevel,
+        skillsForNewJob: [LibrarySkill]
     ) async -> JobDirectiveOutcome {
         let route = JobDirectiveRouting.route(
             parsedDirective,
@@ -338,7 +345,7 @@ public actor JobCenter {
         let outcome: JobDirectiveOutcome
         switch route {
         case .startNew(let title, let brief):
-            outcome = await startNewJob(jobID: await store.makeNewJobID(), title: title, brief: brief, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel)
+            outcome = await startNewJob(jobID: await store.makeNewJobID(), title: title, brief: brief, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skills: skillsForNewJob)
         case .queueFollowUp(let jobID, let followUpText):
             outcome = await queueFollowUp(followUpText, to: jobID)
         case .cancel(let jobID):
@@ -358,28 +365,41 @@ public actor JobCenter {
     }
 
     // `jobID` comes from `store.makeNewJobID()`. A routine run makes it first, so it can
-    // re-check its routine with no suspension left before the job is created.
-    private func startNewJob(jobID: JobID, title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
+    // re-check its routine with no suspension left before the job is created. A skill that
+    // can't be copied refuses the job rather than starting it without the skill: the user
+    // enabled it, and a job quietly missing it would do the work differently.
+    private func startNewJob(jobID: JobID, title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, skills: [LibrarySkill] = [], routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
         let workspace: JobWorkspace
         do {
             workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: title, inAgentFolder: agentFolderURL)
         } catch {
             return .refused(.couldNotStartJob(detail: error.description))
         }
-        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now, routineRun: routineRun)
+        let attachedSkills: [JobAttachedSkill]
+        do {
+            attachedSkills = try JobSkillSnapshot.copy(skills, into: workspace)
+        } catch {
+            removeUnusedWorkspace(workspace)
+            return .refused(.couldNotStartJob(detail: error.description))
+        }
+        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now, routineRun: routineRun, attachedSkills: attachedSkills)
         do {
             try await store.create(newJobRecord)
         } catch {
-            // The job doesn't exist, so neither should its empty folder.
-            do {
-                try FileManager.default.removeItem(at: workspace.folderURL)
-            } catch let removalError {
-                Self.logger.error("Removing an unused job folder failed: \(removalError.localizedDescription, privacy: .private)")
-            }
+            removeUnusedWorkspace(workspace)
             return .refused(.couldNotStartJob(detail: error.description))
         }
         enqueue(jobID)
         return .started(jobID)
+    }
+
+    // A job that was never created doesn't exist, so neither should its folder.
+    private func removeUnusedWorkspace(_ workspace: JobWorkspace) {
+        do {
+            try FileManager.default.removeItem(at: workspace.folderURL)
+        } catch {
+            Self.logger.error("Removing an unused job folder failed: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     // Resumes the job if its turn is over, then queues the text as its next turn, in one

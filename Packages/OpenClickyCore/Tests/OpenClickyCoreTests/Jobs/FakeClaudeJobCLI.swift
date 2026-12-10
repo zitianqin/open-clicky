@@ -76,8 +76,12 @@ struct FakeClaudeJobCLI {
     // `toolNames` nil reports the tools the session asked for (`requestedToolsPlaceholder`).
     static func initialization(workingDirectoryPath: String, sessionID: String, toolNames: [String]? = nil, permissionMode: String = "acceptEdits") -> String {
         let quotedToolNames = toolNames.map { toolNames in toolNames.map { "\"\($0)\"" }.joined(separator: ",") } ?? requestedToolsPlaceholder
-        return #"{"type":"system","subtype":"init","cwd":"\#(workingDirectoryPath)","session_id":"\#(sessionID)","tools":[\#(quotedToolNames)],"permissionMode":"\#(permissionMode)","model":"claude-haiku-5-5"}"#
+        return #"{"type":"system","subtype":"init","cwd":"\#(workingDirectoryPath)","session_id":"\#(sessionID)","tools":[\#(quotedToolNames)],"permissionMode":"\#(permissionMode)","model":"claude-haiku-5-5",\#(lockedDownInitializationFields)}"#
     }
+
+    // What a locked-down job's init reports besides its tools, as recorded (FINDINGS M2 §13):
+    // no MCP servers, skills, slash commands or extra folders, and built-in plugins only.
+    static let lockedDownInitializationFields = #""mcp_servers":[],"slash_commands":[],"skills":[],"plugins":[{"name":"cc-plugin-agents-md","path":"builtin","source":"cc-plugin-agents-md@builtin"}],"additional_directories":[]"#
 
     static let allExpectedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: .askEachTime).map(\.rawValue)
 

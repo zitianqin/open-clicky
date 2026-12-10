@@ -25,6 +25,9 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
     // The jobs store is inside the job's folder, where the job's agent could edit its
     // own record (see `JobRecord`), so the folder isn't handed out.
     case storeFolderInsideWorkspace(workspacePath: String)
+    // A skills library folder is inside the job's folder, where the job's agent could
+    // rewrite the skills later jobs follow (see `SkillLibrary`).
+    case skillsFolderInsideWorkspace(workspacePath: String, skillsFolderPath: String)
 
     public var description: String {
         switch self {
@@ -52,6 +55,8 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
             return "\(path) doesn't look like this job's folder, so it wasn't deleted"
         case .storeFolderInsideWorkspace(let workspacePath):
             return "The jobs store folder is inside the job folder \(workspacePath), where the agent could edit its own record"
+        case .skillsFolderInsideWorkspace(let workspacePath, let skillsFolderPath):
+            return "The skills folder \(skillsFolderPath) is inside the job folder \(workspacePath), where the agent could rewrite skills"
         }
     }
 }
@@ -76,7 +81,9 @@ public struct JobRecordLoadFailure: Hashable, Sendable {
 //   <rootDirectory>/<job UUID>/job.json
 // next to `RoutineStore`'s routines.json.
 // The app passes `~/Library/Application Support/OpenClicky/Jobs`, which must stay
-// outside every folder a job's CLI may write (see `JobRecord`). Each record is written
+// outside every folder a job's CLI may write (see `JobRecord`), as must the skills
+// library's folders (`skillsFolderURLs`): `workspace(for:)` refuses a job folder holding
+// any of them. Each record is written
 // atomically (a temporary file renamed over the old one), so a crash mid-write leaves
 // the previous version, never half a file.
 //
@@ -100,6 +107,9 @@ public actor JobStore {
 
     private let rootDirectoryURL: URL
     private let agentFolderURL: URL
+    // The skills library's folders (`SkillLibrary`), which, like this store, no job folder
+    // may hold.
+    private let skillsFolderURLs: [URL]
     private let processLivenessChecker: any JobProcessLivenessChecking
     private var recordsByJobID: [JobID: JobRecord] = [:]
     // Jobs whose session a process of this app owns or is about to own.
@@ -112,11 +122,13 @@ public actor JobStore {
     public init(
         rootDirectoryURL: URL,
         agentFolderURL: URL,
+        skillsFolderURLs: [URL] = [],
         processLivenessChecker: any JobProcessLivenessChecking = SystemJobProcessLivenessChecker(),
         publishChange: @escaping ChangePublisher = { _ in }
     ) {
         self.rootDirectoryURL = rootDirectoryURL
         self.agentFolderURL = agentFolderURL
+        self.skillsFolderURLs = skillsFolderURLs
         self.processLivenessChecker = processLivenessChecker
         self.publishChange = publishChange
     }
@@ -462,6 +474,10 @@ public actor JobStore {
         // The invariant that keeps a job from editing its own record (see `JobRecord`).
         guard !Self.isItem(at: rootDirectoryURL, insideFolder: workspaceFolderURL) else {
             throw .storeFolderInsideWorkspace(workspacePath: workspaceFolderURL.path)
+        }
+        // The same for the skills later jobs copy.
+        if let skillsFolderURL = skillsFolderURLs.first(where: { Self.isItem(at: $0, insideFolder: workspaceFolderURL) }) {
+            throw .skillsFolderInsideWorkspace(workspacePath: workspaceFolderURL.path, skillsFolderPath: skillsFolderURL.path)
         }
         return JobWorkspace(folderURL: workspaceFolderURL)
     }
