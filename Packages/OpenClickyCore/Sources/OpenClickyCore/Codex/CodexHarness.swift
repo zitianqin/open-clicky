@@ -651,11 +651,17 @@ actor CodexHarness: AgentHarness {
                 waitingTurns[agentTurnID]?.onTextDelta(textDelta)
             case .completeTurn(let agentTurnID, let answerText):
                 guard let completedTurn = waitingTurns.removeValue(forKey: agentTurnID) else { continue }
+                // The conversation number is recorded when the turn is sent, and only a
+                // sent turn can complete, so a missing one is a harness bug. The answer is
+                // still returned, but not remembered: it can't be told which conversation
+                // it belongs to.
                 if let sentInConversationNumber = completedTurn.sentInConversationNumber {
                     conversationMemory.rememberExchange(
                         AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText),
                         sentInConversationNumber: sentInConversationNumber
                     )
+                } else {
+                    Self.logger.fault("A Codex turn completed without having been sent; its answer is not remembered")
                 }
                 completedTurn.continuation.resume(returning: answerText)
             case .resolveTurnWithoutResult(let agentTurnID, let resolution):

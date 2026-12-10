@@ -442,11 +442,16 @@ actor ClaudeCodeHarness: AgentHarness {
             return
         }
         let answerText = turnResult.resultText ?? completedTurn.streamedText
+        // `startTurn` records the conversation number when it sends a turn, and only a
+        // sent turn can complete, so a missing one is a harness bug. The answer is still
+        // returned, but not remembered: it can't be told which conversation it belongs to.
         if let sentInConversationNumber = completedTurn.sentInConversationNumber {
             conversationMemory.rememberExchange(
                 AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText),
                 sentInConversationNumber: sentInConversationNumber
             )
+        } else {
+            Self.logger.fault("A Claude Code turn completed without having been sent; its answer is not remembered")
         }
         completedTurn.continuation.resume(returning: answerText)
     }
