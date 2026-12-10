@@ -29,10 +29,11 @@ public struct InstalledSpeechVoice: Equatable, Sendable {
 public enum SpeechVoiceSelection {
     /// Voices that speak the listening language, without novelty voices and
     /// without duplicates (macOS lists some voices twice, in different
-    /// compression sizes). If any of them is for the listening locale's own
-    /// region, only those are offered, so a Hong Kong listener isn't offered
-    /// mainland voices; otherwise all of them are. Best quality first, then
-    /// by name and language.
+    /// compression sizes). The listening locale's own region comes first,
+    /// then best quality, then name and language, so the first voice (the
+    /// default until the user picks one) is the best one for their region
+    /// when there is one: an Australian listener hears an Australian voice by
+    /// default but can still pick a US or UK one.
     ///
     /// A voice speaks the listening language when its language code is the
     /// same, or when Foundation's locale data (CLDR) gives the two languages,
@@ -63,13 +64,15 @@ public enum SpeechVoiceSelection {
             voicesSpeakingTheListeningLanguage.append(installedVoice)
         }
 
-        let voicesForTheListeningRegion = voicesSpeakingTheListeningLanguage.filter { voice in
+        func isForTheListeningRegion(_ voice: InstalledSpeechVoice) -> Bool {
             listeningLanguageInRegion.region != nil
                 && languageInRegion(of: Locale(identifier: voice.languageIdentifier)).region == listeningLanguageInRegion.region
         }
-        let offeredVoices = voicesForTheListeningRegion.isEmpty ? voicesSpeakingTheListeningLanguage : voicesForTheListeningRegion
 
-        return offeredVoices.sorted { first, second in
+        return voicesSpeakingTheListeningLanguage.sorted { first, second in
+            if isForTheListeningRegion(first) != isForTheListeningRegion(second) {
+                return isForTheListeningRegion(first)
+            }
             if first.qualityRank != second.qualityRank {
                 return first.qualityRank > second.qualityRank
             }

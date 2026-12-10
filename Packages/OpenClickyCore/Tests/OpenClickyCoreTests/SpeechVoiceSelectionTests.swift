@@ -21,9 +21,15 @@ struct SpeechVoiceSelectionTests {
     private static let installedVoices = [karenAustralia, samanthaUnitedStates, danielUnitedKingdom, zarvox, thomasFrance, amelieCanada]
     private static let installedChineseVoices = [sinjiHongKongCantonese, tingtingChinaMainland, meijiaTaiwan]
 
-    @Test func aListenerIsOfferedOnlyTheVoicesForTheirOwnRegionWhenThereAreAny() {
+    /// The first voice offered is the default until the user picks one.
+    @Test func anAustralianListenerIsOfferedEveryEnglishVoiceWithTheAustralianOneFirst() {
+        let offeredVoices = SpeechVoiceSelection.voicesForListeningLocale(Locale(identifier: "en-AU"), from: Self.installedVoices)
+        #expect(offeredVoices == [Self.karenAustralia, Self.danielUnitedKingdom, Self.samanthaUnitedStates])
+    }
+
+    @Test func theListeningRegionComesBeforeABetterVoiceFromAnotherRegion() {
         let offeredVoices = SpeechVoiceSelection.voicesForListeningLocale(Locale(identifier: "fr-FR"), from: Self.installedVoices)
-        #expect(offeredVoices == [Self.thomasFrance])
+        #expect(offeredVoices == [Self.thomasFrance, Self.amelieCanada])
     }
 
     @Test func withNoVoiceForTheListeningRegionEveryVoiceForTheLanguageIsOfferedBestFirstWithoutNoveltyVoices() {
@@ -32,19 +38,14 @@ struct SpeechVoiceSelectionTests {
     }
 
     /// The recognizer calls Cantonese `zh-HK`; the Cantonese voice is `yue-HK`.
-    @Test func aHongKongChineseListenerIsOfferedTheCantoneseVoiceNotMandarinOnes() {
+    @Test func aHongKongChineseListenerIsOfferedTheCantoneseVoiceFirstThenTheMandarinOnes() {
         let offeredVoices = SpeechVoiceSelection.voicesForListeningLocale(Locale(identifier: "zh-HK"), from: Self.installedChineseVoices)
-        #expect(offeredVoices == [Self.sinjiHongKongCantonese])
-    }
-
-    @Test func aHongKongChineseListenerWithoutTheCantoneseVoiceIsOfferedTheOtherChineseVoices() {
-        let offeredVoices = SpeechVoiceSelection.voicesForListeningLocale(Locale(identifier: "zh-HK"), from: [Self.tingtingChinaMainland, Self.meijiaTaiwan])
-        #expect(offeredVoices == [Self.tingtingChinaMainland, Self.meijiaTaiwan])
+        #expect(offeredVoices == [Self.sinjiHongKongCantonese, Self.tingtingChinaMainland, Self.meijiaTaiwan])
     }
 
     @Test func aMainlandChineseListenerIsNotOfferedTheCantoneseVoice() {
         let offeredVoices = SpeechVoiceSelection.voicesForListeningLocale(Locale(identifier: "zh-CN"), from: Self.installedChineseVoices)
-        #expect(offeredVoices == [Self.tingtingChinaMainland])
+        #expect(offeredVoices == [Self.tingtingChinaMainland, Self.meijiaTaiwan])
     }
 
     /// Sharing a region doesn't make another language's voice speak yours.

@@ -494,10 +494,6 @@ private struct CustomWordsSettingsRow: View {
 
     @State private var newCustomWordText = ""
 
-    /// The chips' full height, measured, so the scroll view around them is
-    /// only as tall as they are until it reaches its cap.
-    @State private var customWordChipsContentHeight: CGFloat = 0
-
     /// Room for a typical name or term without crowding the row's title.
     private static let newCustomWordFieldWidth: CGFloat = 150
 
@@ -560,14 +556,16 @@ private struct CustomWordsSettingsRow: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .onGeometryChange(for: CGFloat.self) { geometry in
-                        geometry.size.height
-                    } action: { newCustomWordChipsContentHeight in
-                        customWordChipsContentHeight = newCustomWordChipsContentHeight
-                    }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(customWordChipsContentHeight, Self.customWordChipsMaximumHeight))
+                // The scroll view's ideal height is its content's, so asking
+                // for that ideal (fixedSize) under the cap makes it exactly
+                // as tall as the chips, up to four lines, from the first
+                // layout pass: no measuring, no resize. The other order
+                // (fixedSize inside the cap) was measured to overflow the
+                // cap instead of scrolling.
+                .frame(maxHeight: Self.customWordChipsMaximumHeight)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, SettingsRowLayout.hintLeadingInset)
                 .padding(.bottom, 6)
             }

@@ -66,9 +66,8 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// Speaker row; cleared once speech plays again.
     @Published private(set) var speechPlaybackFailureExplanation: String?
 
-    /// Installed voices for the language push-to-talk listens in (only its
-    /// own region's voices when there are any), best quality first; see
-    /// `SpeechVoiceSelection`. Novelty voices (Bubbles, Zarvox…) are left out. Refreshed when macOS reports that
+    /// Installed voices for the language push-to-talk listens in, its own
+    /// region's first, then best quality first; see `SpeechVoiceSelection`. Novelty voices (Bubbles, Zarvox…) are left out. Refreshed when macOS reports that
     /// voices were installed or removed, and when the listening language
     /// changes.
     @Published private(set) var availableVoiceOptions: [VoiceOption] = []
@@ -79,7 +78,8 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     @Published private var userChosenVoiceIdentifier: String? = UserDefaults.standard.string(forKey: chosenVoiceIdentifierUserDefaultsKey)
 
     /// The voice answers are spoken with: the user's choice while it's
-    /// offered, otherwise the highest-quality offered voice. A choice that
+    /// offered, otherwise the first offered voice (the best one for the
+    /// listening region when it has one). A choice that
     /// isn't offered is kept rather than cleared, so a user who picked an
     /// English voice, switched to French and back gets their English voice
     /// again without picking it twice.
