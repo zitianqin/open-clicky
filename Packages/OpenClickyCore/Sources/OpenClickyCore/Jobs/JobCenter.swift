@@ -2,11 +2,13 @@ import Darwin
 import Foundation
 import os
 
-// What `JobCenter` tells the app, for its cards and panel, in one stream in the order it
-// happened: at launch the loaded records come before `.available`. One consumer.
+// What `JobCenter` tells the app, for its cards and panel, in one stream. Record changes
+// and the center's own events keep the order they happened in (at launch the loaded
+// records come before `.available`); a session's activity lines are forwarded from its own
+// task, so the last one can arrive after the change that finished the job. One consumer.
 public enum JobCenterEvent: Hashable, Sendable {
     case availabilityChanged(JobsAvailability)
-    // The store's changes, in the order they were made (see `JobStore.changes`): the only
+    // The store's changes, in the order they were made (see `JobStore.publishChange`): the only
     // source of the records the app shows.
     case storeChanged(JobStoreChange)
     // Record folders that couldn't be read at launch; shown as error rows.
