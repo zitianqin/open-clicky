@@ -161,6 +161,10 @@ struct JobCardPresentationTests {
         #expect(JobApprovalCardText.unambiguousHost(of: "https://2130706433/") == nil)
         #expect(JobApprovalCardText.unambiguousHost(of: "https://0177.0.0.1/") == nil)
         #expect(JobApprovalCardText.unambiguousHost(of: "https://cafe.be/") == "cafe.be")
+        // Fullwidth `0x7f.1`, percent-encoded: WHATWG folds it to ASCII and reaches 127.0.0.1.
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://%EF%BC%90%EF%BD%98%EF%BC%97%EF%BD%86.%EF%BC%91/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://pay%C2%ADpal.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://en.wikipedia.org/wiki/Caf%C3%A9") == "en.wikipedia.org")
     }
 
     // A dismissed card comes back when the job needs the user again: an approval, the

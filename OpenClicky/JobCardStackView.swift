@@ -395,10 +395,6 @@ private struct JobCardCappedScrollView<Content: View>: View {
             content
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // The stack hides its own scroll bar, and that reaches every scroll view
-        // inside it; these boxes keep theirs, so a long brief or approval input
-        // shows there is more below before anyone answers it.
-        .scrollIndicators(.automatic)
         .frame(maxHeight: JobCardView.maximumScrollingTextHeight)
         .fixedSize(horizontal: false, vertical: true)
     }
