@@ -945,6 +945,11 @@ private struct SpeechCaptionView: View {
                                 captionTextView(captionText)
                                     .id(Self.captionTextScrollIdentifier)
                             }
+                            // The overlay ignores the mouse, so a scroll bar
+                            // (shown when "Show scroll bars" is Always, or a
+                            // mouse is attached) would do nothing and narrow
+                            // the text against the sizing copy.
+                            .scrollIndicators(.never)
                             // Opens at the bottom when the text first overflows,
                             // and keeps the bottom in view as it grows (measured
                             // on macOS 27).

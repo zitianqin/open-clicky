@@ -229,6 +229,13 @@ final class CompanionManager: ObservableObject {
             // The run's welcome and demo have no cursor to play on once the
             // overlay is gone.
             cancelOnboardingSequence()
+            // A silent answer is shown only in the overlay; hiding it now
+            // would leave the answer, and its later sentences, shown nowhere.
+            // Transient mode keeps the overlay while it is up and fades it
+            // once it is dismissed (`bindSilentAnswerState`).
+            if answerSpeechRouter.silentAnswerText != nil {
+                return
+            }
             overlayWindowManager.hideOverlay()
             isOverlayVisible = false
         }
