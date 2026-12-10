@@ -1119,10 +1119,6 @@ final class CompanionManager: ObservableObject {
     """
     }
 
-    /// How the Claude Code chat starts, continues and cancels background
-    /// jobs, and what jobs can and can't do, in the persona's voice. The
-    /// tags follow `AgentReplyStreamParser`'s grammar; the jobs block is
-    /// `JobRecallBlock`, sent with each turn.
     /// Every Mac apps group with what a job can do with it, from `MacToolGroup`, so the
     /// prompt can't fall behind the groups the helper offers.
     private static let macAppGroupsPromptDescription = MacToolGroup.allCases
@@ -1131,6 +1127,10 @@ final class CompanionManager: ObservableObject {
     /// The apps field's value in the prompt's example: the first two groups.
     private static let macAppGroupsPromptExample = MacToolGroup.allCases.prefix(2).map(\.rawValue).joined(separator: ",")
 
+    /// How the Claude Code chat starts, continues and cancels background
+    /// jobs, and what jobs can and can't do, in the persona's voice. The
+    /// tags follow `AgentReplyStreamParser`'s grammar; the jobs block is
+    /// `JobRecallBlock`, sent with each turn.
     private static let backgroundJobsPrompt = """
     background jobs:
     you can hand bigger work to a background job: a separate claude code session that works on its own, in a new folder, while you keep talking with the user. start one only when the user asked for it in this turn, for work that needs files, web research or several steps, like writing a document, comparing options or summarising several pages. never start one for something you can answer out loud now, or to explain what's on their screen.
