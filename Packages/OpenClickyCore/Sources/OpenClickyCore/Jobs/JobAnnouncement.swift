@@ -1,0 +1,211 @@
+import Foundation
+
+// What OpenClicky tells the user when a background job moves on by itself: a short
+// sound, then one spoken line. Decided here from the record before and after a change,
+// so the rules are tested without audio; the app's `JobAnnouncer` plays them.
+//
+// Only live changes announce. The records loaded at launch and launch recovery's own
+// changes (a job that was working marked interrupted, one being cancelled marked
+// cancelled) are history the user already lived through, so the caller says whether
+// launch recovery is over and nothing is announced before then.
+public struct JobAnnouncement: Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        // A turn began: the job's agent accepted it (starting → running). A resumed job
+        // or a follow-up starts a turn too, and gets the same line.
+        case started
+        // The job asked for an approval it doesn't already have on the card.
+        case needsYou
+        case done
+        case failed
+        // The user cancelled the job, so only the close sound plays: they know.
+        case stoppedByUser
+    }
+
+    public let kind: Kind
+    public let jobID: JobID
+    // Nil when the kind has no line (`stoppedByUser`).
+    public let spokenLine: String?
+
+    public init(kind: Kind, jobID: JobID, spokenLine: String?) {
+        self.kind = kind
+        self.jobID = jobID
+        self.spokenLine = spokenLine
+    }
+
+    // Whether this announcement reports how a turn ended. An ending stays true until the
+    // job ends again, so a queued one outlives news about a later turn starting.
+    var reportsTurnEnding: Bool {
+        switch kind {
+        case .done, .failed, .stoppedByUser:
+            return true
+        case .started, .needsYou:
+            return false
+        }
+    }
+
+    // The announcement for one record change, or nil when the change isn't news.
+    // `previousJobRecord` is the record as the app last had it (nil for a job it hasn't
+    // seen yet); `isLaunchRecoveryOver` is false for every change up to launch
+    // recovery's end (see the type's comment). A job interrupted by OpenClicky quitting
+    // is never announced: OpenClicky is the one going away.
+    public static func forTransition(
+        from previousJobRecord: JobRecord?,
+        to changedJobRecord: JobRecord,
+        isLaunchRecoveryOver: Bool
+    ) -> JobAnnouncement? {
+        guard isLaunchRecoveryOver else { return nil }
+        let previousLifecycleState = previousJobRecord?.lifecycleState
+        let spokenTitle = JobAnnouncementSpokenTitle(jobTitle: changedJobRecord.title)
+
+        switch changedJobRecord.lifecycleState {
+        case .running:
+            // Only a turn starting; coming back from needsYou (approvals answered) isn't news.
+            guard previousLifecycleState == .starting else { return nil }
+            return JobAnnouncement(kind: .started, jobID: changedJobRecord.id, spokenLine: "Started \(spokenTitle.midSentence).")
+
+        case .needsYou(let pendingApprovalRequests):
+            let previouslyPendingRequestIDs: Set<String>
+            if case .needsYou(let previouslyPendingApprovalRequests)? = previousLifecycleState {
+                previouslyPendingRequestIDs = Set(previouslyPendingApprovalRequests.map(\.requestID))
+            } else {
+                previouslyPendingRequestIDs = []
+            }
+            // Answering one of several requests leaves the rest, which were already news.
+            guard pendingApprovalRequests.contains(where: { !previouslyPendingRequestIDs.contains($0.requestID) }) else { return nil }
+            return JobAnnouncement(kind: .needsYou, jobID: changedJobRecord.id, spokenLine: "\(spokenTitle.atSentenceStart) needs you.")
+
+        case .finished(let outcome):
+            // A finished job still changes (Dismiss, a late usage update); only the
+            // change that finished it is news.
+            if case .finished? = previousLifecycleState { return nil }
+            switch outcome {
+            case .completed:
+                return JobAnnouncement(
+                    kind: .done,
+                    jobID: changedJobRecord.id,
+                    spokenLine: doneLine(spokenTitle: spokenTitle, finalMessage: changedJobRecord.latestFinalMessage)
+                )
+            case .failed(let failureReason):
+                return JobAnnouncement(
+                    kind: .failed,
+                    jobID: changedJobRecord.id,
+                    spokenLine: "\(spokenTitle.atSentenceStart) stopped: \(spokenShortReason(for: failureReason))."
+                )
+            case .cancelled:
+                return JobAnnouncement(kind: .stoppedByUser, jobID: changedJobRecord.id, spokenLine: nil)
+            case .interrupted:
+                return nil
+            }
+
+        case .queued, .starting, .cancelling:
+            return nil
+        }
+    }
+
+    // "“Title” is done." then the agent's own spoken summary, when it gave one. The
+    // summary goes through the same stripper as the title, so it can't carry a tag.
+    private static func doneLine(spokenTitle: JobAnnouncementSpokenTitle, finalMessage: JobFinalMessage?) -> String {
+        let doneSentence = "\(spokenTitle.atSentenceStart) is done."
+        guard let finalMessage else { return doneSentence }
+        let spokenSummary = JobAnnouncementSpokenTitle.collapsingWhitespace(JobRecallBlock.removingDirectiveTags(from: finalMessage.spokenSummary))
+        guard !spokenSummary.isEmpty else { return doneSentence }
+        return "\(doneSentence) \(spokenSummary)"
+    }
+
+    // A few words for the spoken line; the card shows the full reason. The details
+    // (a CLI's error text, a path) are left out: they read badly aloud.
+    static func spokenShortReason(for failureReason: JobFailureReason) -> String {
+        switch failureReason {
+        case .couldNotStart:
+            return "the agent couldn't start"
+        case .agentReportedError:
+            return "the agent reported an error"
+        case .processExitedUnexpectedly:
+            return "the agent quit unexpectedly"
+        case .agentConversationNotFound:
+            return "the agent lost its conversation"
+        case .recordSaveFailed:
+            return "OpenClicky couldn't save it"
+        case .workspaceFolderMissing:
+            return "its folder is gone"
+        }
+    }
+}
+
+// A job's title as it is spoken: tag-stripped (by `JobRecallBlock.removingDirectiveTags`,
+// the one stripper for quoted text), whitespace collapsed to single spaces, in curly
+// quotes; "a job" when nothing is left.
+struct JobAnnouncementSpokenTitle {
+    let midSentence: String
+    let atSentenceStart: String
+
+    init(jobTitle: String) {
+        let cleanedTitle = Self.collapsingWhitespace(JobRecallBlock.removingDirectiveTags(from: jobTitle))
+        if cleanedTitle.isEmpty {
+            midSentence = "a job"
+            atSentenceStart = "A job"
+        } else {
+            midSentence = "“\(cleanedTitle)”"
+            atSentenceStart = midSentence
+        }
+    }
+
+    // Line breaks and runs of spaces read as pauses or nothing; one space each.
+    static func collapsingWhitespace(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
+
+// The announcements waiting to be played, oldest first. The app plays one at a time and
+// holds the rest while the user is talking or a chat answer is being said, so by the
+// time one plays it may be out of date; this keeps only what is still news.
+//
+// A newer announcement for a job replaces that job's waiting ones that it makes stale,
+// and joins the end of the queue:
+// - a waiting `started` or `needsYou` is about a moment that has passed once anything
+//   newer happens to the job (a done or failed drops the started, an approval
+//   answered and a finish drop the needs-you);
+// - a waiting ending (`done`, `failed`, `stoppedByUser`) stays true until the job ends
+//   again, so only a newer ending replaces it; a later turn's `started` or `needsYou`
+//   waits behind it, so the user hears how the earlier turn went first.
+public struct JobAnnouncementQueue: Sendable {
+    public private(set) var waitingAnnouncements: [JobAnnouncement] = []
+
+    public init() {}
+
+    public var isEmpty: Bool {
+        waitingAnnouncements.isEmpty
+    }
+
+    public mutating func add(_ newAnnouncement: JobAnnouncement) {
+        waitingAnnouncements.removeAll { waitingAnnouncement in
+            Self.does(newAnnouncement, makeStale: waitingAnnouncement)
+        }
+        waitingAnnouncements.append(newAnnouncement)
+    }
+
+    // The oldest waiting announcement, taken off the queue.
+    public mutating func takeNext() -> JobAnnouncement? {
+        guard !waitingAnnouncements.isEmpty else { return nil }
+        return waitingAnnouncements.removeFirst()
+    }
+
+    // Returns an announcement that was taken but not said (a push-to-talk press cut its
+    // sound short) to the front, so it plays first once the user is done, unless a
+    // newer announcement for the job that arrived meanwhile has made it stale.
+    public mutating func putBackAtFront(_ unsaidAnnouncement: JobAnnouncement) {
+        let isStale = waitingAnnouncements.contains { waitingAnnouncement in
+            Self.does(waitingAnnouncement, makeStale: unsaidAnnouncement)
+        }
+        guard !isStale else { return }
+        waitingAnnouncements.insert(unsaidAnnouncement, at: 0)
+    }
+
+    private static func does(_ newerAnnouncement: JobAnnouncement, makeStale olderAnnouncement: JobAnnouncement) -> Bool {
+        guard newerAnnouncement.jobID == olderAnnouncement.jobID else { return false }
+        if olderAnnouncement.reportsTurnEnding {
+            return newerAnnouncement.reportsTurnEnding
+        }
+        return true
+    }
+}
