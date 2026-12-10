@@ -1,0 +1,194 @@
+import Foundation
+
+// A wall-clock time of day for a routine's runs, in the user's calendar and time zone at
+// planning time (not stored with a zone: "8:00" means 8:00 wherever the Mac is).
+// Validated on creation and on decoding, so an edited routines.json can't hold a time
+// the calendar would have to guess at.
+public struct RoutineTimeOfDay: Codable, Hashable, Sendable {
+    static let hoursInDay = 0...23
+    static let minutesInHour = 0...59
+
+    public let hour: Int
+    public let minute: Int
+
+    public init?(hour: Int, minute: Int) {
+        guard Self.hoursInDay.contains(hour), Self.minutesInHour.contains(minute) else {
+            return nil
+        }
+        self.hour = hour
+        self.minute = minute
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case hour
+        case minute
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedHour = try container.decode(Int.self, forKey: .hour)
+        let decodedMinute = try container.decode(Int.self, forKey: .minute)
+        guard let validTimeOfDay = RoutineTimeOfDay(hour: decodedHour, minute: decodedMinute) else {
+            throw DecodingError.dataCorruptedError(forKey: .hour, in: container, debugDescription: "\(decodedHour):\(decodedMinute) isn't a time of day")
+        }
+        self = validTimeOfDay
+    }
+}
+
+// How many hours apart an "every N hours" routine runs. Validated like
+// `RoutineTimeOfDay`, so no stored value can make the schedule run more often than the
+// cap or never.
+public struct RoutineHourInterval: Codable, Hashable, Sendable {
+    // At least an hour apart: the frequency cap, so a routine can't turn into a stream of
+    // paid runs. At most a day: anything longer is a daily routine.
+    static let allowedHours = 1...24
+
+    public let hours: Int
+
+    public init?(hours: Int) {
+        guard Self.allowedHours.contains(hours) else {
+            return nil
+        }
+        self.hours = hours
+    }
+
+    var timeInterval: TimeInterval {
+        TimeInterval(hours) * RoutineSchedule.secondsPerHour
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let decodedHours = try decoder.singleValueContainer().decode(Int.self)
+        guard let validInterval = RoutineHourInterval(hours: decodedHours) else {
+            throw DecodingError.dataCorrupted(DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Every \(decodedHours) hours isn't an allowed interval"))
+        }
+        self = validInterval
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var singleValueContainer = encoder.singleValueContainer()
+        try singleValueContainer.encode(hours)
+    }
+}
+
+// When a routine runs. Three forms only; the chat agent writes them as directive text
+// (`daily 08:00`, `weekdays 08:00`, `every 3h`) and anything else is rejected, never
+// guessed at.
+public enum RoutineSchedule: Codable, Hashable, Sendable {
+    case daily(at: RoutineTimeOfDay)
+    // The days the user's calendar doesn't count as weekend (`Calendar.isDateInWeekend`,
+    // from its locale), so a Friday–Saturday weekend skips Friday and Saturday.
+    case weekdays(at: RoutineTimeOfDay)
+    // Anchored to an occurrence (the last consumed one, else the routine's creation),
+    // counted in elapsed hours, so a daylight-saving change never shortens or doubles an
+    // interval.
+    case everyHours(RoutineHourInterval)
+
+    static let secondsPerHour: TimeInterval = 60 * 60
+
+    // Half of a day, the interval of a daily routine: an 8:00 run missed while the Mac
+    // slept still runs at 9:30, but not at 23:00, when it's closer to the next one than
+    // to its own. Weekdays use the same window (plan Revision 1): a Friday run missed
+    // until Monday is far past it either way.
+    static let catchUpWindowForTimeOfDaySchedules: TimeInterval = 12 * secondsPerHour
+
+    // A week holds at least one weekday in every calendar that has weekdays at all, so
+    // looking a week ahead finds the next one; a calendar that counts every day as
+    // weekend has none, and the routine never runs rather than running on a weekend.
+    static let maximumDaysSearchedForNextWeekday = 7
+
+    // How long after a missed occurrence a single catch-up run may still start: half the
+    // interval, so a late run is always closer to its own occurrence than to the next.
+    public var catchUpWindow: TimeInterval {
+        switch self {
+        case .daily, .weekdays:
+            return Self.catchUpWindowForTimeOfDaySchedules
+        case .everyHours(let hourInterval):
+            return hourInterval.timeInterval / 2
+        }
+    }
+
+    // The first occurrence strictly after `date`, or nil if the calendar has none (no
+    // weekday at all). `intervalAnchor` is only read by `everyHours`: the occurrence the
+    // interval counts from. Daylight saving: a time that doesn't exist that day (the
+    // spring-forward gap) runs at the next time that does, and a time that happens twice
+    // (fall back) runs at the first, so each day has exactly one occurrence.
+    public func nextOccurrence(after date: Date, intervalAnchor: Date, calendar: Calendar) -> Date? {
+        switch self {
+        case .daily(let timeOfDay):
+            return Self.nextDate(after: date, at: timeOfDay, calendar: calendar)
+        case .weekdays(let timeOfDay):
+            var searchStartDate = date
+            for _ in 0..<Self.maximumDaysSearchedForNextWeekday {
+                guard let candidateDate = Self.nextDate(after: searchStartDate, at: timeOfDay, calendar: calendar) else {
+                    return nil
+                }
+                if !calendar.isDateInWeekend(candidateDate) {
+                    return candidateDate
+                }
+                searchStartDate = candidateDate
+            }
+            return nil
+        case .everyHours(let hourInterval):
+            let intervalLength = hourInterval.timeInterval
+            let intervalsSinceAnchor = ((date.timeIntervalSince(intervalAnchor)) / intervalLength).rounded(.down)
+            return intervalAnchor.addingTimeInterval((intervalsSinceAnchor + 1) * intervalLength)
+        }
+    }
+
+    private static func nextDate(after date: Date, at timeOfDay: RoutineTimeOfDay, calendar: Calendar) -> Date? {
+        calendar.nextDate(
+            after: date,
+            matching: DateComponents(hour: timeOfDay.hour, minute: timeOfDay.minute, second: 0),
+            matchingPolicy: .nextTime,
+            repeatedTimePolicy: .first,
+            direction: .forward
+        )
+    }
+
+    // MARK: Directive text
+
+    // The form the chat agent writes and the recall block quotes. Round-trips through
+    // `init?(directiveText:)`.
+    public var directiveText: String {
+        switch self {
+        case .daily(let timeOfDay):
+            return "daily " + Self.directiveText(of: timeOfDay)
+        case .weekdays(let timeOfDay):
+            return "weekdays " + Self.directiveText(of: timeOfDay)
+        case .everyHours(let hourInterval):
+            return "every \(hourInterval.hours)h"
+        }
+    }
+
+    // Reads `daily HH:MM`, `weekdays HH:MM` (24-hour, two digits each) or `every Nh`
+    // (1 to 24). Letter case and the whitespace around it are ignored, since the agent may
+    // change them; any other spelling, an out-of-range time or interval, or extra words
+    // return nil.
+    public init?(directiveText: String) {
+        let trimmedDirectiveText = directiveText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let timeOfDayPattern = /(daily|weekdays) ([0-9]{2}):([0-9]{2})/.ignoresCase()
+        let hourIntervalPattern = /every ([0-9]{1,2})h/.ignoresCase()
+        if let timeOfDayMatch = trimmedDirectiveText.wholeMatch(of: timeOfDayPattern) {
+            guard let hour = Int(timeOfDayMatch.output.2),
+                  let minute = Int(timeOfDayMatch.output.3),
+                  let timeOfDay = RoutineTimeOfDay(hour: hour, minute: minute) else {
+                return nil
+            }
+            self = timeOfDayMatch.output.1.lowercased() == "daily" ? .daily(at: timeOfDay) : .weekdays(at: timeOfDay)
+            return
+        }
+        if let hourIntervalMatch = trimmedDirectiveText.wholeMatch(of: hourIntervalPattern) {
+            guard let hours = Int(hourIntervalMatch.output.1),
+                  let hourInterval = RoutineHourInterval(hours: hours) else {
+                return nil
+            }
+            self = .everyHours(hourInterval)
+            return
+        }
+        return nil
+    }
+
+    private static func directiveText(of timeOfDay: RoutineTimeOfDay) -> String {
+        String(format: "%02d:%02d", timeOfDay.hour, timeOfDay.minute)
+    }
+}

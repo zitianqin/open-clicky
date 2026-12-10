@@ -182,6 +182,10 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // and the card has shown. Read as `askEachTime` from a record saved before levels
     // existed.
     public let autonomyLevel: JobAutonomyLevel
+    // The routine that started this job and for which occurrence; nil for the user's own
+    // jobs and for every record saved before routines existed. Only its first-turn
+    // outcome ever changes (`setLifecycleState`).
+    public private(set) var routineRun: JobRoutineRun?
     public private(set) var lifecycleState: JobLifecycleState
     public let createdAt: Date
     public private(set) var updatedAt: Date
@@ -237,7 +241,8 @@ public struct JobRecord: Codable, Hashable, Sendable {
         agentKind: JobAgentKind,
         modelIdentifier: String,
         autonomyLevel: JobAutonomyLevel,
-        createdAt: Date
+        createdAt: Date,
+        routineRun: JobRoutineRun? = nil
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.id = id
@@ -246,6 +251,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.agentKind = agentKind
         self.modelIdentifier = modelIdentifier
         self.autonomyLevel = autonomyLevel
+        self.routineRun = routineRun
         lifecycleState = .queued
         self.createdAt = createdAt
         updatedAt = createdAt
@@ -340,8 +346,13 @@ public struct JobRecord: Codable, Hashable, Sendable {
             unansweredTurn = leavingTurn
             turnInProgress = leavingTurn
         }
-        if case .finished = newLifecycleState {
+        if case .finished(let outcome) = newLifecycleState {
             turnInProgress = nil
+            // The first finish is the first turn's: every later turn starts from a finished
+            // job (`resumeRequested`), so this is set once and never overwritten.
+            if routineRun != nil, routineRun?.firstTurnOutcome == nil {
+                routineRun?.firstTurnOutcome = outcome
+            }
         }
         if newLifecycleState == .queued, previousLifecycleState != .queued, pendingTurn == nil {
             pendingTurn = unansweredTurn ?? .continueWhereItStopped
@@ -368,6 +379,8 @@ extension JobRecord {
         modelIdentifier = try container.decode(String.self, forKey: .modelIdentifier)
         // Added with the autonomy setting. Records from before it ran every job asking.
         autonomyLevel = try container.decodeIfPresent(JobAutonomyLevel.self, forKey: .autonomyLevel) ?? .askEachTime
+        // Added with routines. Every job before them was the user's own.
+        routineRun = try container.decodeIfPresent(JobRoutineRun.self, forKey: .routineRun)
         lifecycleState = try container.decode(JobLifecycleState.self, forKey: .lifecycleState)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)

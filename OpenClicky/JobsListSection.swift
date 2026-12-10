@@ -15,7 +15,7 @@ struct JobsListSection: View {
     @ObservedObject var agentSetupManager: AgentSetupManager
 
     /// Enough to reach the jobs the card stack is hiding without the panel
-    /// growing past a laptop screen.
+    /// growing past a laptop screen. Counts only each routine's latest run.
     private static let maximumListedJobCount = 8
 
     var body: some View {
@@ -41,7 +41,7 @@ struct JobsListSection: View {
                         .padding(.bottom, 4)
                 }
 
-                ForEach(jobsModel.jobRecordsMostRecentFirst.prefix(Self.maximumListedJobCount), id: \.id) { jobRecord in
+                ForEach(RoutineRunHistory.keepingOnlyLatestRunPerRoutine(jobsModel.jobRecordsMostRecentFirst).prefix(Self.maximumListedJobCount), id: \.id) { jobRecord in
                     JobsListRow(
                         jobCardPresentation: JobCardPresentation(jobRecord: jobRecord),
                         showCard: { jobsModel.showCard(of: jobRecord.id) },
