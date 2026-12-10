@@ -9,13 +9,15 @@
 
 import AppKit
 import Combine
+import OpenClickyCore
 import SwiftUI
 
 class OverlayWindow: NSWindow {
-    init(screen: NSScreen) {
-        // Create window covering entire screen
+    /// Covers exactly `screenFrame`, one screen's frame in AppKit's global
+    /// coordinates.
+    init(screenFrame: CGRect) {
         super.init(
-            contentRect: screen.frame,
+            contentRect: screenFrame,
             styleMask: .borderless,
             backing: .buffered,
             defer: false
@@ -34,12 +36,7 @@ class OverlayWindow: NSWindow {
         self.hidesOnDeactivate = false
 
         // Cover the entire screen
-        self.setFrame(screen.frame, display: true)
-
-        // Make sure it's on the right screen
-        if let screenForWindow = NSScreen.screens.first(where: { $0.frame == screen.frame }) {
-            self.setFrameOrigin(screenForWindow.frame.origin)
-        }
+        self.setFrame(screenFrame, display: true)
     }
 
     // Prevent window from becoming key (no focus stealing)
@@ -1044,7 +1041,21 @@ private struct BlueCursorSpinnerView: View {
 // buddy seamlessly follows the cursor across multiple monitors.
 @MainActor
 class OverlayWindowManager {
-    private var overlayWindows: [OverlayWindow] = []
+    /// One overlay window and the screen it was built for. The window's view
+    /// maps every point with that frame, so the window is only ever kept for
+    /// the same display at the same frame.
+    private struct ScreenOverlayWindow {
+        let overlayScreen: OverlayScreen
+        let window: OverlayWindow
+    }
+
+    private var screenOverlayWindows: [ScreenOverlayWindow] = []
+    /// Set while the overlay is shown, from `showOverlay` until `hideOverlay`
+    /// or `fadeOutAndHideOverlay`. Kept apart from the window list because the
+    /// overlay can be shown with no screens at all (the lid closed with no
+    /// display attached) and must still get windows when screens come back.
+    /// Weak: `CompanionManager` owns this manager.
+    private weak var companionManagerWhileShown: CompanionManager?
     private var screenRecordingVisibilityCancellable: AnyCancellable?
 
     /// The settings window can change "Show in screen recordings" while
@@ -1058,10 +1069,29 @@ class OverlayWindowManager {
                 let windowSharingType = CompanionManager.windowSharingType(
                     isShownInScreenRecordings: isShownInScreenRecordings
                 )
-                for window in self?.overlayWindows ?? [] {
-                    window.sharingType = windowSharingType
+                for screenOverlayWindow in self?.screenOverlayWindows ?? [] {
+                    screenOverlayWindow.window.sharingType = windowSharingType
                 }
             }
+    }
+
+    /// The screens as the overlay sees them now, in `NSScreen.screens` order.
+    static func currentOverlayScreens() -> [OverlayScreen] {
+        NSScreen.screens.map(Self.overlayScreen(for:))
+    }
+
+    /// The display ID is read without `NSScreen.displayID`'s fallback to 0,
+    /// so a screen whose ID can't be read is never mistaken for another one
+    /// that also has none.
+    private static func overlayScreen(for screen: NSScreen) -> OverlayScreen {
+        let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        return OverlayScreen(displayID: displayID, frame: screen.frame)
+    }
+
+    /// Whether an overlay window is shown for a screen with exactly this
+    /// frame, so a pointing target on that display has a view to fly in.
+    func hasOverlayWindow(forScreenFrame screenFrame: CGRect) -> Bool {
+        screenOverlayWindows.contains { $0.overlayScreen.frame == screenFrame }
     }
 
     /// Replaces any existing overlays with one per screen. Pass an
@@ -1070,41 +1100,84 @@ class OverlayWindowManager {
     func showOverlay(onScreens screens: [NSScreen], companionManager: CompanionManager, onboardingSequenceIdentifier: UUID?) {
         // Hide any existing overlays
         hideOverlay()
+        companionManagerWhileShown = companionManager
 
-        // Create one overlay window per screen
         for screen in screens {
-            let window = OverlayWindow(screen: screen)
-            window.sharingType = CompanionManager.windowSharingType(
-                isShownInScreenRecordings: companionManager.isShownInScreenRecordings
+            addOverlayWindow(
+                for: Self.overlayScreen(for: screen),
+                companionManager: companionManager,
+                onboardingSequenceIdentifier: onboardingSequenceIdentifier
             )
-
-            let contentView = BlueCursorView(
-                screenFrame: screen.frame,
-                onboardingSequenceIdentifier: onboardingSequenceIdentifier,
-                companionManager: companionManager
-            )
-
-            let hostingView = NSHostingView(rootView: contentView)
-            hostingView.frame = screen.frame
-            window.contentView = hostingView
-
-            overlayWindows.append(window)
-            window.orderFrontRegardless()
         }
+    }
+
+    /// What `applyScreenReconciliation` would do for the screens as they are
+    /// now, or nil while the overlay isn't shown (hidden, or fading out), so
+    /// a screen change never brings a hidden overlay back.
+    func reconciliationWithCurrentScreens() -> OverlayScreenReconciliation? {
+        guard companionManagerWhileShown != nil else { return nil }
+        return OverlayScreenReconciliation.reconciling(
+            screensWithWindows: screenOverlayWindows.map(\.overlayScreen),
+            with: Self.currentOverlayScreens()
+        )
+    }
+
+    /// Removes the windows of displays that are gone or changed frame and
+    /// adds plain windows (never an onboarding welcome) for new or changed
+    /// displays. Windows of unchanged displays are left alone, so their
+    /// cursor state carries on.
+    func applyScreenReconciliation(_ reconciliation: OverlayScreenReconciliation) {
+        guard let companionManager = companionManagerWhileShown else { return }
+
+        for screenToRemove in reconciliation.screensToRemove {
+            guard let removedIndex = screenOverlayWindows.firstIndex(where: { $0.overlayScreen == screenToRemove }) else {
+                continue
+            }
+            let removedWindow = screenOverlayWindows.remove(at: removedIndex).window
+            removedWindow.orderOut(nil)
+            removedWindow.contentView = nil
+        }
+        for screenToAdd in reconciliation.screensToAdd {
+            addOverlayWindow(for: screenToAdd, companionManager: companionManager, onboardingSequenceIdentifier: nil)
+        }
+    }
+
+    private func addOverlayWindow(for overlayScreen: OverlayScreen, companionManager: CompanionManager, onboardingSequenceIdentifier: UUID?) {
+        let window = OverlayWindow(screenFrame: overlayScreen.frame)
+        window.sharingType = CompanionManager.windowSharingType(
+            isShownInScreenRecordings: companionManager.isShownInScreenRecordings
+        )
+
+        let contentView = BlueCursorView(
+            screenFrame: overlayScreen.frame,
+            onboardingSequenceIdentifier: onboardingSequenceIdentifier,
+            companionManager: companionManager
+        )
+
+        let hostingView = NSHostingView(rootView: contentView)
+        hostingView.frame = overlayScreen.frame
+        window.contentView = hostingView
+
+        screenOverlayWindows.append(ScreenOverlayWindow(overlayScreen: overlayScreen, window: window))
+        window.orderFrontRegardless()
     }
 
     func hideOverlay() {
-        for window in overlayWindows {
-            window.orderOut(nil)
-            window.contentView = nil
+        companionManagerWhileShown = nil
+        for screenOverlayWindow in screenOverlayWindows {
+            screenOverlayWindow.window.orderOut(nil)
+            screenOverlayWindow.window.contentView = nil
         }
-        overlayWindows.removeAll()
+        screenOverlayWindows.removeAll()
     }
 
     /// Fades out overlay windows over `duration` seconds, then removes them.
+    /// The overlay counts as hidden from the start of the fade, so a screen
+    /// change during it adds nothing.
     func fadeOutAndHideOverlay(duration: TimeInterval = 0.4) {
-        let windowsToFade = overlayWindows
-        overlayWindows.removeAll()
+        let windowsToFade = screenOverlayWindows.map(\.window)
+        screenOverlayWindows.removeAll()
+        companionManagerWhileShown = nil
 
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = duration
