@@ -152,7 +152,7 @@ struct ShelfPresentationTests {
     private let notchAnchor = ShelfAnchor.notch(notchRect: CGRect(x: 663.5, y: 950, width: 185, height: 32))
 
     private func card(afterEvents events: [JobLifecycleEvent], jobID: JobID = JobID(uuid: UUID())) throws -> JobCardPresentation {
-        var jobRecord = JobRecord(id: jobID, title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+        var jobRecord = JobRecord(id: jobID, title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: Date(timeIntervalSince1970: 1_800_000_000))
         for event in events {
             try jobRecord.applyLifecycleEvent(event, at: Date(timeIntervalSince1970: 1_800_000_000))
         }

@@ -16,6 +16,7 @@ struct ClaudeJobStreamEventsTests {
         "claude-concurrent-resume-b.transcript",
         "claude-json-schema-interrupt.transcript",
         "claude-json-schema-resume-new-process.transcript",
+        "claude-job-deny-and-carry-on.transcript",
         "claude-job-glob-grep-outside-refused.transcript",
         "claude-job-interrupt-at-init-then-resume.transcript",
         "claude-job-interrupt-before-init.transcript",
@@ -162,6 +163,33 @@ struct ClaudeJobStreamEventsTests {
 
         let deniedWithoutApprovalSurface = try #require(turnResults(in: "claude-permission-prompts-none-denials.transcript").first).refusedToolUses
         #expect(!deniedWithoutApprovalSurface.isEmpty)
+    }
+
+    // Recorded with the deny-and-carry-on argv: WebFetch and WebSearch were denied without
+    // anything reaching the host, the in-folder Write ran, and the result lists each
+    // denial with what it would have acted on.
+    @Test func denyAndCarryOnRefusalsAreReadFromTheResult() throws {
+        let events = try receivedEvents(in: "claude-job-deny-and-carry-on.transcript")
+        #expect(!events.contains { if case .controlRequest = $0 { true } else { false } })
+        let initialization = try #require(events.compactMap { event -> ClaudeJobSystemInitialization? in
+            if case .systemInitialization(let systemInitialization) = event { systemInitialization } else { nil }
+        }.first)
+        #expect(initialization.permissionMode == "acceptEdits")
+
+        let turnResult = try #require(turnResults(in: "claude-job-deny-and-carry-on.transcript").first)
+        #expect(!turnResult.turnResult.isError)
+        #expect(turnResult.refusedToolUses.map(\.refusedAction) == [
+            JobRefusedAction(toolName: "WebFetch", target: .url("https://example.com")),
+            JobRefusedAction(toolName: "WebSearch", target: .unspecified),
+        ])
+        #expect(try turnResult.decodeFinalMessage()?.outputFiles == ["output/notes.txt"])
+    }
+
+    // Glob and Grep refused outside the folder show the path they tried.
+    @Test func refusedSearchesShowTheirPath() throws {
+        let refusedActions = try #require(turnResults(in: "claude-job-glob-grep-outside-refused.transcript").first).refusedToolUses.map(\.refusedAction)
+        #expect(refusedActions.first == JobRefusedAction(toolName: "Glob", target: .files(paths: ["/private/tmp/openclicky-fixture/secrets"])))
+        #expect(refusedActions.last == JobRefusedAction(toolName: "Grep", target: .files(paths: [".."])))
     }
 
     // The recorded plan run: two TaskCreates, a write in the folder, two TaskUpdates.

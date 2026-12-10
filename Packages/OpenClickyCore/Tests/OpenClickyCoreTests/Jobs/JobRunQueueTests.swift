@@ -92,10 +92,10 @@ struct JobRunQueueTests {
     // At launch the queue is rebuilt from the stored jobs still waiting, oldest first.
     @Test func rebuildsFromQueuedRecordsInTheOrderTheyJoined() throws {
         let launchDate = Date(timeIntervalSince1970: 1_800_000_000)
-        let newerQueuedRecord = JobRecord(id: JobID(uuid: UUID()), title: "Newer", brief: "b", agentKind: .claudeCode, modelIdentifier: "", createdAt: launchDate)
-        let olderQueuedRecord = JobRecord(id: JobID(uuid: UUID()), title: "Older", brief: "b", agentKind: .claudeCode, modelIdentifier: "", createdAt: launchDate - 60)
-        var resumedRecord = JobRecord(id: JobID(uuid: UUID()), title: "Resumed", brief: "b", agentKind: .claudeCode, modelIdentifier: "", createdAt: launchDate - 120)
-        var finishedRecord = JobRecord(id: JobID(uuid: UUID()), title: "Finished", brief: "b", agentKind: .claudeCode, modelIdentifier: "", createdAt: launchDate - 180)
+        let newerQueuedRecord = JobRecord(id: JobID(uuid: UUID()), title: "Newer", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: launchDate)
+        let olderQueuedRecord = JobRecord(id: JobID(uuid: UUID()), title: "Older", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: launchDate - 60)
+        var resumedRecord = JobRecord(id: JobID(uuid: UUID()), title: "Resumed", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: launchDate - 120)
+        var finishedRecord = JobRecord(id: JobID(uuid: UUID()), title: "Finished", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: launchDate - 180)
         for event in [JobLifecycleEvent.slotGranted, .sessionStarted, .turnFinished(.completed)] {
             try resumedRecord.applyLifecycleEvent(event, at: launchDate - 100)
             try finishedRecord.applyLifecycleEvent(event, at: launchDate - 100)

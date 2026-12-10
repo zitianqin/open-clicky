@@ -13,9 +13,6 @@ public enum JobSessionUpdate: Sendable, Equatable {
     // Tools the job asked for that this CLI doesn't have (it drops unknown names
     // silently); the job runs without them.
     case requestedToolsUnavailable(toolNames: [String])
-    // Stream-only too. Tool calls the CLI refused this turn: outside the job folder, or
-    // denied by the user.
-    case toolUsesRefused([JobRefusedToolUse])
 }
 
 // Misuse of a session, as opposed to a job failing (which the record reports).
@@ -55,8 +52,10 @@ public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConver
 //          releaseSession → turnFinished
 //
 // Calling `run()` is the slot grant: the app's job center calls it once a running-job
-// slot is free, on a queued job. Approvals put the job in needsYou until the app calls
-// `answerApproval`. Cancel denies what is pending and interrupts the turn, then waits
+// slot is free, on a queued job. Under `askEachTime`, approvals put the job in needsYou
+// until the app calls `answerApproval`; under `denyAndCarryOn` the CLI has no approval
+// surface and refuses them itself, and a request that arrives anyway is denied at once.
+// Either way, what the turn was refused goes on the record (`latestTurnRefusals`). Cancel denies what is pending and interrupts the turn, then waits
 // for the turn's own terminal `result` (closing stdin would only let the turn finish).
 // Nothing here is timed: if the CLI ignores the interrupt, the user's Force stop ends
 // its process group. Only quitting the app (`stopForAppQuit`) escalates on its own.
@@ -88,6 +87,9 @@ public actor ClaudeJobSession {
     static let cancelledApprovalDenialMessage = "The user cancelled this job."
     // The message a pending approval is denied with when OpenClicky quits.
     static let quittingApprovalDenialMessage = "OpenClicky is quitting; the job will continue later."
+    // The message a request is denied with under `denyAndCarryOn`, which has no approval
+    // surface; like the CLI's own denial, it tells the agent to carry on without it.
+    static let autonomousApprovalDenialMessage = "OpenClicky denies anything that needs approval in this job. It was not done; don't retry it, and carry on with the parts of the job that don't need it."
     // The reply to a control request jobs don't model.
     static let unsupportedControlRequestMessage = "OpenClicky doesn't support this request in background jobs."
     // A session runs exactly one process, so its events never need telling apart from a
@@ -115,6 +117,9 @@ public actor ClaudeJobSession {
     private var newSessionIDAwaitingFirstAnswer: String?
     // Whether the model's first answer this turn has been recorded (`recordFirstAnswer`).
     private var hasRecordedFirstAnswer = false
+    // The job's autonomy snapshot, read with the record when the turn starts. Until then
+    // no process exists, so no request can arrive.
+    private var autonomyLevel = JobAutonomyLevel.askEachTime
     // The approvals waiting on the user, kept to echo their input in an allow.
     private var pendingApprovalRequestsByID: [String: JobApprovalRequest] = [:]
     // The turn's outcome once it is known (its `result`, a lockdown violation, a record
@@ -188,6 +193,7 @@ public actor ClaudeJobSession {
             return
         }
         progressTracker = ClaudeJobProgressTracker(planSteps: startingJobRecord.planSteps)
+        autonomyLevel = startingJobRecord.autonomyLevel
 
         guard let launch = await prepareLaunch(of: startingJobRecord, turn: turn) else { return }
         do {
@@ -438,7 +444,7 @@ public actor ClaudeJobSession {
         case .assistantMessage:
             await recordFirstAnswer()
         case .controlRequest(.canUseTool(let canUseToolRequest)):
-            await requestApproval(canUseToolRequest.approvalRequest)
+            await requestApproval(canUseToolRequest)
         case .controlRequest(.unsupported(let requestID, let subtype)):
             Self.logger.error("Refusing Claude Code control request \(subtype, privacy: .public) in a job")
             send(ClaudeJobControlResponseLine.refuse(requestID: requestID, errorMessage: Self.unsupportedControlRequestMessage))
@@ -474,8 +480,12 @@ public actor ClaudeJobSession {
     // Fails closed when the session isn't the one asked for: a weaker permission mode or a
     // tool nobody vetted (managed settings can change both), another session, or another
     // folder. Missing tools are only reported, since the job can still work without them.
+    // Both autonomy levels expect the same mode, and each its own tool set, so neither
+    // may start weaker: a `denyAndCarryOn` session that reports a web tool fails here.
+    // Init doesn't report how approvals are answered, so `denyAndCarryOn` is also held at
+    // run time: any approval request is denied unasked (`requestApproval`).
     private func checkLockdown(_ systemInitialization: ClaudeJobSystemInitialization) {
-        let expectedToolNames = ClaudeJobToolName.allCases.map(\.rawValue)
+        let expectedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: autonomyLevel).map(\.rawValue)
         let unexpectedToolNames = systemInitialization.toolNames.filter { !expectedToolNames.contains($0) }
         let missingToolNames = expectedToolNames.filter { !systemInitialization.toolNames.contains($0) }
         if !missingToolNames.isEmpty {
@@ -525,7 +535,19 @@ public actor ClaudeJobSession {
         }
     }
 
-    private func requestApproval(_ approvalRequest: JobApprovalRequest) async {
+    private func requestApproval(_ canUseToolRequest: ClaudeJobCanUseToolRequest) async {
+        let approvalRequest = canUseToolRequest.approvalRequest
+        // Under `denyAndCarryOn` the CLI was started without an approval surface, so no
+        // request should arrive (FINDINGS §13). One that does anyway is never asked: it is
+        // denied at once (fail closed) and kept as refused; the turn's result lists it too
+        // and replaces the list.
+        guard autonomyLevel == .askEachTime else {
+            Self.logger.error("Claude Code asked for approval of \(approvalRequest.toolName, privacy: .public) in a job that denies requests; denying it")
+            send(ClaudeJobControlResponseLine.deny(requestID: approvalRequest.requestID, message: Self.autonomousApprovalDenialMessage))
+            let refusedAction = canUseToolRequest.refusedAction
+            await updateRecord { jobRecord in jobRecord.latestTurnRefusals.append(refusedAction) }
+            return
+        }
         // Quitting: nobody will answer, so deny at once rather than leave the CLI waiting.
         // The quit has usually closed stdin already; the failed write then ends the
         // process group (`handleWriteFailure`) without waiting out the shutdown's grace.
@@ -545,12 +567,12 @@ public actor ClaudeJobSession {
         }
     }
 
-    // Keeps the turn's usage and final message, decides its outcome, and lets the process
+    // Keeps the turn's usage, refusals and final message, decides its outcome, and lets the process
     // exit (closing stdin after the result ends an idle CLI).
     private func handleTurnResult(_ turnResult: ClaudeJobTurnResult) async {
-        if !turnResult.refusedToolUses.isEmpty {
-            updatesContinuation.yield(.toolUsesRefused(turnResult.refusedToolUses))
-        }
+        // Every refusal of the turn, those denied above included (a denied request is
+        // listed too, FINDINGS §3).
+        let turnRefusals = JobTurnRefusals(refusedActions: turnResult.refusedToolUses.map(\.refusedAction))
         let turnOutcome: JobOutcome
         let finalMessage: JobFinalMessage?
         // Claude Code no longer has the conversation this turn resumed (it removes old
@@ -584,6 +606,7 @@ public actor ClaudeJobSession {
         let turnUsage = turnResult.usageSinceLastResult
         await updateRecord { jobRecord in
             jobRecord.usage = Self.usage(jobRecord.usage, adding: turnUsage)
+            jobRecord.latestTurnRefusals = turnRefusals
             if let finalMessage {
                 jobRecord.latestFinalMessage = finalMessage
             }

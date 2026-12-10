@@ -28,7 +28,7 @@ struct JobLifecycleTests {
     // Resume, telling it to carry on; a follow-up queued with it replaces that turn.
     @Test func resumingAnAnsweredJobQueuesACarryOnTurn() throws {
         let eventDate = Date(timeIntervalSince1970: 1_800_000_000)
-        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", createdAt: eventDate)
+        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: eventDate)
         for event in [JobLifecycleEvent.slotGranted, .sessionStarted] {
             try jobRecord.applyLifecycleEvent(event, at: eventDate)
         }

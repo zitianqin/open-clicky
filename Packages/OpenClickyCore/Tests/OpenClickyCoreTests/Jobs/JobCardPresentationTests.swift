@@ -6,7 +6,7 @@ struct JobCardPresentationTests {
     private let creationDate = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func makeRecord(title: String = "Report", afterEvents events: [JobLifecycleEvent], at eventDate: Date? = nil) throws -> JobRecord {
-        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: title, brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", createdAt: creationDate)
+        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: title, brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: creationDate)
         for event in events {
             try jobRecord.applyLifecycleEvent(event, at: eventDate ?? creationDate)
         }
@@ -142,6 +142,35 @@ struct JobCardPresentationTests {
         #expect(commandText.targetLines == ["echo one\\u{000A}echo two", "in /tmp/\\u{200F}job"])
 
         #expect(JobApprovalCardText.showingInvisibleScalars(in: "plain café") == "plain café")
+    }
+
+    // A card shows what the latest turn was refused in any state, escaped like an
+    // approval (so a hidden character can't fake the host), with the true count past the
+    // kept ones; a turn refused nothing shows no section.
+    @Test func refusalsShowEscapedTargetsAndTheirCount() throws {
+        #expect(JobCardPresentation(jobRecord: try makeRecord(afterEvents: Self.running)).refusals == nil)
+
+        var jobRecord = try makeRecord(afterEvents: Self.running + [.turnFinished(.completed)])
+        let reversedAddress = "https://example.com/\u{202E}moc.knab"
+        let firstRefusedActions = [
+            JobRefusedAction(toolName: "WebFetch", target: .url(reversedAddress)),
+            JobRefusedAction(toolName: "WebSearch", target: .unspecified),
+            JobRefusedAction(toolName: "Glob", target: .files(paths: ["/private/tmp/\u{200B}secrets"])),
+        ]
+        let laterRefusedActions = Array(repeating: JobRefusedAction(toolName: "WebSearch", target: .unspecified), count: JobTurnRefusals.maximumKeptRefusedActionCount)
+        jobRecord.latestTurnRefusals = JobTurnRefusals(refusedActions: firstRefusedActions + laterRefusedActions)
+
+        let refusals = try #require(JobCardPresentation(jobRecord: jobRecord).refusals)
+        #expect(refusals.refusedActionCount == firstRefusedActions.count + laterRefusedActions.count)
+        #expect(refusals.refusedActionTexts.count == JobTurnRefusals.maximumKeptRefusedActionCount)
+        #expect(refusals.hiddenRefusedActionCount == firstRefusedActions.count)
+        #expect(refusals.refusedActionTexts.first == JobRefusedActionCardText(refusedAction: firstRefusedActions[0]))
+        #expect(refusals.refusedActionTexts[0].toolName == "WebFetch")
+        #expect(refusals.refusedActionTexts[0].targetLines == ["Host: example.com", "https://example.com/\\u{202E}moc.knab"])
+        #expect(refusals.refusedActionTexts[1].targetLines.isEmpty)
+        #expect(refusals.refusedActionTexts[2].targetLines == ["/private/tmp/\\u{200B}secrets"])
+        // The summary is the turn's own, unaffected.
+        #expect(JobCardPresentation(jobRecord: jobRecord).status == .done(finalMessage: nil))
     }
 
     // The host line names a host only when Foundation and the WHATWG parser the CLI's
