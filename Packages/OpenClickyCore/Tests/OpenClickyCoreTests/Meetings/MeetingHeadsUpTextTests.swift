@@ -95,6 +95,13 @@ struct MeetingHeadsUpTextTests {
         #expect(MeetingHeadsUpText.spokenLine(for: group, calendar: Self.utcCalendar, locale: Self.britishLocale) == "“Design weiver review” starts at 10:30.")
     }
 
+    // The joiners spell emoji and some scripts: escaping them would break both on the card.
+    @Test func joinersSurviveOnTheCardAndInSpeech() {
+        let title = "👩\u{200D}💻 and a ZWNJ: می\u{200C}خواهم"
+        #expect(MeetingHeadsUpText.cardTitle(of: title) == title)
+        #expect(MeetingHeadsUpText.spokenTitle(of: title) == title)
+    }
+
     @Test func lineBreaksInASpokenTitleBecomeOneSpace() {
         #expect(MeetingHeadsUpText.spokenTitle(of: "Design\n\n review\u{2028}sync") == "Design review sync")
     }

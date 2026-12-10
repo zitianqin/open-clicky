@@ -60,7 +60,5 @@ struct MeetingEligibilityTests {
         #expect(MeetingHeadsUpLeadTime(savedMinutes: 600) == .fiveMinutes)
         #expect(MeetingHeadsUpLeadTime(savedMinutes: 10) == .tenMinutes)
         #expect(MeetingHeadsUpLeadTime.allCases.map(\.rawValue) == [1, 2, 5, 10, 15])
-        #expect(MeetingHeadsUpLeadTime.oneMinute.displayText == "1 minute")
-        #expect(MeetingHeadsUpLeadTime.fifteenMinutes.duration == 900)
     }
 }

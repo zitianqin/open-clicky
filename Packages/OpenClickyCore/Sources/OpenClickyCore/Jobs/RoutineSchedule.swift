@@ -38,16 +38,13 @@ public struct RoutineTimeOfDay: Codable, Hashable, Sendable {
         return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: dayWithEveryTimeOfDay)
     }
 
-    // The time as the user writes it ("8:00 AM", "08:00"): an hour and minute format
-    // style, whose hour follows the locale's hour cycle. Pass `Locale.autoupdatingCurrent`,
-    // which carries the system's 24-hour setting as that hour cycle (a 12-hour locale with
-    // the setting on reads "08:00").
+    // The time as the user writes it ("8:00 AM", "08:00"), through `ClockTimeText`. Pass
+    // `Locale.autoupdatingCurrent`, which carries the system's 24-hour setting.
     public func displayText(calendar: Calendar, locale: Locale) -> String {
         guard let dateAtThisTime = dateOnDayWithEveryTimeOfDay(calendar: calendar) else {
             return Self.twentyFourHourText(hour: hour, minute: minute)
         }
-        let hourAndMinuteFormatStyle = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).hour().minute()
-        return dateAtThisTime.formatted(hourAndMinuteFormatStyle)
+        return ClockTimeText.hourAndMinute(of: dateAtThisTime, calendar: calendar, locale: locale)
     }
 
     // "08:00": the directive text's form, also the fallback when the calendar can't place

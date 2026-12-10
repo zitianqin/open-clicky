@@ -5,7 +5,9 @@ import Foundation
 // tags aren't removed; what matters is that they can't read as something else:
 // - on the card, every invisible scalar is shown as `\u{XXXX}`
 //   (`JobApprovalCardText.showingInvisibleScalars`), so a bidi override can't reorder
-//   the text, and the text is capped in whole characters;
+//   the text, and the text is capped in whole characters; the joiners
+//   (`UntrustedTextQuoting.joinerScalars`) are kept on both paths, since emoji and some
+//   scripts are spelled with them;
 // - spoken, invisible scalars are dropped (a voice can't say "\u{202E}"), and the title is
 //   capped shorter, since a line read aloud must stay short.
 // Times are absolute ("starts at 10:30"), so a line said a minute late is still true.
@@ -21,14 +23,11 @@ public enum MeetingHeadsUpText {
     static let maximumSpokenTitleUnicodeScalarCount = 80
     // A card lists this many meetings of its minute, then "and n more", so a flood of
     // invitations at one time can't grow the shelf without limit.
-    public static let maximumCardMeetingCount = 3
+    static let maximumCardMeetingCount = 3
     // Appended to a card text that was cut, so the user knows there is more.
     static let truncationMarker = "…"
     // Joins the start and end times on the card.
     static let timeRangeSeparator = " – "
-    // Kept when speaking: the zero-width joiner and non-joiner change how emoji and some
-    // scripts (Persian, the Indic scripts) are spelled, as `UntrustedTextQuoting` keeps them.
-    private static let keptSpokenFormatScalars: Set<Unicode.Scalar> = ["\u{200C}", "\u{200D}"]
 
     // One meeting as the card shows it.
     public struct CardMeeting: Hashable, Sendable {
@@ -110,7 +109,7 @@ public enum MeetingHeadsUpText {
     // The cap counts the text's own scalars, so an escaped title shows longer than the cap.
     private static func shownOnCard(_ text: String, maximumUnicodeScalarCount: Int) -> String {
         let cut = UntrustedTextQuoting.wholeCharacterPrefix(of: text, maximumUnicodeScalarCount: maximumUnicodeScalarCount)
-        let shownText = JobApprovalCardText.showingInvisibleScalars(in: cut.text)
+        let shownText = JobApprovalCardText.showingInvisibleScalars(in: cut.text, keeping: UntrustedTextQuoting.joinerScalars)
         return cut.isTruncated ? shownText + truncationMarker : shownText
     }
 
@@ -120,7 +119,7 @@ public enum MeetingHeadsUpText {
         var speakableText = ""
         for unicodeScalar in text.unicodeScalars {
             switch unicodeScalar.properties.generalCategory {
-            case .format where !keptSpokenFormatScalars.contains(unicodeScalar):
+            case .format where !UntrustedTextQuoting.joinerScalars.contains(unicodeScalar):
                 continue
             case .control, .lineSeparator, .paragraphSeparator:
                 speakableText.unicodeScalars.append(" ")
@@ -133,9 +132,7 @@ public enum MeetingHeadsUpText {
             .joined(separator: " ")
     }
 
-    // "10:30 AM" or "10:30": the hour and minute style routines use, whose hour follows
-    // the locale's hour cycle.
     static func timeText(of date: Date, calendar: Calendar, locale: Locale) -> String {
-        date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).hour().minute())
+        ClockTimeText.hourAndMinute(of: date, calendar: calendar, locale: locale)
     }
 }

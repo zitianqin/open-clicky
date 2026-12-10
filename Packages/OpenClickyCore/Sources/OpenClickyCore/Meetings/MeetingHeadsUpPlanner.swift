@@ -57,7 +57,7 @@ public struct MeetingHeadsUpPlan: Hashable, Sendable {
 public enum MeetingHeadsUpPlanner {
     // How far ahead the scheduler fetches: a day covers tomorrow morning's first meeting
     // from tonight, while the fetch stays one small EventKit query.
-    public static let fetchLookahead: TimeInterval = 24 * 60 * 60
+    static let fetchLookahead: TimeInterval = 24 * 60 * 60
 
     // The window to fetch candidates for when planning at `now`.
     public static func fetchWindow(at now: Date) -> DateInterval {

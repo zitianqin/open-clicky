@@ -10,7 +10,7 @@ public struct UpcomingMeetingOccurrence: Hashable, Sendable {
     public let eventIdentifier: String
     public let startDate: Date
 
-    public init(eventIdentifier: String, startDate: Date) {
+    init(eventIdentifier: String, startDate: Date) {
         self.eventIdentifier = eventIdentifier
         self.startDate = startDate
     }

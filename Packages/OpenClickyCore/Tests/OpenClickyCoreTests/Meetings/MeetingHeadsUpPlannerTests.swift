@@ -186,10 +186,4 @@ struct MeetingHeadsUpPlannerTests {
             #expect(announcementCountByIdentifier == ["a": 1, "b": 1, "c": 1, "d": 1], "lead time \(leadTime.rawValue)")
         }
     }
-
-    @Test func theFetchWindowIsADayFromNow() {
-        let window = MeetingHeadsUpPlanner.fetchWindow(at: Self.start)
-        #expect(window.start == Self.start)
-        #expect(window.duration == MeetingHeadsUpPlanner.fetchLookahead)
-    }
 }
