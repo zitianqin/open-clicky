@@ -187,6 +187,38 @@ struct CalendarAgendaReaderTests {
         }
     }
 
+    private func event(_ title: String, startingInHours startOffsetInHours: Double, isCancelled: Bool = false, isDeclinedByUser: Bool = false) -> CalendarEvent {
+        let startDate = now.addingTimeInterval(startOffsetInHours * 60 * 60)
+        return CalendarEvent(title: title, startDate: startDate, endDate: startDate.addingTimeInterval(1_800), isAllDay: false, location: nil, isCancelled: isCancelled, isDeclinedByUser: isDeclinedByUser)
+    }
+
+    @Test func cancelledAndDeclinedEventsAreLeftOut() async {
+        let events = [
+            event("Cancelled by the organiser", startingInHours: 1, isCancelled: true),
+            event("Declined by the user", startingInHours: 2, isDeclinedByUser: true),
+            event("Planning", startingInHours: 3),
+        ]
+        let calendarAgendaReader = CalendarAgendaReader(eventSource: FixedCalendarEventSource(result: .success(events)))
+        guard case .read(let calendarAgenda) = await calendarAgendaReader.chatAgenda(at: now, timeZone: timeZone) else {
+            Issue.record("Expected a read")
+            return
+        }
+        #expect(calendarAgenda.events.map(\.title) == ["Planning"])
+        #expect(calendarAgenda.leftOutEventCount == 0)
+    }
+
+    @Test func declinedInvitationsCantUseUpTheSlots() async {
+        let declinedSpam = (0..<20).map { event("Spam \($0)", startingInHours: Double($0) * 0.1, isDeclinedByUser: true) }
+        let realMeetings = [event("Standup", startingInHours: 5), event("Review", startingInHours: 6)]
+        let calendarAgendaReader = CalendarAgendaReader(eventSource: FixedCalendarEventSource(result: .success(declinedSpam + realMeetings)))
+        guard case .read(let calendarAgenda) = await calendarAgendaReader.chatAgenda(at: now, timeZone: timeZone) else {
+            Issue.record("Expected a read")
+            return
+        }
+        #expect(calendarAgenda.events.map(\.title) == ["Standup", "Review"])
+        #expect(calendarAgenda.leftOutEventCount == 0)
+    }
+
     @Test func theChatAgendaUsesTheD10Limits() async throws {
         let events = (0..<20).map { hourOffset in
             CalendarEvent(title: "Meeting \(hourOffset)", startDate: now.addingTimeInterval(Double(hourOffset) * 60 * 60), endDate: now.addingTimeInterval(Double(hourOffset) * 60 * 60 + 600), isAllDay: false, location: nil)

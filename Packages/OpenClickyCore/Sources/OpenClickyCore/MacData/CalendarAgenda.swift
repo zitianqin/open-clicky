@@ -11,13 +11,19 @@ public struct CalendarEvent: Hashable, Sendable {
     public let endDate: Date
     public let isAllDay: Bool
     public let location: String?
+    // The organiser cancelled it, or the user declined it: either way it isn't happening
+    // for them, so `CalendarAgenda` leaves it out.
+    public let isCancelled: Bool
+    public let isDeclinedByUser: Bool
 
-    public init(title: String?, startDate: Date, endDate: Date, isAllDay: Bool, location: String?) {
+    public init(title: String?, startDate: Date, endDate: Date, isAllDay: Bool, location: String?, isCancelled: Bool = false, isDeclinedByUser: Bool = false) {
         self.title = title
         self.startDate = startDate
         self.endDate = endDate
         self.isAllDay = isAllDay
         self.location = location
+        self.isCancelled = isCancelled
+        self.isDeclinedByUser = isDeclinedByUser
     }
 }
 
@@ -33,7 +39,7 @@ public enum CalendarAccessStatus: Hashable, Sendable {
 }
 
 // The next events in a window, sorted and capped: what a chat turn (and later the Mac
-// apps helper and routines) is given. `leftOutEventCount` says how many more the window
+// apps helper) is given. `leftOutEventCount` says how many more the window
 // held, so the chat can say there are more rather than imply the list is complete.
 public struct CalendarAgenda: Hashable, Sendable {
     // The moment the agenda was read for ("now"); events still going on at it are included.
@@ -44,14 +50,16 @@ public struct CalendarAgenda: Hashable, Sendable {
     public let events: [CalendarEvent]
     public let leftOutEventCount: Int
 
-    // The events overlapping [windowStart, windowEnd), earliest start first (then earliest
+    // The events overlapping [windowStart, windowEnd) that are still happening for the
+    // user (not cancelled, not declined), earliest start first (then earliest
     // end, then title, so the same events always give the same list), at most
     // `maximumEventCount` of them. EventKit's predicate already returns overlapping
     // events, but the window is applied again here so a fake or a changed framework can't
-    // widen it.
+    // widen it. Cancelled and declined events are dropped before the cap, so a flood of
+    // declined invitations can't push real meetings out of the list.
     public init(events unsortedEvents: [CalendarEvent], windowStart: Date, windowEnd: Date, timeZone: TimeZone, maximumEventCount: Int) {
         let eventsInWindow = unsortedEvents
-            .filter { $0.endDate > windowStart && $0.startDate < windowEnd }
+            .filter { $0.endDate > windowStart && $0.startDate < windowEnd && !$0.isCancelled && !$0.isDeclinedByUser }
             .sorted { firstEvent, secondEvent in
                 if firstEvent.startDate != secondEvent.startDate { return firstEvent.startDate < secondEvent.startDate }
                 if firstEvent.endDate != secondEvent.endDate { return firstEvent.endDate < secondEvent.endDate }

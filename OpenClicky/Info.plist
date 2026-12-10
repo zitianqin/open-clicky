@@ -6,12 +6,8 @@
 	<true/>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>OpenClicky reads your upcoming events to answer questions about your day, once you turn on Calendar in chat in Settings.</string>
-	<key>NSContactsUsageDescription</key>
-	<string>OpenClicky looks up the names, emails and phone numbers you ask about, once you allow it in Settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>OpenClicky uses your microphone so you can talk to it</string>
-	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>OpenClicky reads and adds reminders when you ask, once you allow it in Settings.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>OpenClicky needs screen recording access to see your screen and help you.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

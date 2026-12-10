@@ -29,8 +29,8 @@ public enum CalendarAgendaReadOutcome: Hashable, Sendable {
 }
 
 // Reads the user's next calendar events within a time budget, so a chat turn never waits
-// on EventKit. One reader for chat now and, later, the Mac apps helper and routines: each
-// passes its own window and count; chat uses `chatAgenda(at:timeZone:)`.
+// on EventKit. Chat uses `chatAgenda(at:timeZone:)`; the general `agenda(from:…)` stays
+// internal until the Mac apps helper (S6) needs its own window and count.
 public actor CalendarAgendaReader {
     // D10: the next few items are what "what's my next meeting" needs, at about 20 tokens
     // each, so 8 cost about 150 tokens a turn.
@@ -66,7 +66,7 @@ public actor CalendarAgendaReader {
         )
     }
 
-    public func agenda(from windowStart: Date, lookingAhead lookahead: Duration, timeZone: TimeZone, maximumEventCount: Int, waitingAtMost maximumWait: Duration) async -> CalendarAgendaReadOutcome {
+    func agenda(from windowStart: Date, lookingAhead lookahead: Duration, timeZone: TimeZone, maximumEventCount: Int, waitingAtMost maximumWait: Duration) async -> CalendarAgendaReadOutcome {
         guard fetchInProgress == nil else {
             Self.logger.notice("Calendar agenda left out: an earlier fetch is still running")
             return .earlierReadStillRunning
@@ -159,9 +159,14 @@ public final class EventKitCalendarEventSource: CalendarEventSource, @unchecked 
     public func events(from start: Date, to end: Date) throws(CalendarEventFetchFailure) -> [CalendarEvent] {
         // Checked before every fetch, so a revoke stops the next turn's read.
         let accessStatus = EventKitCalendarAccess.currentStatus()
-        guard accessStatus == .fullAccess else { throw .accessNotGranted(accessStatus) }
         eventStoreLock.lock()
         defer { eventStoreLock.unlock() }
+        guard accessStatus == .fullAccess else {
+            // A store kept across a revoke may keep stale state; the next fetch with
+            // access builds a fresh one.
+            eventStore = nil
+            throw .accessNotGranted(accessStatus)
+        }
         let eventStore = self.eventStore ?? EKEventStore()
         self.eventStore = eventStore
         // Nil calendars means every calendar EventKit lists.
@@ -172,7 +177,11 @@ public final class EventKitCalendarEventSource: CalendarEventSource, @unchecked 
                 startDate: eventKitEvent.startDate,
                 endDate: eventKitEvent.endDate,
                 isAllDay: eventKitEvent.isAllDay,
-                location: eventKitEvent.location
+                location: eventKitEvent.location,
+                isCancelled: eventKitEvent.status == .canceled,
+                // The attendee EventKit marks as this Mac's user; an event they're not
+                // invited to (their own, with no attendees) has none and isn't declined.
+                isDeclinedByUser: eventKitEvent.attendees?.contains { $0.isCurrentUser && $0.participantStatus == .declined } ?? false
             )
         }
     }
