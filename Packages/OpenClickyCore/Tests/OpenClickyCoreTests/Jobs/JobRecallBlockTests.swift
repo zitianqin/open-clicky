@@ -5,14 +5,14 @@ import Testing
 struct JobRecallBlockTests {
     private let creationDate = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func makeRecord(title: String, details: String? = nil) throws -> JobRecord {
+    private func makeRecord(title: String, details: String? = nil, autonomyLevel: JobAutonomyLevel = .askEachTime) throws -> JobRecord {
         var jobRecord = JobRecord(
             id: JobID(uuid: UUID()),
             title: title,
             brief: "brief",
             agentKind: .claudeCode,
             modelIdentifier: "sonnet",
-            autonomyLevel: .askEachTime,
+            autonomyLevel: autonomyLevel,
             createdAt: creationDate
         )
         if let details {
@@ -24,12 +24,21 @@ struct JobRecallBlockTests {
         return jobRecord
     }
 
-    private func quotedJobs(in recallBlock: JobRecallBlock) throws -> [JobRecallBlock.QuotedJob] {
-        let fencedLines = recallBlock.promptText.components(separatedBy: "\n")
+    private func fencedLines(in recallBlock: JobRecallBlock) -> [String] {
+        Array(recallBlock.promptText.components(separatedBy: "\n")
             .drop { $0 != JobRecallBlock.openingFence }
             .dropFirst()
-            .prefix { $0 != JobRecallBlock.closingFence }
-        return try fencedLines.map { try JSONDecoder().decode(JobRecallBlock.QuotedJob.self, from: Data($0.utf8)) }
+            .prefix { $0 != JobRecallBlock.closingFence })
+    }
+
+    // The fence's first line, what new jobs can do on the web.
+    private func newJobWebAccess(in recallBlock: JobRecallBlock) throws -> String {
+        let firstFencedLine = try #require(fencedLines(in: recallBlock).first)
+        return try JSONDecoder().decode(JobRecallBlock.QuotedNewJobWebAccess.self, from: Data(firstFencedLine.utf8)).newJobs
+    }
+
+    private func quotedJobs(in recallBlock: JobRecallBlock) throws -> [JobRecallBlock.QuotedJob] {
+        try fencedLines(in: recallBlock).dropFirst().map { try JSONDecoder().decode(JobRecallBlock.QuotedJob.self, from: Data($0.utf8)) }
     }
 
     @Test func listsTheMostRecentJobsWithTheirIDsAndStates() throws {
@@ -44,25 +53,34 @@ struct JobRecallBlockTests {
         ])
     }
 
-    @Test func noJobsGiveAnEmptyBlock() throws {
-        let recallBlock = try JobRecallBlock(jobRecordsMostRecentFirst: [], newJobAutonomyLevel: .askEachTime)
-        #expect(recallBlock.promptText.isEmpty)
-        #expect(recallBlock.jobShortIDs.isEmpty)
-    }
+    // The newest block is the only current one, so it says what new jobs can do on the
+    // web at either level, with or without jobs to recall.
+    @Test func everyBlockSaysWhatNewJobsCanDoOnTheWeb() throws {
+        let askingWithoutJobs = try JobRecallBlock(jobRecordsMostRecentFirst: [], newJobAutonomyLevel: .askEachTime)
+        #expect(try newJobWebAccess(in: askingWithoutJobs) == JobRecallBlock.askingNewJobWebAccess)
+        #expect(try quotedJobs(in: askingWithoutJobs).isEmpty)
+        #expect(askingWithoutJobs.jobShortIDs.isEmpty)
 
-    // Under deny and carry on the chat agent is told, in OpenClicky's own words outside
-    // the fence, that new jobs can't use the web; with or without jobs to recall.
-    @Test func denyAndCarryOnTellsTheChatAgentWhatNewJobsCantDo() throws {
-        let withoutJobs = try JobRecallBlock(jobRecordsMostRecentFirst: [], newJobAutonomyLevel: .denyAndCarryOn)
-        #expect(withoutJobs.promptText == JobRecallBlock.deniedApprovalsNote)
-        #expect(withoutJobs.jobShortIDs.isEmpty)
+        let denyingWithoutJobs = try JobRecallBlock(jobRecordsMostRecentFirst: [], newJobAutonomyLevel: .denyAndCarryOn)
+        #expect(try newJobWebAccess(in: denyingWithoutJobs) == JobRecallBlock.denyingNewJobWebAccess)
 
         let jobRecord = try makeRecord(title: "Kyoto plan")
         let asking = try JobRecallBlock(jobRecordsMostRecentFirst: [jobRecord], newJobAutonomyLevel: .askEachTime)
         let denying = try JobRecallBlock(jobRecordsMostRecentFirst: [jobRecord], newJobAutonomyLevel: .denyAndCarryOn)
-        #expect(!asking.promptText.contains(JobRecallBlock.deniedApprovalsNote))
-        #expect(denying.promptText == JobRecallBlock.deniedApprovalsNote + "\n\n" + asking.promptText)
+        #expect(try newJobWebAccess(in: asking) == JobRecallBlock.askingNewJobWebAccess)
+        #expect(try newJobWebAccess(in: denying) == JobRecallBlock.denyingNewJobWebAccess)
         #expect(try quotedJobs(in: denying) == quotedJobs(in: asking))
+    }
+
+    // A job keeps the level it was created with, so a deny job is marked whatever the
+    // setting for new jobs says now.
+    @Test func jobsCreatedUnderDenyAndCarryOnAreMarkedWebDenied() throws {
+        let denyingJobRecord = try makeRecord(title: "Offline notes", autonomyLevel: .denyAndCarryOn)
+        let askingJobRecord = try makeRecord(title: "Kyoto plan")
+        let recallBlock = try JobRecallBlock(jobRecordsMostRecentFirst: [denyingJobRecord, askingJobRecord], newJobAutonomyLevel: .askEachTime)
+
+        #expect(try quotedJobs(in: recallBlock).map(\.web) == [JobRecallBlock.deniedJobWebAccess, nil])
+        #expect(recallBlock.promptText.contains(#""web":"denied""#))
     }
 
     // Records keep details in full; only the recall block bounds them.
