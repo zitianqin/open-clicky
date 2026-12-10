@@ -36,6 +36,23 @@ public enum RoutineRunHistory {
         }
     }
 
+    // The earlier runs of the routine whose cards to dismiss now that `newRunRecord`
+    // started, so a routine shows one card, its latest run's. Only finished cards that
+    // aren't dismissed yet: an unfinished run (which the overlap rule and Run now's
+    // refusal keep from existing beside a new one) may still need the user, and must
+    // never be hidden. Records and folders are kept; only the cards go.
+    public static func earlierRunCardsToDismiss(whenRunStarts newRunRecord: JobRecord, in jobRecords: [JobRecord]) -> [JobID] {
+        guard let routineID = newRunRecord.routineRun?.routineID else { return [] }
+        return runsNewestFirst(ofRoutine: routineID, in: jobRecords)
+            .filter { earlierRunRecord in
+                earlierRunRecord.id != newRunRecord.id
+                    && wasCreatedLater(newRunRecord, than: earlierRunRecord)
+                    && isFinished(earlierRunRecord)
+                    && !earlierRunRecord.isDismissed
+            }
+            .map(\.id)
+    }
+
     // The latest scheduled occurrence a run was started for (Run now's runs have none).
     // Occurrences up to it are spent, together with `RoutineRecord.consumedThrough`.
     public static func latestRunOccurrence(ofRoutine routineID: RoutineID, in jobRecords: [JobRecord]) -> Date? {

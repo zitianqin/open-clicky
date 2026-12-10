@@ -9,6 +9,9 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     // The stack shows this many cards, then a "Show k more" row: three cards fit beside a
     // laptop screen's content without covering most of it.
     public static let maximumVisibleCardCount = 3
+    // Put before a routine run's title, so its card and Jobs list row say the user didn't
+    // just ask for it: it was started by the schedule they set up.
+    static let routineRunTitlePrefix = "Routine · "
 
     public let jobID: JobID
     public let title: String
@@ -36,7 +39,8 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
 
     public init(jobRecord: JobRecord) {
         jobID = jobRecord.id
-        title = jobRecord.title
+        // A run's job carries its routine's title (snapshotted when the run started).
+        title = jobRecord.routineRun == nil ? jobRecord.title : Self.routineRunTitlePrefix + jobRecord.title
         brief = jobRecord.brief
         usage = jobRecord.usage
         lifecycleStateChangedAt = jobRecord.updatedAt
