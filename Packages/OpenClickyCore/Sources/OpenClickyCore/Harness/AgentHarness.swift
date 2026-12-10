@@ -38,6 +38,9 @@ public struct AgentHarnessStatus: Sendable, Equatable {
 // - `changeModel(to:)` takes a `value` from `availableModels`, or nil for the agent's
 //   own default. The session is replaced when idle, or after the running turn; the
 //   conversation carries over.
+// - `startNewConversation()` forgets the conversation (New chat). The session is
+//   replaced the same way as for a model change, and the new one is told no earlier
+//   exchanges; a turn still running finishes in the old session and isn't remembered.
 // - `shutDown()` fails every turn and waits for the agent process to exit.
 // - `statusUpdates` delivers the latest status to a single consumer.
 public protocol AgentHarness: Actor {
@@ -51,6 +54,8 @@ public protocol AgentHarness: Actor {
     ) async throws -> String
 
     func changeModel(to modelValue: String?)
+
+    func startNewConversation()
 
     func shutDown() async
 }

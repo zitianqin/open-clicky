@@ -70,10 +70,23 @@ struct AgentConversationExchange: Sendable, Equatable {
 // about (see `AgentSessionSystemPrompt`). Only answered turns are remembered: a
 // cancelled, failed or stopped turn leaves nothing behind. A turn is remembered by its
 // `userText` alone, never its `turnContext`.
+//
+// New chat (`startNewConversation`) forgets everything. A turn belongs to the
+// conversation that was current when it was sent to the agent: a harness notes
+// `conversationNumber` then and passes it back when the turn finishes, so the answer to
+// a turn that was running when the user started a new chat isn't remembered in the new one.
 struct AgentConversationMemory: Sendable {
     private(set) var recentExchanges: [AgentConversationExchange] = []
+    // Counts new chats; only exchanges from the current one are remembered.
+    private(set) var conversationNumber = 0
 
-    mutating func rememberExchange(_ exchange: AgentConversationExchange) {
+    mutating func startNewConversation() {
+        recentExchanges = []
+        conversationNumber += 1
+    }
+
+    mutating func rememberExchange(_ exchange: AgentConversationExchange, sentInConversationNumber: Int) {
+        guard sentInConversationNumber == conversationNumber else { return }
         recentExchanges.append(exchange)
         let excessExchangeCount = recentExchanges.count - AgentHarnessLimits.maximumRememberedExchanges
         if excessExchangeCount > 0 {

@@ -64,6 +64,8 @@ actor ClaudeCodeHarness: AgentHarness {
         let continuation: CheckedContinuation<String, any Error>
         let onTextDelta: @Sendable (String) -> Void
         var streamedText = ""
+        // `AgentConversationMemory.conversationNumber` when the turn was sent; nil until then.
+        var sentInConversationNumber: Int?
     }
 
     nonisolated let statusUpdates: AsyncStream<AgentHarnessStatus>
@@ -78,7 +80,7 @@ actor ClaudeCodeHarness: AgentHarness {
     private var waitingTurns: [AgentTurnID: WaitingTurn] = [:]
     private var lastIssuedTurnSequenceNumber: UInt64 = 0
     private var turnsSentToCurrentProcess = 0
-    // Set when the process should be replaced (model change) but a turn is running.
+    // Set when the process should be replaced (model change, new chat) but a turn is running.
     private var isProcessReplacementRequested = false
     private var conversationMemory = AgentConversationMemory()
     private var availableModels: [ClaudeCodeModelOption] = []
@@ -165,9 +167,22 @@ actor ClaudeCodeHarness: AgentHarness {
     func changeModel(to modelValue: String?) {
         guard modelValue != configuration.modelValue else { return }
         configuration.modelValue = modelValue
+        replaceProcessWhenIdle()
+    }
+
+    // Forgets the conversation and replaces the process like a model change does, so the
+    // next session starts with no earlier exchanges in its system prompt.
+    func startNewConversation() {
+        conversationMemory.startNewConversation()
+        replaceProcessWhenIdle()
+    }
+
+    // Replaces the process straight away when no turn is running, or after the running
+    // turn otherwise; a process that isn't running picks the change up at its next launch.
+    private func replaceProcessWhenIdle() {
         switch processPhase {
         case .notRunning, .failed:
-            // The next launch picks the new model up.
+            // The next launch picks the change up.
             break
         case .launching:
             replaceProcess()
@@ -427,7 +442,12 @@ actor ClaudeCodeHarness: AgentHarness {
             return
         }
         let answerText = turnResult.resultText ?? completedTurn.streamedText
-        conversationMemory.rememberExchange(AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText))
+        if let sentInConversationNumber = completedTurn.sentInConversationNumber {
+            conversationMemory.rememberExchange(
+                AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText),
+                sentInConversationNumber: sentInConversationNumber
+            )
+        }
         completedTurn.continuation.resume(returning: answerText)
     }
 
@@ -497,6 +517,7 @@ actor ClaudeCodeHarness: AgentHarness {
             preconditionFailure("\(turnID) was started without a waiting caller or a ready process")
         }
         send(ClaudeStreamInputLine.userMessage(for: turnToStart.turnInput), to: process)
+        waitingTurns[turnID]?.sentInConversationNumber = conversationMemory.conversationNumber
         turnsSentToCurrentProcess += 1
         startStallWatchdog(for: turnID)
     }

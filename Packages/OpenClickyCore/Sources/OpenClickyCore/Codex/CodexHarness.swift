@@ -77,6 +77,8 @@ actor CodexHarness: AgentHarness {
         let turnInput: AgentTurnInput
         let continuation: CheckedContinuation<String, any Error>
         let onTextDelta: @Sendable (String) -> Void
+        // `AgentConversationMemory.conversationNumber` when the turn was sent; nil until then.
+        var sentInConversationNumber: Int?
     }
 
     nonisolated let statusUpdates: AsyncStream<AgentHarnessStatus>
@@ -94,8 +96,8 @@ actor CodexHarness: AgentHarness {
     private var waitingTurns: [AgentTurnID: WaitingTurn] = [:]
     private var lastIssuedTurnSequenceNumber: UInt64 = 0
     private var turnsSentToCurrentProcess = 0
-    // Set when the process should be replaced (model change, forbidden activity) but a
-    // turn is running.
+    // Set when the process should be replaced (model change, new chat, forbidden
+    // activity) but a turn is running.
     private var isProcessReplacementRequested = false
     private var conversationMemory = AgentConversationMemory()
     private var availableModels: [CodexModelOption] = []
@@ -179,9 +181,22 @@ actor CodexHarness: AgentHarness {
     func changeModel(to model: String?) {
         guard model != configuration.model else { return }
         configuration.model = model
+        replaceProcessWhenIdle()
+    }
+
+    // Forgets the conversation and replaces the process like a model change does, so the
+    // next thread starts with no earlier exchanges in its instructions.
+    func startNewConversation() {
+        conversationMemory.startNewConversation()
+        replaceProcessWhenIdle()
+    }
+
+    // Replaces the process straight away when no turn is running, or after the running
+    // turn otherwise; a process that isn't running picks the change up at its next launch.
+    private func replaceProcessWhenIdle() {
         switch processPhase {
         case .notRunning, .failed:
-            // The next launch picks the new model up.
+            // The next launch picks the change up.
             break
         case .launching:
             replaceProcess()
@@ -636,7 +651,12 @@ actor CodexHarness: AgentHarness {
                 waitingTurns[agentTurnID]?.onTextDelta(textDelta)
             case .completeTurn(let agentTurnID, let answerText):
                 guard let completedTurn = waitingTurns.removeValue(forKey: agentTurnID) else { continue }
-                conversationMemory.rememberExchange(AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText))
+                if let sentInConversationNumber = completedTurn.sentInConversationNumber {
+                    conversationMemory.rememberExchange(
+                        AgentConversationExchange(userText: completedTurn.turnInput.userText, assistantText: answerText),
+                        sentInConversationNumber: sentInConversationNumber
+                    )
+                }
                 completedTurn.continuation.resume(returning: answerText)
             case .resolveTurnWithoutResult(let agentTurnID, let resolution):
                 guard let resolvedTurn = waitingTurns.removeValue(forKey: agentTurnID) else { continue }
@@ -665,6 +685,7 @@ actor CodexHarness: AgentHarness {
         sendRequest(.turnStart(agentTurnID)) { requestID in
             CodexClientLine.turnStartRequest(requestID: requestID, threadID: threadID, turnInput: turnToStart.turnInput, reasoningEffort: reasoningEffort)
         }
+        waitingTurns[agentTurnID]?.sentInConversationNumber = conversationMemory.conversationNumber
         turnsSentToCurrentProcess += 1
         if turnsSentToCurrentProcess >= AgentHarnessLimits.maximumTurnsPerSession {
             // This thread is full: the next turn waits for the replacement process.
