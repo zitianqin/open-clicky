@@ -1,0 +1,20 @@
+[
+ [
+  "codex",
+  "mcp",
+  "list",
+  "--json",
+  "-c",
+  "mcp_servers.openclicky-x={command=\"/usr/bin/true\"}"
+ ],
+ [
+  "codex",
+  "mcp",
+  "list",
+  "--json",
+  "-c",
+  "mcp_servers.openclicky-y={command=\"/usr/bin/true\",args=[\"a\",\"b\"],env={TOKEN=\"x\"},startup_timeout_sec=5,tool_timeout_sec=30}",
+  "-c",
+  "mcp_servers.openclicky-r={url=\"https://127.0.0.1:9/mcp\",http_headers={\"X-A\"=\"1\"},bearer_token_env_var=\"OC_TOKEN\"}"
+ ]
+]

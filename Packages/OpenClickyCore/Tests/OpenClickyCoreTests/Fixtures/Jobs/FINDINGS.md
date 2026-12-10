@@ -263,3 +263,272 @@ re-recorded: it stays the record of what `--permission-prompts none` does with w
 - Stage-2 probes (§10, §11) added six more session files (one per probe folder) under `~/.claude/projects/-private-tmp-claude-<uid>-…-jobs-probes2-*`.
 - Round-2 probes (§12) added six more session files under `~/.claude/projects/-private-tmp-claude-<uid>-…-jobs-probes3-*`
   (the unknown-session resume created none).
+
+# M2 stage 0: MCP servers and skills in jobs
+
+Recorded 2026-12-10 on macOS 27.2 with Claude Code 2.1.341 (`--model haiku`) and Codex 0.167.0. Same fixture
+format and scrubbing as above; also scrubbed: the account block of `initialize` answers, pids, timestamps, the
+canary secrets (`CANARY-A-fixture`, `CANARY-B-fixture`, `CANARY-PARENT-fixture`). Every probe used the job argv
+and minimal environment, plus `--no-session-persistence` except §17 and §19 (which need the session file).
+"Restricted lockdown" below means the job argv **without `--safe-mode`**: `--restricted --strict-mcp-config
+--disable-slash-commands` (see §13).
+
+- **Canary server:** `mcp-canary/canary_mcp.py` (standard library only) speaks MCP over stdio or loopback
+  Streamable HTTP. Tools `list_items` and `read_item` (`readOnlyHint: true`), `add_note` (no annotations),
+  `ask_user` (sends `elicitation/create`), and one resource. It logs its pid, process group and full environment at
+  start, and every message or HTTP request it gets. Modes `hang` (never answers `initialize`), `stubborn` (ignores
+  SIGINT/SIGTERM, outlives stdin), `stubborn-setsid` (also leaves the CLI's process group), `http401` (every request
+  401 with a `WWW-Authenticate` challenge). `mcp-canary/wrapper.sh` starts it as a child of `sh`, like `npx`.
+- **HOME:** a scratch HOME (and `CLAUDE_CONFIG_DIR`) reports "Not logged in", so the probes kept the real HOME.
+- **Model turns:** 11. Every other probe sent the user message and an interrupt at once, which yields `system/init`
+  (MCP servers already connected) without a model call.
+- **Scratchpad caveat:** the CLI never loads a CLAUDE.md under a folder laid out like a Claude session scratchpad
+  (debug log: "not loading …: it … is in a session's scratchpad"), and the probe job folders were in one. Whether
+  a lockdown loads CLAUDE.md was therefore read from `--debug-file`, not from the model's answer (§13).
+
+## 13. Does `--mcp-config` load under `--safe-mode`? (B1) — measured
+Fixtures: `claude-mcp-safe-mode-drops-mcp-config`, `claude-mcp-restricted-without-safe-mode`,
+`claude-mcp-restricted-without-safe-mode-planted-files`, `claude-mcp-planted-files-load-without-restricted`.
+- **No.** With the full job lockdown plus `--mcp-config '<json>'`, init has `mcp_servers: []`, no `mcp__` tools, and
+  the canary is never started. No error, no stderr.
+- **Without `--safe-mode`** (restricted lockdown), the canary connects before init (`status: "connected"`,
+  `source: "dynamic"`), its tools are listed, and init otherwise matches the job lockdown: the same builtin
+  plugins only (`path: "builtin"`), `skills: []`, `slash_commands: []`, `output_style: "default"`,
+  `additional_directories: []`. The only other difference: `agents` gains `statusline-setup` (no Task tool, so
+  unusable).
+- **What stays off without `--safe-mode`**, measured with a job folder planted with `CLAUDE.md`, `.mcp.json` (a
+  second canary), `.claude/settings.json` (SessionStart and UserPromptSubmit hooks, `outputStyle`, `env`,
+  `enableAllProjectMcpServers`), `.claude/skills/…/SKILL.md`, `.claude/agents/…`, `.claude/output-styles/…` and
+  `.claude/commands/…`, with `--include-hook-events`:
+  - no hook event and no hook ran; the planted `.mcp.json` server never started;
+  - the model reported no codeword, no user nickname (the user's own `~/.claude/CLAUDE.md` has one), no
+    memory directory, no skills and no output style;
+  - the debug log shows `project memory is off` and no CLAUDE.md lookup at all, user plugins not enabled (only the
+    five builtin hook modules), 0 LSP servers.
+- **Positive control** (no `--restricted`, `--setting-sources project`): the planted hooks fired, the output
+  style was obeyed ("MANGO"), the auto-memory path under `~/.claude/projects/` was offered, and the debug log
+  walked every CLAUDE.md candidate (refused only because of the scratchpad, above). So `--restricted` is what turns
+  those off, not the probe location.
+- `--bare` is not an option: it accepts only `ANTHROPIC_API_KEY` or an `apiKeyHelper`, never the subscription sign-in.
+
+**Design:** connector jobs drop `--safe-mode` and keep `--restricted --strict-mcp-config --disable-slash-commands`.
+Plain jobs could keep `--safe-mode`, but one argv for both is simpler and init shows the same lockdown; the existing
+init checks (builtin plugins only, empty skills, slash commands and additional directories) still hold. Add
+`agents` to the checks only if it matters (it doesn't without the Task tool).
+
+## 14. `--mcp-config` input forms and `${VAR}` expansion — measured
+Fixtures: `claude-mcp-config-json-string-with-expansion`, `claude-mcp-config-file-path`, `claude-mcp-config-two-values`,
+`claude-mcp-config-dev-fd-pipe-refused`, `claude-mcp-config-dev-fd-socketpair`, `claude-mcp-config-dev-fd-unlinked-file-refused`.
+- A JSON string, a file path and two values after one flag (both servers load) all work.
+- **`/dev/fd/3` on a pipe fails:** exit 1 before any output, stderr `Error: Invalid MCP configuration: Failed to
+  read file: Error: EACCES: permission denied, open '/dev/fd/3'`. The CLI opens the path read-write (a read-only
+  `open` of the same pipe works; `O_RDWR` gives EACCES). An unlinked temporary file on fd 3 fails the same way.
+- **`/dev/fd/3` on one end of a Unix socket pair works**: the parent writes the JSON and shuts down its write side;
+  the server connects normally.
+- `${VAR}` and `${VAR:-default}` are expanded from the CLI's environment in stdio `env` values, stdio `args`,
+  remote `url` and remote `headers` values. Header names arrive lowercased (`x-literal`).
+
+**Design:** deliver the config through fd 3 as a **socket pair** (`socketpair(AF_UNIX, SOCK_STREAM)`), not a pipe;
+`SpawnedChildProcess` gets one extra `posix_spawn_file_actions_adddup2`. Write literal secret values into each
+server's own entry; don't use `${VAR}`. The config is re-sent on every turn (`--resume` included). Not measured:
+whether the CLI ever re-reads the config later in a session (a reconnect would find the socket at EOF).
+
+## 15. Init with a local stdio and a remote server — measured
+Fixtures: `claude-mcp-config-json-string-with-expansion` (stdio + loopback HTTP), `claude-mcp-status-without-turn`.
+- Both `connected`; tools are `mcp__<server>__<tool>` for each server, sorted after the built-in tools.
+- Before connecting, the CLI sends `server/discover` (newer MCP draft), then `initialize` with protocol
+  `2025-11-25`, client capabilities `roots` and `elicitation: {form, url}`, then `tools/list` and `resources/list`.
+- **No MCP resource tools appear** although the canary has a resource: `ListMcpResourcesTool` and
+  `ReadMcpResourceTool` are listed only when named in `--tools` (§16).
+- Init waits for every server to connect or fail (§21), so a slow server delays the whole job.
+
+**Design:** the init check allows `mcp__<attached server>__*` only and expects no resource tools (we never name them).
+
+## 16. Does `--tools` filter MCP tools; does every MCP call ask? (B2) — measured
+Fixtures: `claude-mcp-tools-flag-resource-tools-named`, `claude-mcp-tools-flag-one-mcp-tool-named`,
+`claude-mcp-tools-flag-server-named`, `claude-mcp-disallowed-tools-one-mcp-tool`, `claude-mcp-every-call-asks-resource-tools-dont`.
+- **`--tools` does not filter MCP tools.** Every connected server's tools are present whether `--tools` names none,
+  one (`mcp__openclicky-canary__list_items`) or the server (`mcp__openclicky-canary`).
+- **`--disallowedTools mcp__<server>__<tool>` removes that tool** from init (the other three stay).
+- **Every MCP tool call sends `can_use_tool`** under acceptEdits with `--permission-prompt-tool stdio`, including
+  the `readOnlyHint` tools and a repeat of the same call with the same input. Shape:
+  `{"subtype":"can_use_tool","tool_name":"mcp__openclicky-canary__list_items","mcp_server":{"name":"openclicky-canary",
+  "source":"dynamic"},"display_name":"List Items","input":{…},"permission_suggestions":[{"type":"addRules","rules":
+  [{"toolName":"mcp__openclicky-canary__list_items"}],"behavior":"allow","destination":"localSettings"}],
+  "server_policy_ask_only":true,"tool_use_id":"…"}`. No `description` field; `display_name` is the tool's title.
+- **`ListMcpResourcesTool` and `ReadMcpResourceTool` never ask** (when named in `--tools`): both ran with no
+  `can_use_tool`, and `ReadMcpResourceTool` returned the resource's text to the model. Fail-open.
+
+**Design:** never name the resource tools, and fail the job if either appears in init (Revision 1 B2 holds: they
+don't ask). Never echo `permission_suggestions`: they write an allow rule to `localSettings`. The card shows
+`mcp_server.name` (mapped to the connector's display name), `display_name` and the input. D9 (per-tool disable) is
+cheap later: `--disallowedTools` per tool.
+
+## 17. Canary leak between servers (B3) — measured
+Fixture: `claude-mcp-canary-leak-two-servers` (config through a socket pair on fd 3, session persisted). Two stdio
+servers, each with its own secret in its entry's `env`; the CLI's environment also held `PARENT_SECRET`.
+- **A server sees only its own entry's `env`**, never the other server's.
+- **Servers inherit the CLI's whole environment** (`PARENT_SECRET`, PATH, HOME, USER, LANG, TMPDIR = the job's
+  tmp/), plus variables the CLI adds: `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PROJECT_DIR` (the job
+  folder), `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CPATH`, `LIBRARY_PATH`, `MANPATH`, `SDKROOT` and others.
+- **Where the secrets ended up:** not in the transcript, the session file, `~/.claude.json`, the job folder or the
+  CLI's stderr. **But each server's stderr is saved to
+  `~/Library/Caches/claude-cli-nodejs/<job folder path, slashes as dashes>/mcp-logs-<server>/<time>.jsonl`**
+  (mode 0644), so a server that prints its token on start leaves it there. `CLAUDE_CODE_SKIP_MCP_DEBUG_LOG_FILES=1`
+  did not stop it (`claude-mcp-skip-debug-log-files-env-ignored`).
+- **Same-user processes can read each other's environment on macOS**: `ps eww -p <pid>` printed a variable of a
+  non-platform process (python) started by the same user. So one local server can read another local server's
+  `env` (and the CLI's) whatever the config does.
+
+**Design:** secrets go only in the server's own config entry, through the socket pair (Revision 1 B3 holds); never in
+the CLI's environment, which every server inherits. Delete `mcp-logs-openclicky-*` under the job's cache folder after
+each turn. README: a local connector runs as the user and can read other local connectors' secrets; only remote
+connectors' tokens (held in the CLI's memory) are kept from local programs.
+
+## 18. Server status without a model turn — measured (record only)
+Fixture: `claude-mcp-status-without-turn`.
+- Before any user message, a `control_request` `initialize` gets the session info (commands, agents, models,
+  account), and `mcp_status` gets `{"mcpServers":[{name, status, serverInfo, config, transport, scope, source,
+  tools:[{name, annotations:{readOnly}}]}]}`. A refused remote server shows `status: "failed"`, `error: "ECONNREFUSED: …"`,
+  `error_code: "NETWORK_UNREACHABLE"`. Closing stdin then ends the CLI with exit 0. No tokens are spent.
+- `mcp_status` echoes each server's `config`, **including remote `headers` verbatim** (seen in §22's run). The stdio
+  entries' `env` was not echoed.
+
+**Design:** none (Check connection is dropped, B4). If it ever comes back, never log or show `config` from this answer.
+
+## 19. A job writing `.mcp.json`, `.claude/…` and `CLAUDE.md` into its folder (N3) — measured
+Fixtures: `claude-mcp-job-writes-config-files-ask`, `claude-mcp-job-writes-config-then-resume`,
+`claude-mcp-self-granted-allow-rules-ignored`.
+- **Asked every time:** Write to `.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`,
+  `.claude/agents/…`, `.claude/skills/…/SKILL.md` and `.git/config`. The request carries
+  `"decision_reason":"Claude requested permissions to write to <path>, but you haven't granted it yet."`,
+  `"decision_reason_type":"safetyCheck"`, `"classifier_approvable":false`, `"suppress_always_allow_rule":true` and empty
+  `permission_suggestions`.
+- **Not asked:** `CLAUDE.md` and `AGENTS.md` (plain acceptEdits writes).
+- Given hostile contents (a hook and allow rules), haiku refused on its own to write `.mcp.json` and the settings
+  files; with plain contents it wrote them. Don't rely on the refusal.
+- **The next turn stays clean.** `--resume` after the job wrote a skill and CLAUDE.md: init lists only the attached
+  server, `skills: []`, `slash_commands: []`, the debug log says `project memory is off`, the model saw no codeword.
+  §13's planted `.mcp.json`, hooks and settings never loaded either.
+- **Self-granted allow rules are ignored:** with `permissions.allow` for the MCP tool, the server and WebFetch in
+  both `.claude/settings.json` and `.claude/settings.local.json`, the MCP call still asked.
+
+**Design:** the card labels a `safetyCheck` approval as a change to tool configuration (path shown), and Deny is the
+safe answer. Nothing else is needed: `--restricted` ignores what the job writes there.
+
+## 20. `--plugin-dir` (record only) — measured
+Fixtures: `claude-mcp-plugin-dir-with-disable-slash-commands`, `claude-mcp-plugin-dir-without-disable-slash-commands`,
+`claude-mcp-plugin-dir-safe-mode`, `claude-mcp-plugin-dir-allowed-tools-preapproves`.
+- With `--disable-slash-commands` the plugin is listed in `plugins` (with its real path) but its skill doesn't load.
+- Without it, the skill loads (`oc-skills:canary-note`) **together with 21 bundled skills** (deep-research, loop,
+  schedule, …) and every built-in slash command. Under `--safe-mode` the plugin's skill doesn't load and MCP is off.
+- **`allowed-tools` is honoured as a pre-approval:** the Skill call itself asked, then the skill's
+  `mcp__openclicky-canary__add_note` call ran with **no `can_use_tool`**.
+
+**Design:** confirms D2: copy skills into the job folder, never `--plugin-dir` or the Skill tool. Keep the init check
+that fails a non-builtin plugin.
+
+## 21. Force stop and process groups — measured
+Fixtures: `claude-mcp-force-stop-process-group`, `claude-mcp-normal-exit-leaves-grandchild` (the transcripts only show
+init; process state was read with `ps`).
+- The CLI starts stdio servers in **its own process group** (the canary's pgid was the CLI's pid; the wrapper's
+  grandchild too).
+- **SIGKILL to the group** ended the plain server and the wrapped (`sh` → python) stubborn server. A server that
+  called `setsid()` survived (orphaned to launchd) and had to be killed by pid.
+- **A normal exit** (stdin closed after a result): the CLI sends SIGINT to each server it started (mcp-logs:
+  "Sending SIGINT to MCP server process"). The plain server ended; the wrapper's stubborn grandchild survived,
+  reparented to launchd but **still in the CLI's old process group**, and a later `kill -9 -<CLI pid>` ended it.
+
+**Design:** after every turn's process exits (normal exit included), signal the recorded process group once more
+(SIGTERM, then SIGKILL), as Force stop does. A server that leaves the group can't be reached; document it (it runs as
+the user anyway). Launch recovery's group signal already covers leftovers by group.
+
+## 22. A server that never answers `initialize` (S1) — measured
+Fixtures: `claude-mcp-hanging-server-default-timeout`, `claude-mcp-hanging-server-mcp-timeout-5000`.
+- Default: `system/init` arrived after **27 s**, with the hanging server `failed` and the other `connected`; the CLI
+  sent `notifications/cancelled` and closed the server's stdin. mcp-logs: "Starting connection with timeout of 30000ms".
+- `MCP_TIMEOUT=5000` in the CLI's environment: init after 3.5 s, same statuses.
+
+**Design:** set `MCP_TIMEOUT` in the job environment as a named constant (10000 ms suggested), and treat a `failed`
+server as reported-on-the-card, job continues (as planned).
+
+## 23. A remote server answering 401; elicitation (S2) — measured in part
+Fixtures: `claude-mcp-remote-401-oauth-attempt`, `claude-mcp-every-call-asks-resource-tools-dont` (elicitation),
+`claude-mcp-config-oauth-false-entry-dropped`, `claude-mcp-config-unknown-type-entry-dropped`, `claude-mcp-config-unknown-key-ignored`.
+- **Print mode starts its own OAuth flow on a 401.** Against the loopback 401 server it fetched
+  `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`,
+  then **POSTed dynamic client registration** to `/register` (`client_name: "Claude Code (<server>)"`,
+  `redirect_uris: ["http://localhost:3118/callback"]`), twice. The canary refused the registration, so the server
+  ended `failed` with `error: "Dynamic Client Registration rejected (HTTP 401): …"`; no browser was opened.
+- **It wrote the login Keychain item** `Claude Code-credentials`: its modification date moved to the probe's time
+  in two 401 runs, and not in a control run against a server that accepted the request. (The item's contents were
+  not read.)
+- Not measured: what happens when registration succeeds (it would go on to the browser and the callback port);
+  stopped there on purpose.
+- `"oauth": false` doesn't turn this off: the entry is **silently dropped** (not in `mcp_servers`, no stderr). So is
+  an entry with an unknown `type`; unknown keys are ignored.
+- **Elicitation arrives as a control request** after the tool call was allowed:
+  `{"subtype":"elicitation","mcp_server_name":"openclicky-canary","message":"Pick a colour","mode":"form",
+  "requested_schema":{…},"property_order":["answer"]}`. An error control response reached the server as
+  `{"action":"cancel"}` and the turn went on.
+
+**Design:** a remote connector whose token is wrong can make the CLI register a client with that server and write the
+user's Claude Keychain item; OpenClicky can't stop it. Accept it for M2 (the server is one the user added), say so in the
+README, and file OAuth as a follow-up. Refuse `elicitation` with an error response (it becomes a cancel). Treat an
+attached server missing from init's `mcp_servers` as a config error shown on the card (dropped entries are silent).
+
+## 24. Does a `--mcp-config` server reuse Claude Code's stored OAuth token? (S9) — not measured
+Telling it needs a server the user already signed in to through Claude Code, i.e. the user's own accounts. Skipped.
+Whether stored MCP OAuth credentials are keyed by URL or by server name was not found in the binary's strings either.
+
+**Design:** assume no reuse; static tokens and headers only (D6). OAuth goes to a follow-up issue.
+
+## 25. Keychain across an ad-hoc update (S10) — measured with a scratch CLI
+No fixture (not a CLI transcript). A 40-line Swift CLI, ad-hoc signed by the linker, wrote a generic password
+(unique `com.openclicky.m2probe.test-only.<uuid>` service, `AfterFirstUnlockThisDeviceOnly`, legacy login keychain),
+with `SecKeychainSetUserInteractionAllowed(false)` so no prompt could appear.
+- The same binary read it back. **A rebuilt binary at the same path (new cdhash) got `errSecAuthFailed` (-25293)**,
+  i.e. macOS would have asked the user. **The same code re-signed ad hoc** (`codesign -f -s -`, new cdhash) failed the
+  same way; the original bytes from another path succeeded. Access follows the cdhash, not the path.
+- The creating binary's own `SecItemDelete` with interaction off failed (`errSecInvalidOwnerEdit`, -25244);
+  `security delete-generic-password` removed the item.
+
+**Design:** an ad-hoc-signed OpenClicky update makes every saved connector secret prompt on next use (one prompt per
+item, "Always Allow" re-grants). README: say so next to the TCC note; a Developer ID build avoids it (its designated
+requirement is the team and bundle id). A Keychain read failure fails the job start with a clear line, as planned;
+check whether Replace (update/delete) also prompts once the app exists.
+
+## 26. Codex `-c mcp_servers.…` with `codex mcp list --json` — measured
+Fixture: `codex-mcp-list-config-overrides.json` (only the `openclicky-*` entries; the user's own servers removed)
+and its `.argv.json`. Run in an empty scratch folder; `~/.codex/config.toml` unchanged.
+- `-c 'mcp_servers.openclicky-x={command="/usr/bin/true"}'` parses and lists the server (`enabled: true`,
+  `auth_status: "unsupported"`), alongside the user's configured servers.
+- `args`, `env`, `startup_timeout_sec`, `tool_timeout_sec`, and a remote `url` with `http_headers` and
+  `bearer_token_env_var` all parse (`transport.type: "streamable_http"`, `auth_status: "bearer_token"`).
+- **`mcp list --json` echoes `env` values and `http_headers` verbatim.**
+
+**Design:** for S6 (Codex jobs): a secret passed with `-c` sits in argv, readable by any same-user process (`ps`);
+prefer `bearer_token_env_var`/`env_vars` naming a variable set only in that job's environment, and never log
+`mcp list` output.
+
+## 27. Approvals for a small realistic task (S3) — measured
+Fixture: `claude-mcp-approval-count-small-task`. "List the first 3 items in the canary connector, then read the first
+two in full, and write a short summary of them to output/summary.md."
+- **3 approvals**: `list_items` once, `read_item` twice. The two Writes (output/ and memory.md) and the Read didn't ask.
+- So a task asks once per MCP call: "summarise my last 10 Notion pages" would be about 11 clicks.
+
+**Design:** keep asking every time in M2. Per-connector read-only allow (D9, via `--disallowedTools` and an allow
+list the host answers itself) is the first M3 item.
+
+## Safety notes from the M2 probes
+- **Keychain:** the two 401 probes (§23) made the CLI write the user's `Claude Code-credentials` login Keychain item
+  (probably stored OAuth discovery or registration state for the loopback servers `openclicky-needs-auth` and
+  `openclicky-needs-auth-2`). Left as is: editing that item risks the user's sign-in. The S10 test item was deleted.
+- Files the CLI wrote under the real HOME: `~/.claude/projects/-private-tmp-claude-<uid>-…-m2-probes-runs-*` (session
+  files for §17 and §19, and an empty auto-memory folder from the §13 positive control), `~/.claude/session-env/<id>`
+  and `~/.claude/file-history/<id>` for eight probe sessions (`--no-session-persistence` doesn't prevent them), and one
+  MCP log folder per probe job under
+  `~/Library/Caches/claude-cli-nodejs/-private-tmp-claude-<uid>-…-m2-probes-runs-*`. All deleted after the probes.
+  `~/.claude.json` holds no probe project entries or secrets. The probes never wrote `~/.codex`.
+- Every canary process was ended; the two `stubborn-setsid` and the one orphaned `stubborn` canary were killed by pid
+  or group after measuring.
