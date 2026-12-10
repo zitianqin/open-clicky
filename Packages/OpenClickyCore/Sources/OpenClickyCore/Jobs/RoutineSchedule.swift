@@ -91,10 +91,10 @@ public enum RoutineSchedule: Codable, Hashable, Sendable {
     // until Monday is far past it either way.
     static let catchUpWindowForTimeOfDaySchedules: TimeInterval = 12 * secondsPerHour
 
-    // A week holds at least one weekday in every calendar that has weekdays at all, so
-    // looking a week ahead finds the next one; a calendar that counts every day as
-    // weekend has none, and the routine never runs rather than running on a weekend.
-    static let maximumDaysSearchedForNextWeekday = 7
+    // Today, whose occurrence may already be past, then a week: a week holds at least
+    // one weekday in every calendar that has weekdays at all. A calendar that counts every
+    // day as weekend has none, and the routine never runs rather than running on a weekend.
+    static let maximumDaysSearchedForNextOccurrence = 8
 
     // How long after a missed occurrence a single catch-up run may still start: half the
     // interval, so a late run is always closer to its own occurrence than to the next.
@@ -109,25 +109,22 @@ public enum RoutineSchedule: Codable, Hashable, Sendable {
 
     // The first occurrence strictly after `date`, or nil if the calendar has none (no
     // weekday at all). `intervalAnchor` is only read by `everyHours`: the occurrence the
-    // interval counts from. Daylight saving: a time that doesn't exist that day (the
-    // spring-forward gap) runs at the next time that does, and a time that happens twice
-    // (fall back) runs at the first, so each day has exactly one occurrence.
+    // interval counts from.
+    //
+    // Time-of-day forms work out each day's one occurrence from the start of that day
+    // and walk forward a day at a time, rather than asking for the next matching time
+    // after `date`: when the clocks go back, a date between the two 1:30s would
+    // otherwise match the second one and run that day twice. A time that doesn't exist
+    // that day (the spring-forward gap) runs at the next time that does; a time that
+    // happens twice runs at the first.
     public func nextOccurrence(after date: Date, intervalAnchor: Date, calendar: Calendar) -> Date? {
         switch self {
         case .daily(let timeOfDay):
-            return Self.nextDate(after: date, at: timeOfDay, calendar: calendar)
+            return Self.firstDailyOccurrence(after: date, at: timeOfDay, calendar: calendar) { _ in true }
         case .weekdays(let timeOfDay):
-            var searchStartDate = date
-            for _ in 0..<Self.maximumDaysSearchedForNextWeekday {
-                guard let candidateDate = Self.nextDate(after: searchStartDate, at: timeOfDay, calendar: calendar) else {
-                    return nil
-                }
-                if !calendar.isDateInWeekend(candidateDate) {
-                    return candidateDate
-                }
-                searchStartDate = candidateDate
+            return Self.firstDailyOccurrence(after: date, at: timeOfDay, calendar: calendar) { occurrence in
+                !calendar.isDateInWeekend(occurrence)
             }
-            return nil
         case .everyHours(let hourInterval):
             let intervalLength = hourInterval.timeInterval
             let intervalsSinceAnchor = ((date.timeIntervalSince(intervalAnchor)) / intervalLength).rounded(.down)
@@ -135,14 +132,33 @@ public enum RoutineSchedule: Codable, Hashable, Sendable {
         }
     }
 
-    private static func nextDate(after date: Date, at timeOfDay: RoutineTimeOfDay, calendar: Calendar) -> Date? {
-        calendar.nextDate(
-            after: date,
-            matching: DateComponents(hour: timeOfDay.hour, minute: timeOfDay.minute, second: 0),
-            matchingPolicy: .nextTime,
-            repeatedTimePolicy: .first,
-            direction: .forward
-        )
+    // The first day's occurrence, from the day `date` falls on, that is after `date` and
+    // on a day `isRunDay` accepts.
+    private static func firstDailyOccurrence(
+        after date: Date,
+        at timeOfDay: RoutineTimeOfDay,
+        calendar: Calendar,
+        isRunDay: (Date) -> Bool
+    ) -> Date? {
+        let startOfFirstDay = calendar.startOfDay(for: date)
+        for dayOffset in 0..<maximumDaysSearchedForNextOccurrence {
+            guard let dayInSearch = calendar.date(byAdding: .day, value: dayOffset, to: startOfFirstDay),
+                  let occurrence = calendar.date(
+                      bySettingHour: timeOfDay.hour,
+                      minute: timeOfDay.minute,
+                      second: 0,
+                      of: dayInSearch,
+                      matchingPolicy: .nextTime,
+                      repeatedTimePolicy: .first,
+                      direction: .forward
+                  ) else {
+                return nil
+            }
+            if occurrence > date, isRunDay(occurrence) {
+                return occurrence
+            }
+        }
+        return nil
     }
 
     // MARK: Directive text

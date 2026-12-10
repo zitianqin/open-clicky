@@ -8,6 +8,8 @@ struct RoutineRunHistoryTests {
 
     private enum RunEnding {
         case stillRunning
+        case waitingOnTheUser
+        case interrupted
         case completed
         case failedResumably
         case failedForGood
@@ -38,6 +40,18 @@ struct RoutineRunHistoryTests {
         switch ending {
         case .stillRunning:
             events = [.slotGranted, .sessionStarted]
+        case .waitingOnTheUser:
+            let approvalRequest = JobApprovalRequest(
+                requestID: "search",
+                toolName: "WebSearch",
+                displayName: "Web search",
+                inputSummary: "weather",
+                toolInput: .object(["query": .string("weather")]),
+                target: .unspecified
+            )
+            events = [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest)]
+        case .interrupted:
+            events = [.slotGranted, .sessionStarted, .turnFinished(.interrupted(reason: .appStoppedWhileAgentWasWorking))]
         case .completed:
             events = [.slotGranted, .sessionStarted, .turnFinished(.completed)]
         case .failedResumably:
@@ -86,16 +100,30 @@ struct RoutineRunHistoryTests {
         #expect(olderRecord.schemaVersion == JobRecord.currentSchemaVersion)
     }
 
-    // The first turn's outcome is kept for good; a later turn the user asked for doesn't
-    // change it.
-    @Test func onlyTheFirstTurnsOutcomeIsKept() throws {
-        var runRecord = try makeRun(minutesAfterFirst: 0, ending: .failedResumably)
-        #expect(runRecord.routineRun?.firstTurnOutcome == .failed(reason: .couldNotStart(detail: "missing")))
+    // A turn that doesn't send the brief (a follow-up, or carrying on after an answered
+    // brief) never changes the brief's outcome.
+    @Test func laterTurnsDontChangeTheBriefsOutcome() throws {
+        var runRecord = try makeRun(minutesAfterFirst: 0, ending: .stillRunning)
+        // The model answered the brief, so a Resume carries on rather than resending it.
+        runRecord.unansweredTurn = nil
+        try runRecord.applyLifecycleEvent(.turnFinished(.failed(reason: .agentReportedError(message: "boom"))), at: firstCreationDate)
         for event in [JobLifecycleEvent.resumeRequested, .slotGranted, .sessionStarted, .turnFinished(.completed)] {
             try runRecord.applyLifecycleEvent(event, at: firstCreationDate)
         }
         #expect(runRecord.lifecycleState == .finished(outcome: .completed))
-        #expect(runRecord.routineRun?.firstTurnOutcome == .failed(reason: .couldNotStart(detail: "missing")))
+        #expect(runRecord.routineRun?.briefTurnOutcome == .failed(reason: .agentReportedError(message: "boom")))
+    }
+
+    // Regression: a brief interrupted before its answer and resumed is sent again, and the
+    // resent brief's failure is what counts, not the interruption.
+    @Test func aResentBriefsOutcomeReplacesTheInterruption() throws {
+        var runRecord = try makeRun(minutesAfterFirst: 0, ending: .interrupted)
+        #expect(runRecord.routineRun?.briefTurnOutcome == .interrupted(reason: .appStoppedWhileAgentWasWorking))
+        for event in [JobLifecycleEvent.resumeRequested, .slotGranted, .turnFinished(.failed(reason: .couldNotStart(detail: "missing")))] {
+            try runRecord.applyLifecycleEvent(event, at: firstCreationDate)
+        }
+        #expect(runRecord.routineRun?.briefTurnOutcome == .failed(reason: .couldNotStart(detail: "missing")))
+        #expect(RoutineRunHistory.consecutiveFailedRunCount(of: try makeRoutine(), in: [runRecord]) == 1)
     }
 
     // MARK: Derived values
@@ -149,6 +177,18 @@ struct RoutineRunHistoryTests {
         #expect(keptRecords.map(\.id) == [usersOwnJob.id, otherRoutinesRun.id, newerRun.id])
     }
 
+    // An older run still waiting on the user stays listed next to a newer finished one,
+    // and its id is offered for continue and cancel.
+    @Test func olderUnfinishedRunsStayListed() throws {
+        let olderWaitingRun = try makeRun(minutesAfterFirst: 0, ending: .waitingOnTheUser)
+        let newerFinishedRun = try makeRun(minutesAfterFirst: 60, ending: .completed)
+        let olderFinishedRun = try makeRun(minutesAfterFirst: -60, ending: .completed)
+        let jobRecords = [newerFinishedRun, olderWaitingRun, olderFinishedRun]
+        #expect(RoutineRunHistory.keepingOnlyLatestRunPerRoutine(jobRecords).map(\.id) == [newerFinishedRun.id, olderWaitingRun.id])
+        let recallBlock = try JobRecallBlock(jobRecordsMostRecentFirst: jobRecords, newJobAutonomyLevel: .askEachTime)
+        #expect(recallBlock.jobShortIDs == [newerFinishedRun.id.shortID, olderWaitingRun.id.shortID])
+    }
+
     // A routine that runs every hour can't push the user's own jobs out of the chat's
     // recall, and its short ids aren't offered for continue or cancel.
     @Test func theRecallBlockQuotesOnlyTheLatestRunOfEachRoutine() throws {
@@ -171,7 +211,8 @@ struct RoutineRunHistoryTests {
         let oldCompletedRun = try makeRun(minutesAfterFirst: 1, ending: .completed)
         let oldestCompletedRun = try makeRun(minutesAfterFirst: 0, ending: .completed)
         let oldFailedForGoodRun = try makeRun(minutesAfterFirst: 2, ending: .failedForGood)
-        // Never pruned: still working, or finished but resumable.
+        // Resumable runs are pruned too: hidden behind the newer runs, nobody can reach them.
+        // Only an unfinished one is never pruned.
         let oldRunningRun = try makeRun(minutesAfterFirst: 3, ending: .stillRunning)
         let oldResumableFailedRun = try makeRun(minutesAfterFirst: 4, ending: .failedResumably)
         let oldCancelledRun = try makeRun(minutesAfterFirst: 5, ending: .cancelled)
@@ -181,8 +222,20 @@ struct RoutineRunHistoryTests {
         }
         let jobRecords = newestRuns + [oldCompletedRun, oldestCompletedRun, oldFailedForGoodRun, oldRunningRun, oldResumableFailedRun, oldCancelledRun] + usersOwnJobs
 
-        #expect(RoutineRunHistory.runsToPrune(from: jobRecords) == [oldestCompletedRun.id, oldCompletedRun.id, oldFailedForGoodRun.id])
+        #expect(RoutineRunHistory.runsToPrune(from: jobRecords) == [
+            oldestCompletedRun.id, oldCompletedRun.id, oldFailedForGoodRun.id, oldResumableFailedRun.id, oldCancelledRun.id,
+        ])
+        #expect(!RoutineRunHistory.runsToPrune(from: jobRecords).contains(oldRunningRun.id))
         #expect(RoutineRunHistory.runsToPrune(from: newestRuns + usersOwnJobs).isEmpty)
+    }
+
+    @Test func fifteenInterruptedRunsLeaveTen() throws {
+        let interruptedRuns = try (0..<15).map { runIndex in
+            try makeRun(minutesAfterFirst: runIndex, ending: .interrupted)
+        }
+        let prunedRunIDs = RoutineRunHistory.runsToPrune(from: interruptedRuns)
+        #expect(prunedRunIDs == interruptedRuns.prefix(5).map(\.id))
+        #expect(interruptedRuns.count - prunedRunIDs.count == RoutineRunHistory.maximumKeptRunsPerRoutine)
     }
 
     // The run holding the latest scheduled occurrence records that it's spent, so it stays

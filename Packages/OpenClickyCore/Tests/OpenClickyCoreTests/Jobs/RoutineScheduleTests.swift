@@ -54,6 +54,17 @@ struct RoutineScheduleTests {
         ])
     }
 
+    // Starting between the two 1:30s of the night the clocks go back, the day's run has
+    // already happened at the first one, so the next is the following day's.
+    @Test func noSecondRunInTheRepeatedHour() throws {
+        let newYorkCalendar = try calendar(timeZoneIdentifier: "America/New_York")
+        let betweenTheTwoRepeatedTimes = try date("2026-11-01T01:45:00-04:00")
+        let expectedNextOccurrence = try date("2026-11-02T01:30:00-05:00")
+        for schedule in [RoutineSchedule.daily(at: try timeOfDay(1, 30)), .weekdays(at: try timeOfDay(1, 30))] {
+            #expect(schedule.nextOccurrence(after: betweenTheTwoRepeatedTimes, intervalAnchor: betweenTheTwoRepeatedTimes, calendar: newYorkCalendar) == expectedNextOccurrence)
+        }
+    }
+
     // The weekend comes from the calendar's locale: in Israel it's Friday and Saturday.
     @Test func weekdaysSkipTheCalendarsOwnWeekend() throws {
         let israelCalendar = try calendar(timeZoneIdentifier: "Asia/Jerusalem", localeIdentifier: "he_IL")

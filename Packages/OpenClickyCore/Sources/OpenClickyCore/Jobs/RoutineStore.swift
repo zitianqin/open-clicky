@@ -47,6 +47,9 @@ public enum RoutineStoreChange: Hashable, Sendable {
 //
 // A change is saved before it is kept: one that can't be written throws and changes
 // nothing, so memory never holds a routine (or a spent occurrence) the file doesn't.
+// A failed save leaves `consumedThrough` where it was, so the planner must treat a throw
+// as "routines off, with the reason" and never re-arm on it: the same past deadline would
+// fire again at once, in a loop.
 // `publishChange` is called on this actor with each change kept, before the changing
 // method returns, so whoever shows the routines gets them in order.
 public actor RoutineStore {

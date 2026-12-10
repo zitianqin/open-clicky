@@ -183,7 +183,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // existed.
     public let autonomyLevel: JobAutonomyLevel
     // The routine that started this job and for which occurrence; nil for the user's own
-    // jobs and for every record saved before routines existed. Only its first-turn
+    // jobs and for every record saved before routines existed. Only its brief turn's
     // outcome ever changes (`setLifecycleState`).
     public private(set) var routineRun: JobRoutineRun?
     public private(set) var lifecycleState: JobLifecycleState
@@ -347,12 +347,13 @@ public struct JobRecord: Codable, Hashable, Sendable {
             turnInProgress = leavingTurn
         }
         if case .finished(let outcome) = newLifecycleState {
-            turnInProgress = nil
-            // The first finish is the first turn's: every later turn starts from a finished
-            // job (`resumeRequested`), so this is set once and never overwritten.
-            if routineRun != nil, routineRun?.firstTurnOutcome == nil {
-                routineRun?.firstTurnOutcome = outcome
+            // Every turn that sends the routine's brief records how it ended, the latest
+            // winning: a brief interrupted before its answer and then resumed is sent again,
+            // and that second try is the one that counts.
+            if routineRun != nil, turnInProgress == .initialBrief {
+                routineRun?.briefTurnOutcome = outcome
             }
+            turnInProgress = nil
         }
         if newLifecycleState == .queued, previousLifecycleState != .queued, pendingTurn == nil {
             pendingTurn = unansweredTurn ?? .continueWhereItStopped

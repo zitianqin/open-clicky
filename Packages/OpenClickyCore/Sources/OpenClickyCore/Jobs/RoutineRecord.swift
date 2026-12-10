@@ -77,15 +77,16 @@ public struct JobRoutineRun: Codable, Hashable, Sendable {
     // The scheduled time this run is for; nil for a run the user started by hand (Run
     // now), which spends no occurrence.
     public let occurrence: Date?
-    // How the run's first turn (the routine's brief) ended, set by the record when that
-    // turn finishes and never changed after. Only it counts toward the failure streak: a
-    // follow-up the user sends later is their own work, not the routine's. Nil while the
-    // first turn hasn't finished.
-    public internal(set) var firstTurnOutcome: JobOutcome?
+    // How the latest turn that sent the routine's brief ended (`JobTurn.initialBrief`),
+    // set by the record whenever such a turn finishes. Only it counts toward the failure
+    // streak: a follow-up the user sends later is their own work, not the routine's. A
+    // brief interrupted before its answer and resumed is sent again, and that later try
+    // replaces the interruption. Nil until a brief turn has finished.
+    public internal(set) var briefTurnOutcome: JobOutcome?
 
     public init(routineID: RoutineID, occurrence: Date?) {
         self.routineID = routineID
         self.occurrence = occurrence
-        firstTurnOutcome = nil
+        briefTurnOutcome = nil
     }
 }

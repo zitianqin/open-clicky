@@ -46,8 +46,8 @@ public enum RoutineRunHistory {
     }
 
     // How many of the routine's latest runs, created since `failureStreakResetAt`,
-    // failed their first turn without a success in between. Only the first turn counts
-    // (`JobRoutineRun.firstTurnOutcome`); a run whose first turn is still going, was
+    // failed their brief turn without a success in between. Only the brief turn counts
+    // (`JobRoutineRun.briefTurnOutcome`); a run whose brief turn is still going, was
     // cancelled or was interrupted neither adds to the streak nor ends it.
     public static func consecutiveFailedRunCount(of routineRecord: RoutineRecord, in jobRecords: [JobRecord]) -> Int {
         var consecutiveFailedRunCount = 0
@@ -55,7 +55,7 @@ public enum RoutineRunHistory {
             guard runRecord.createdAt >= routineRecord.failureStreakResetAt else {
                 break
             }
-            switch runRecord.routineRun?.firstTurnOutcome {
+            switch runRecord.routineRun?.briefTurnOutcome {
             case .failed?:
                 consecutiveFailedRunCount += 1
             case .completed?:
@@ -69,10 +69,48 @@ public enum RoutineRunHistory {
 
     // MARK: Lists
 
-    // `jobRecords` with only the latest run of each routine left in, in their given
-    // order; the user's own jobs are all kept. For the chat's recall block and the panel's
-    // Jobs list, so a routine that runs every hour can't push every other job out.
+    // `jobRecords` with each routine's older finished runs left out, in their given order:
+    // a routine's latest run is kept, and so is any run that hasn't finished (one waiting
+    // on the user must stay listed, and its id offered for continue and cancel). The
+    // user's own jobs are all kept. For the chat's recall block and the panel's Jobs list,
+    // so a routine that runs often can't push every other job out.
     public static func keepingOnlyLatestRunPerRoutine(_ jobRecords: [JobRecord]) -> [JobRecord] {
+        let latestRunIDByRoutineID = latestRunIDByRoutineID(in: jobRecords)
+        return jobRecords.filter { jobRecord in
+            guard let routineID = jobRecord.routineRun?.routineID else { return true }
+            return latestRunIDByRoutineID[routineID] == jobRecord.id || !isFinished(jobRecord)
+        }
+    }
+
+    // MARK: Pruning
+
+    // The routine runs to delete (record and folder), oldest first: per routine, any
+    // finished run with no session process past the newest `maximumKeptRunsPerRoutine`.
+    // That includes runs that could still be resumed (failed, cancelled, interrupted):
+    // once a newer run exists they're hidden from the recall block and the Jobs list
+    // (`keepingOnlyLatestRunPerRoutine`), so nobody can reach them to resume, and keeping
+    // them would let a routine that keeps failing grow the store without limit. Never
+    // pruned:
+    // - a run that hasn't finished, which is still shown and may be working;
+    // - the routine's latest run, whatever it is;
+    // - the run carrying the routine's latest scheduled occurrence, which records that
+    //   the occurrence is spent (see `latestRunOccurrence`).
+    // The user's own jobs are never pruned. A deleted routine's runs are pruned the same way.
+    public static func runsToPrune(from jobRecords: [JobRecord]) -> [JobID] {
+        let routineIDs = Set(jobRecords.compactMap(\.routineRun?.routineID))
+        var prunedRuns: [JobRecord] = []
+        for routineID in routineIDs {
+            let latestOccurrence = latestRunOccurrence(ofRoutine: routineID, in: jobRecords)
+            let runsPastTheKeptOnes = runsNewestFirst(ofRoutine: routineID, in: jobRecords).dropFirst(maximumKeptRunsPerRoutine)
+            prunedRuns += runsPastTheKeptOnes.filter { runRecord in
+                let carriesLatestOccurrence = latestOccurrence != nil && runRecord.routineRun?.occurrence == latestOccurrence
+                return isFinished(runRecord) && runRecord.sessionProcess == nil && !carriesLatestOccurrence
+            }
+        }
+        return prunedRuns.sorted { wasCreatedLater($1, than: $0) }.map(\.id)
+    }
+
+    private static func latestRunIDByRoutineID(in jobRecords: [JobRecord]) -> [RoutineID: JobID] {
         var latestRunByRoutineID: [RoutineID: JobRecord] = [:]
         for jobRecord in jobRecords {
             guard let routineID = jobRecord.routineRun?.routineID else { continue }
@@ -81,44 +119,7 @@ public enum RoutineRunHistory {
             }
             latestRunByRoutineID[routineID] = jobRecord
         }
-        return jobRecords.filter { jobRecord in
-            guard let routineID = jobRecord.routineRun?.routineID else { return true }
-            return latestRunByRoutineID[routineID]?.id == jobRecord.id
-        }
-    }
-
-    // MARK: Pruning
-
-    // The routine runs to delete (record and folder), oldest first: per routine, the runs
-    // past the newest `maximumKeptRunsPerRoutine`, except any that may still matter:
-    // - one that hasn't finished, or still has a process on its session;
-    // - one that finished without completing but can be resumed (failed, cancelled or
-    //   interrupted): the user may still want to pick it up;
-    // - the one carrying the routine's latest scheduled occurrence, which records that
-    //   the occurrence is spent (see `latestRunOccurrence`).
-    // The user's own jobs are never pruned. A routine that was deleted still has its runs
-    // pruned the same way.
-    public static func runsToPrune(from jobRecords: [JobRecord]) -> [JobID] {
-        let routineIDs = Set(jobRecords.compactMap(\.routineRun?.routineID))
-        var prunedRuns: [JobRecord] = []
-        for routineID in routineIDs {
-            let latestOccurrence = latestRunOccurrence(ofRoutine: routineID, in: jobRecords)
-            let runsPastTheKeptOnes = runsNewestFirst(ofRoutine: routineID, in: jobRecords).dropFirst(maximumKeptRunsPerRoutine)
-            prunedRuns += runsPastTheKeptOnes.filter { runRecord in
-                isPrunable(runRecord) && (latestOccurrence == nil || runRecord.routineRun?.occurrence != latestOccurrence)
-            }
-        }
-        return prunedRuns.sorted { wasCreatedLater($1, than: $0) }.map(\.id)
-    }
-
-    private static func isPrunable(_ runRecord: JobRecord) -> Bool {
-        guard runRecord.sessionProcess == nil, case .finished(let outcome) = runRecord.lifecycleState else {
-            return false
-        }
-        if case .completed = outcome {
-            return true
-        }
-        return !outcome.isResumable
+        return latestRunByRoutineID.mapValues(\.id)
     }
 
     private static func isFinished(_ jobRecord: JobRecord) -> Bool {
