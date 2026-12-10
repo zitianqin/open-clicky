@@ -7,8 +7,8 @@ import Foundation
 // they are quoted as data the way `AgentSessionSystemPrompt` quotes earlier exchanges:
 // one JSON line per job inside a fence, which the prompt says holds no instructions.
 // JSON's default escaping of "/" keeps a quoted closing fence from ending the block.
-// `[JOB:` and `[POINT:` tags are removed from the quoted text, so the agent can't echo
-// one back as its own directive. `jobShortIDs` is what `AgentReplyStreamParser`
+// `[JOB:`, `[POINT:` and `[NEXT:` tags are removed from the quoted text, so the agent
+// can't echo one back as its own directive. `jobShortIDs` is what `AgentReplyStreamParser`
 // accepts for continue and cancel on this turn.
 public struct JobRecallBlock: Hashable, Sendable {
     // Enough to cover "the job I just asked for" and a few before it, while keeping
@@ -65,11 +65,15 @@ public struct JobRecallBlock: Hashable, Sendable {
         """
     }
 
-    // Removes `[JOB:…]` and `[POINT:…]` tags in any case, including one cut off before
-    // its "]" (up to the end of its line). Repeats until none is left, because removing
-    // one tag can join the text around it into a new one ("[JO[POINT:x]B:cancel:…]").
+    // Removes `[JOB:…]`, `[POINT:…]` and `[NEXT:…]` tags in any case, including one cut
+    // off before its "]" (up to the end of its line). A "\" makes the next character part
+    // of the tag, as in JOB titles and NEXT items, so an escaped "\]" doesn't leave the
+    // rest of a tag behind. Repeats until none is left, because removing one tag can
+    // join the text around it into a new one ("[JO[POINT:x]B:cancel:…]"). The one
+    // stripper for quoted text: remembered answers, recalled jobs, spoken job titles
+    // and suggestions all go through it.
     static func removingDirectiveTags(from text: String) -> String {
-        let directiveTagPattern = /\[(?:job|point):[^\]\n]*\]?/.ignoresCase()
+        let directiveTagPattern = /\[(?:job|point|next):(?:\\[^\n]|[^\]\n\\])*\]?/.ignoresCase()
         var remainingText = text
         while remainingText.contains(directiveTagPattern) {
             remainingText = remainingText.replacing(directiveTagPattern, with: "")

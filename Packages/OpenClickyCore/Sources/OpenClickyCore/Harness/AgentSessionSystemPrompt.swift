@@ -12,9 +12,10 @@ import Foundation
 // real closing fence is the only one in the prompt and no quoted text can end the block.
 // Each answer is cut at its first `[JOB:` (in any case), so a job's brief, which runs
 // from that tag to the end of the answer, can't be replayed as an instruction; any
-// other `[POINT:…]` or `[JOB:…]` tag left is removed (`JobRecallBlock.removingDirectiveTags`,
-// the one stripper for quoted text), so the new session doesn't take a POINT tag as
-// pointing at the current screen, or echo a JOB tag back as its own directive.
+// other `[POINT:…]`, `[NEXT:…]` or `[JOB:…]` tag left is removed
+// (`JobRecallBlock.removingDirectiveTags`, the one stripper for quoted text), so the new
+// session doesn't take a POINT tag as pointing at the current screen, re-offer old
+// suggestions, or echo a JOB tag back as its own directive.
 enum AgentSessionSystemPrompt {
     static let earlierConversationOpeningFence = "<earlier_conversation>"
     static let earlierConversationClosingFence = "</earlier_conversation>"

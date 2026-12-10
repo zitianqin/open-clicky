@@ -38,18 +38,32 @@ public enum JobDirectiveRejection: Error, Hashable, Sendable {
     case missingFollowUpText
 }
 
-// What is left to say and do once the reply has finished streaming.
+// What one streamed delta adds: the sentences that can be spoken now, and the text
+// that can be shown now (line breaks kept, directive tags never included).
+public struct AgentReplyStreamUpdate: Hashable, Sendable {
+    public let spokenSentences: [String]
+    public let displayableTextDelta: String
+}
+
+// What is left to say, show and do once the reply has finished streaming.
 public struct AgentReplyEnding: Hashable, Sendable {
     // Sentences not yet returned by `appendStreamedText`; speak them in order.
     public let remainingSentences: [String]
+    // Text not yet returned as a `displayableTextDelta`; show it after them. Only text
+    // that could have become a directive tag is ever held back, so this is short.
+    public let displayableRemainder: String
     public let pointTarget: AgentPointTarget?
+    // From the reply's first `[NEXT:…]` tag, cleaned by `SuggestedNextSteps.cleaned`;
+    // empty when there is none. Never spoken or shown as part of the answer.
+    public let suggestedNextSteps: [String]
     // Nil when the reply has no `[JOB:` tag.
     public let jobDirective: Result<JobDirective, JobDirectiveRejection>?
 }
 
-// Splits a streamed chat reply into what is spoken and the directives at its end:
+// Splits a streamed chat reply into what is spoken, what is shown and the directives at
+// its end:
 //
-//   <spoken answer> [POINT:…] [JOB:start:<title>] <brief…>
+//   <spoken answer> [POINT:…] [NEXT:first|second|third] [JOB:start:<title>] <brief…>
 //
 // Speaking reuses `SpokenSentenceChunker`, which already holds back everything from the
 // first "[" until the stream ends, because a tag can arrive split across deltas. This
@@ -57,9 +71,20 @@ public struct AgentReplyEnding: Hashable, Sendable {
 // chunker speak it, so:
 // - nothing from the first `[JOB:` onward (case-insensitive) is ever spoken, even when
 //   the tag is malformed: whatever follows it may be a brief;
-// - the `[POINT:…]` tag directly before it (or at the very end, with no JOB tag) is the
-//   pointing target, as before; POINT tags (in any case) are never spoken;
+// - `[NEXT:…]` tags before it are removed wherever they are (the first one gives the
+//   suggestions), then the `[POINT:…]` tag that ends what is left (or ends the reply,
+//   with no JOB tag) is the pointing target, as before; so POINT and NEXT may come in
+//   either order. POINT and NEXT tags (in any case) are never spoken;
 // - ordinary bracketed text before the directives is still spoken.
+//
+// Showing uses `DisplayableReplyTextFilter`, which holds back only text that could
+// still become a directive tag, so a typed answer streams on screen as it arrives.
+// Both read the same tags the same way, so what is shown never holds a tag or a brief.
+//
+// Grammar of the NEXT tag (`SuggestedNextSteps`): `[NEXT:<item>|<item>|<item>]`, items
+// separated by "|", escaped like a JOB title ("\|", "\]", "\\"). It must close on its
+// own line; one cut off by the end of its line (or by a JOB tag) gives no suggestions
+// and is removed up to there.
 //
 // Grammar of the JOB tag (one per reply, always last):
 // - `[JOB:start:<title>]`: in the title, "\" makes the next character literal, so a
@@ -71,38 +96,56 @@ public struct AgentReplyEnding: Hashable, Sendable {
 // `jobShortIDsInRecallBlock`.
 public struct AgentReplyStreamParser: Sendable {
     static let jobTagOpening = "[JOB:"
+    static let nextTagOpening = "[NEXT:"
+    static let pointTagOpening = "[POINT:"
     static let tagClosing: Character = "]"
     static let tagFieldSeparator: Character = ":"
     static let titleEscapeCharacter: Character = "\\"
 
     private let jobShortIDsInRecallBlock: Set<JobShortID>
     private var spokenSentenceChunker = SpokenSentenceChunker()
+    private var displayableReplyTextFilter = DisplayableReplyTextFilter()
 
     public init(jobShortIDsInRecallBlock: Set<JobShortID>) {
         self.jobShortIDsInRecallBlock = jobShortIDsInRecallBlock
     }
 
-    // Adds the next streamed delta and returns any sentences that can be spoken now.
-    public mutating func appendStreamedText(_ textDelta: String) -> [String] {
-        spokenSentenceChunker.appendStreamedText(textDelta)
+    // Adds the next streamed delta and returns the sentences that can be spoken now and
+    // the text that can be shown now.
+    public mutating func appendStreamedText(_ textDelta: String) -> AgentReplyStreamUpdate {
+        AgentReplyStreamUpdate(
+            spokenSentences: spokenSentenceChunker.appendStreamedText(textDelta),
+            displayableTextDelta: displayableReplyTextFilter.appendStreamedText(textDelta)
+        )
     }
 
     public mutating func finishStream() -> AgentReplyEnding {
+        let displayableRemainder = displayableReplyTextFilter.finishStream()
         let (sentencesBeforeHeldBackText, heldBackText) = spokenSentenceChunker.finishStreamReturningHeldBackText()
         guard let heldBackText else {
-            return AgentReplyEnding(remainingSentences: sentencesBeforeHeldBackText, pointTarget: nil, jobDirective: nil)
+            return AgentReplyEnding(
+                remainingSentences: sentencesBeforeHeldBackText,
+                displayableRemainder: displayableRemainder,
+                pointTarget: nil,
+                suggestedNextSteps: [],
+                jobDirective: nil
+            )
         }
         let jobTagRange = heldBackText.range(of: Self.jobTagOpening, options: .caseInsensitive)
         let textBeforeJobTag = jobTagRange.map { heldBackText[..<$0.lowerBound] } ?? heldBackText[...]
+        // NEXT comes out first, so a POINT tag written before it still ends the text.
+        let (textWithoutNextTags, writtenSuggestedNextSteps) = SuggestedNextSteps.removingNextTags(from: textBeforeJobTag)
 
         // Only the text before the JOB tag is spoken: whatever follows it may be a brief.
         var remainingTextChunker = SpokenSentenceChunker()
-        let spokenRemainder = SpokenSentenceChunker.removingPointTags(from: String(textBeforeJobTag))
+        let spokenRemainder = SpokenSentenceChunker.removingPointTags(from: textWithoutNextTags)
         let remainingSentences = remainingTextChunker.appendStreamedText(spokenRemainder) + remainingTextChunker.finishStream()
 
         return AgentReplyEnding(
             remainingSentences: sentencesBeforeHeldBackText + remainingSentences,
-            pointTarget: Self.trailingPointTarget(in: textBeforeJobTag),
+            displayableRemainder: displayableRemainder,
+            pointTarget: Self.trailingPointTarget(in: textWithoutNextTags[...]),
+            suggestedNextSteps: SuggestedNextSteps.cleaned(writtenSuggestedNextSteps),
             jobDirective: jobTagRange.map { jobTagRange in
                 Result { () throws(JobDirectiveRejection) -> JobDirective in
                     try parseJobDirective(heldBackText[jobTagRange.upperBound...])
@@ -161,28 +204,45 @@ public struct AgentReplyStreamParser: Sendable {
     // Reads an escaped title up to its unescaped closing "]". Returns the trimmed title
     // and the trimmed text after the tag.
     private static func splitEscapedTitle(from textAfterAction: Substring) throws(JobDirectiveRejection) -> (title: String, textAfterTag: String) {
-        var title = ""
-        var characterIndex = textAfterAction.startIndex
+        guard let escapedTagBody = readEscapedTagBody(from: textAfterAction, fieldSeparator: nil),
+              let title = escapedTagBody.fields.first else {
+            throw .malformedTag
+        }
+        let textAfterTag = textAfterAction[textAfterAction.index(after: escapedTagBody.tagClosingIndex)...]
+        return (title.trimmingCharacters(in: .whitespaces), textAfterTag.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    // Reads a tag body in which "\" makes the next character literal, up to its first
+    // unescaped "]", for JOB titles and NEXT items alike. With a `fieldSeparator`, the
+    // body is split at each unescaped one. Returns the fields as written (untrimmed)
+    // and where the "]" is, or nil when the line or the text ends first.
+    static func readEscapedTagBody(from textAfterTagOpening: Substring, fieldSeparator: Character?) -> (fields: [String], tagClosingIndex: Substring.Index)? {
+        var fields: [String] = []
+        var currentField = ""
+        var characterIndex = textAfterTagOpening.startIndex
         var isEscapingNextCharacter = false
-        while characterIndex < textAfterAction.endIndex {
-            let character = textAfterAction[characterIndex]
+        while characterIndex < textAfterTagOpening.endIndex {
+            let character = textAfterTagOpening[characterIndex]
             if character.isNewline {
-                throw .malformedTag
+                return nil
             }
             if isEscapingNextCharacter {
-                title.append(character)
+                currentField.append(character)
                 isEscapingNextCharacter = false
             } else if character == titleEscapeCharacter {
                 isEscapingNextCharacter = true
             } else if character == tagClosing {
-                let textAfterTag = textAfterAction[textAfterAction.index(after: characterIndex)...]
-                return (title.trimmingCharacters(in: .whitespaces), textAfterTag.trimmingCharacters(in: .whitespacesAndNewlines))
+                fields.append(currentField)
+                return (fields, characterIndex)
+            } else if let fieldSeparator, character == fieldSeparator {
+                fields.append(currentField)
+                currentField = ""
             } else {
-                title.append(character)
+                currentField.append(character)
             }
-            characterIndex = textAfterAction.index(after: characterIndex)
+            characterIndex = textAfterTagOpening.index(after: characterIndex)
         }
-        throw .malformedTag
+        return nil
     }
 
     // Reads a short id up to the closing "]" and checks it was offered in the recall block.

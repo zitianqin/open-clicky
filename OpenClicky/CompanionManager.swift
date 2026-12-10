@@ -1102,7 +1102,7 @@ final class CompanionManager: ObservableObject {
         var agentReplyStreamParser = AgentReplyStreamParser(jobShortIDsInRecallBlock: jobShortIDsInRecallBlock)
         for await textDelta in streamedTextDeltas {
             guard !Task.isCancelled else { return nil }
-            for completedSentence in agentReplyStreamParser.appendStreamedText(textDelta) {
+            for completedSentence in agentReplyStreamParser.appendStreamedText(textDelta).spokenSentences {
                 answerSpeechRouter.say(completedSentence)
             }
         }
@@ -1488,7 +1488,7 @@ final class CompanionManager: ObservableObject {
             // The whole answer is already here, so it goes through the parser
             // in one piece. Its sentences are the comment, without the tag.
             var agentReplyStreamParser = AgentReplyStreamParser(jobShortIDsInRecallBlock: [])
-            let commentSentencesBeforeTag = agentReplyStreamParser.appendStreamedText(fullResponseText)
+            let commentSentencesBeforeTag = agentReplyStreamParser.appendStreamedText(fullResponseText).spokenSentences
             let agentReplyEnding = agentReplyStreamParser.finishStream()
             Self.logIgnoredOnboardingDemoJobDirective(in: agentReplyEnding)
             let demoCommentText = (commentSentencesBeforeTag + agentReplyEnding.remainingSentences).joined(separator: " ")
