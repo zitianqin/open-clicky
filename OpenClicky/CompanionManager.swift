@@ -1573,7 +1573,7 @@ final class CompanionManager: ObservableObject {
     /// screenshot pixels to display points happens here, not in the agent.
     private static func makeAgentTurnImage(from screenCapture: CompanionScreenCapture) -> AgentTurnImage {
         AgentTurnImage(
-            label: screenCapture.label + " (image dimensions: \(screenCapture.screenshotWidthInPixels)x\(screenCapture.screenshotHeightInPixels) pixels)",
+            label: screenCapture.label + " (image dimensions: \(screenCapture.coordinateMapping.screenshotWidthInPixels)x\(screenCapture.coordinateMapping.screenshotHeightInPixels) pixels)",
             base64EncodedJPEG: screenCapture.imageData.base64EncodedString()
         )
     }
@@ -1600,10 +1600,10 @@ final class CompanionManager: ObservableObject {
         if voiceState == .processing {
             voiceState = .idle
         }
-        detectedElementScreenLocation = targetScreenCapture.globalAppKitLocation(
+        detectedElementScreenLocation = targetScreenCapture.coordinateMapping.globalAppKitLocation(
             forScreenshotPixel: pointCoordinate
         )
-        detectedElementDisplayFrame = targetScreenCapture.displayFrame
+        detectedElementDisplayFrame = targetScreenCapture.coordinateMapping.displayFrame
         print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(pointTarget.elementLabel ?? "element")\"")
     }
 
@@ -1926,10 +1926,10 @@ final class CompanionManager: ObservableObject {
             // Set custom bubble text so the pointing animation uses the
             // agent's comment instead of a random phrase
             detectedElementBubbleText = demoCommentText
-            detectedElementScreenLocation = cursorScreenCapture.globalAppKitLocation(
+            detectedElementScreenLocation = cursorScreenCapture.coordinateMapping.globalAppKitLocation(
                 forScreenshotPixel: CGPoint(x: pointTarget.pixelX, y: pointTarget.pixelY)
             )
-            detectedElementDisplayFrame = cursorScreenCapture.displayFrame
+            detectedElementDisplayFrame = cursorScreenCapture.coordinateMapping.displayFrame
             print("🎯 Onboarding demo: pointing at \"\(pointTarget.elementLabel ?? "element")\" — \"\(demoCommentText)\"")
             return true
         } catch {
