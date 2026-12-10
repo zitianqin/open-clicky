@@ -56,6 +56,15 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
     }
 }
 
+// A change to the records in memory, published by `JobStore.changes` in the order the
+// changes were made.
+public enum JobStoreChange: Hashable, Sendable {
+    // Every record, after loading them from disk.
+    case recordsLoaded([JobRecord])
+    case recordChanged(JobRecord)
+    case recordRemoved(JobID)
+}
+
 // A job folder in the store that couldn't be loaded. Shown as an error row; a corrupt
 // record is never silently dropped.
 public struct JobRecordLoadFailure: Hashable, Sendable {
@@ -79,6 +88,11 @@ public struct JobRecordLoadFailure: Hashable, Sendable {
 // through this actor on the latest copy, so two callers can't overwrite each other's
 // edits. When a write fails, the in-memory change is kept (it is what the card shows)
 // and a typed error is thrown: the caller fails the job visibly and stops its process.
+//
+// `changes` publishes every in-memory change as it is made, saved or not, so whoever
+// shows the records (the app, through `JobCenter`) gets them in the order they happened
+// and never an older copy after a newer one, which records passed along by several
+// sessions and callers couldn't promise.
 public actor JobStore {
     static let recordFileName = "job.json"
 
@@ -89,6 +103,10 @@ public actor JobStore {
     // Jobs whose session a process of this app owns or is about to own.
     private var claimedJobIDs: Set<JobID> = []
 
+    // Has a single consumer.
+    public nonisolated let changes: AsyncStream<JobStoreChange>
+    private let changesContinuation: AsyncStream<JobStoreChange>.Continuation
+
     public init(
         rootDirectoryURL: URL,
         agentFolderURL: URL,
@@ -97,6 +115,11 @@ public actor JobStore {
         self.rootDirectoryURL = rootDirectoryURL
         self.agentFolderURL = agentFolderURL
         self.processLivenessChecker = processLivenessChecker
+        (changes, changesContinuation) = AsyncStream.makeStream(of: JobStoreChange.self)
+    }
+
+    deinit {
+        changesContinuation.finish()
     }
 
     // MARK: Loading
@@ -134,6 +157,7 @@ public actor JobStore {
             }
         }
         recordsByJobID = loadedRecordsByJobID
+        changesContinuation.yield(.recordsLoaded(recordsMostRecentFirst()))
         return loadFailures
     }
 
@@ -182,15 +206,10 @@ public actor JobStore {
         guard recordsByJobID[newJobRecord.id] == nil else {
             throw .jobAlreadyExists(newJobRecord.id)
         }
-        recordsByJobID[newJobRecord.id] = newJobRecord
-        do {
-            try write(newJobRecord)
-        } catch {
-            // A job that was never saved doesn't exist: kept in memory, it would show in
-            // the list and the chat's recall, then vanish at the next launch.
-            recordsByJobID[newJobRecord.id] = nil
-            throw error
-        }
+        // Saved first: a job that was never saved doesn't exist. Kept in memory, it would
+        // show in the list and the chat's recall, then vanish at the next launch.
+        try write(newJobRecord)
+        keepInMemory(newJobRecord)
     }
 
     @discardableResult
@@ -213,7 +232,7 @@ public actor JobStore {
         }
         try change(&jobRecord)
         precondition(jobRecord.id == jobID, "A record update must not replace the record with another job's")
-        recordsByJobID[jobID] = jobRecord
+        keepInMemory(jobRecord)
         try write(jobRecord)
         return jobRecord
     }
@@ -248,6 +267,7 @@ public actor JobStore {
             try removeItem(at: recordFolderURL)
         }
         recordsByJobID[jobID] = nil
+        changesContinuation.yield(.recordRemoved(jobID))
     }
 
     // MARK: One process per session
@@ -278,7 +298,7 @@ public actor JobStore {
                 jobRecord.sessionProcess = .spawnInProgress
             }
         } catch {
-            recordsByJobID[jobID] = jobRecord
+            keepInMemory(jobRecord)
             throw error
         }
         claimedJobIDs.insert(jobID)
@@ -328,7 +348,7 @@ public actor JobStore {
                 recoveryDate: recoveryDate
             )
             guard recoveredJobRecord != jobRecord else { continue }
-            recordsByJobID[jobRecord.id] = recoveredJobRecord
+            keepInMemory(recoveredJobRecord)
             do {
                 try write(recoveredJobRecord)
             } catch {
@@ -443,6 +463,12 @@ public actor JobStore {
         default:
             return .otherOrUnreadable
         }
+    }
+
+    // Every change to a record in memory goes through here, so `changes` misses none.
+    private func keepInMemory(_ jobRecord: JobRecord) {
+        recordsByJobID[jobRecord.id] = jobRecord
+        changesContinuation.yield(.recordChanged(jobRecord))
     }
 
     private func recordFolderURL(for jobID: JobID) -> URL {
