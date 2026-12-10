@@ -2,7 +2,7 @@ import Foundation
 
 // Why background jobs can't be used at all right now. Shown in the panel, and a
 // directive is refused with it.
-public enum JobsUnavailableReason: Hashable, Sendable, CustomStringConvertible {
+public enum JobsUnavailableReason: Error, Hashable, Sendable, CustomStringConvertible {
     // `JobCenter.start()` hasn't been called.
     case notStartedYet
     // Another OpenClicky (a second copy, or a build run from Xcode) holds the jobs
