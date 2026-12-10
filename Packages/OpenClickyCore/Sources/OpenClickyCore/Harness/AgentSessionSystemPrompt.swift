@@ -10,8 +10,11 @@ import Foundation
 // escaping keeps every exchange on its own line, and the encoder's default escaping of
 // "/" as "\/" turns any quoted closing fence into "<\/earlier_conversation>", so the
 // real closing fence is the only one in the prompt and no quoted text can end the block.
-// `[POINT:…]` tags are removed from the answers, so the new session doesn't take them
-// as pointing at elements on the current screen.
+// Each answer is cut at its first `[JOB:` (in any case), so a job's brief, which runs
+// from that tag to the end of the answer, can't be replayed as an instruction; any
+// other `[POINT:…]` or `[JOB:…]` tag left is removed (`JobRecallBlock.removingDirectiveTags`,
+// the one stripper for quoted text), so the new session doesn't take a POINT tag as
+// pointing at the current screen, or echo a JOB tag back as its own directive.
 enum AgentSessionSystemPrompt {
     static let earlierConversationOpeningFence = "<earlier_conversation>"
     static let earlierConversationClosingFence = "</earlier_conversation>"
@@ -33,8 +36,7 @@ enum AgentSessionSystemPrompt {
         let quotedExchangeLines = try recentExchanges.map { exchange in
             let quotedExchange = QuotedExchange(
                 user: exchange.userText,
-                assistant: SpokenSentenceChunker.removingPointTags(from: exchange.assistantText)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                assistant: rememberedAnswerText(of: exchange.assistantText)
             )
             return String(decoding: try exchangeEncoder.encode(quotedExchange), as: UTF8.self)
         }
@@ -47,5 +49,16 @@ enum AgentSessionSystemPrompt {
         \(quotedExchangeLines.joined(separator: "\n"))
         \(earlierConversationClosingFence)
         """
+    }
+
+    // The answer as quoted to a replacement session: the spoken part before any JOB
+    // directive, without directive tags.
+    static func rememberedAnswerText(of assistantText: String) -> String {
+        let textBeforeJobDirective = assistantText
+            .range(of: AgentReplyStreamParser.jobTagOpening, options: .caseInsensitive)
+            .map { jobTagRange in String(assistantText[..<jobTagRange.lowerBound]) }
+            ?? assistantText
+        return JobRecallBlock.removingDirectiveTags(from: textBeforeJobDirective)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

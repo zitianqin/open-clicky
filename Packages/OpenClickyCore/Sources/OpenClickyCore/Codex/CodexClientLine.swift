@@ -77,15 +77,18 @@ enum CodexClientLine {
     }
 
     // Each screenshot is preceded by its label so the model can tell screens apart;
-    // the user's words come last. Images travel inline as data URLs, so no temporary
-    // files are written. `reasoningEffort` (nil: Codex's choice) is sent with every
-    // turn because only the thread's start answer says which model runs, and so which
-    // efforts it accepts.
+    // then the turn's context block, if any, as a text item of its own; the user's words
+    // come last. Images travel inline as data URLs, so no temporary files are written.
+    // `reasoningEffort` (nil: Codex's choice) is sent with every turn because only the
+    // thread's start answer says which model runs, and so which efforts it accepts.
     static func turnStartRequest(requestID: CodexRequestID, threadID: String, turnInput: AgentTurnInput, reasoningEffort: String?) -> String {
         var inputItems: [UserInputItem] = []
         for image in turnInput.images {
             inputItems.append(.text(image.label))
             inputItems.append(.image(dataURL: "data:image/jpeg;base64,\(image.base64EncodedJPEG)"))
+        }
+        if let turnContext = turnInput.nonEmptyTurnContext {
+            inputItems.append(.text(turnContext))
         }
         inputItems.append(.text(turnInput.userText))
         return encodeAsSingleLine(RequestLine(

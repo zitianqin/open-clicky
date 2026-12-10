@@ -12,14 +12,28 @@ public struct AgentTurnImage: Sendable, Equatable {
     }
 }
 
-// What the user said, plus the screenshots taken when they said it.
+// What the user said, plus the screenshots taken when they said it, plus any context
+// OpenClicky adds for this turn only.
 public struct AgentTurnInput: Sendable, Equatable {
     public let userText: String
     public let images: [AgentTurnImage]
+    // Sent with this turn, before the user's words, and never remembered: a replacement
+    // session is told only `userText` (see `AgentConversationMemory`). For the fenced
+    // "your jobs" block (`JobRecallBlock.promptText`), which is current only for the
+    // turn it was made for; a stale copy in a later session's history would list jobs
+    // as they no longer are. Nil or empty sends nothing.
+    public let turnContext: String?
 
-    public init(userText: String, images: [AgentTurnImage]) {
+    public init(userText: String, images: [AgentTurnImage], turnContext: String? = nil) {
         self.userText = userText
         self.images = images
+        self.turnContext = turnContext
+    }
+
+    // The context block to send, if there is one worth sending.
+    var nonEmptyTurnContext: String? {
+        guard let turnContext, !turnContext.isEmpty else { return nil }
+        return turnContext
     }
 }
 
@@ -54,7 +68,8 @@ struct AgentConversationExchange: Sendable, Equatable {
 
 // The last few finished exchanges, oldest first, which a replacement session is told
 // about (see `AgentSessionSystemPrompt`). Only answered turns are remembered: a
-// cancelled, failed or stopped turn leaves nothing behind.
+// cancelled, failed or stopped turn leaves nothing behind. A turn is remembered by its
+// `userText` alone, never its `turnContext`.
 struct AgentConversationMemory: Sendable {
     private(set) var recentExchanges: [AgentConversationExchange] = []
 
