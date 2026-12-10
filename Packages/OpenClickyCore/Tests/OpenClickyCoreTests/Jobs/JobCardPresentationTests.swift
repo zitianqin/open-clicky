@@ -112,13 +112,15 @@ struct JobCardPresentationTests {
         let fetchRequest = JobApprovalRequest(
             requestID: "fetch",
             toolName: "WebFetch",
-            displayName: "Fetch",
-            inputSummary: "Read a page",
+            displayName: "Fe\u{200B}tch",
+            inputSummary: "Read https://example.com/\u{202E}moc.knab\u{2028}now",
             toolInput: .object(["url": .string(reversedAddress), "note": .string("zero\u{200B}width\u{85}next")]),
             target: .url(reversedAddress)
         )
         let fetchText = JobApprovalCardText(approvalRequest: fetchRequest)
         #expect(fetchText.targetLines == ["Host: example.com", "https://example.com/\\u{202E}moc.knab"])
+        #expect(fetchText.displayName == "Fe\\u{200B}tch")
+        #expect(fetchText.inputSummary == "Read https://example.com/\\u{202E}moc.knab\\u{2028}now")
         #expect(fetchText.rawInputText.contains("\\u{202E}moc.knab"))
         #expect(fetchText.rawInputText.contains("zero\\u{200B}width\\u{0085}next"))
         #expect(fetchText.rawInputText.contains("\n"))

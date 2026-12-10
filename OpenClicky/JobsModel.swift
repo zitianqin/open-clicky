@@ -188,6 +188,17 @@ final class JobsModel: ObservableObject {
         return (visibleCardPresentations.map(makeCardContent(for:)), hiddenCardCount)
     }
 
+    /// Once every card fits the collapsed stack, "Show fewer" has nothing to
+    /// hide, so the stack collapses; the next overflow starts collapsed again
+    /// instead of showing every card at once.
+    private func collapseCardStackIfEverythingFits() {
+        guard isCardStackExpanded else { return }
+        let stackedCardCount = JobCardPresentation.stackedCards(from: Array(jobRecordsByJobID.values)).count
+        if stackedCardCount <= JobCardPresentation.maximumVisibleCardCount {
+            isCardStackExpanded = false
+        }
+    }
+
     /// "Show k more" and "Show fewer" on the card stack.
     func setCardStackExpanded(_ isExpanded: Bool) {
         isCardStackExpanded = isExpanded
@@ -358,11 +369,13 @@ final class JobsModel: ObservableObject {
                 actionFailureLineByJobID[changedJobRecord.id] = nil
             }
             jobRecordsByJobID[changedJobRecord.id] = changedJobRecord
+            collapseCardStackIfEverythingFits()
         case .storeChanged(.recordRemoved(let removedJobID)):
             jobRecordsByJobID[removedJobID] = nil
             activityLineByJobID[removedJobID] = nil
             turnNotesByJobID[removedJobID] = nil
             actionFailureLineByJobID[removedJobID] = nil
+            collapseCardStackIfEverythingFits()
         case .recordsFailedToLoad(let loadFailures):
             recordLoadFailures = loadFailures
         case .activityChanged(let jobID, let activityLine):

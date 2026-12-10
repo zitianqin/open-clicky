@@ -149,12 +149,17 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     }
 }
 
-// An approval request's target and raw input as the card shows them. Both come from the
-// job's agent, which may be repeating a web page, so every Unicode format (Cf) and
-// control (Cc) scalar is shown as a visible `\u{XXXX}` escape: a right-to-left override,
-// a zero-width space or a line break hidden in an address could otherwise make the card
-// show another host than the one the request reaches.
+// An approval request's text as the card shows it. All of it comes from the job's agent,
+// which may be repeating a web page, so every Unicode format (Cf), control (Cc), line
+// separator (Zl) and paragraph separator (Zp) scalar is shown as a visible `\u{XXXX}`
+// escape: a right-to-left override, a zero-width space or a line break hidden in an
+// address could otherwise make the card show another host than the one the request
+// reaches.
 public struct JobApprovalCardText: Hashable, Sendable {
+    // The tool's name as the CLI gave it, e.g. "Fetch".
+    public let displayName: String
+    // The CLI's one-line description of the request, which may repeat the address.
+    public let inputSummary: String
     // One line each: for a command, the command and its folder; for files, each path; for
     // an address, its host (or that it has none the card can read) above the full address.
     public let targetLines: [String]
@@ -169,20 +174,26 @@ public struct JobApprovalCardText: Hashable, Sendable {
     private static let minimumEscapeHexadecimalDigitCount = 4
 
     public init(approvalRequest: JobApprovalRequest) {
+        displayName = Self.showingInvisibleScalars(in: approvalRequest.displayName)
+        inputSummary = Self.showingInvisibleScalars(in: approvalRequest.inputSummary)
         targetLines = Self.unescapedTargetLines(for: approvalRequest.target).map { targetLine in
             Self.showingInvisibleScalars(in: targetLine)
         }
         rawInputText = Self.showingInvisibleScalars(in: Self.prettyPrintedJSON(approvalRequest.toolInput), keeping: Self.jsonLayoutScalars)
     }
 
-    // Replaces every format (Cf) and control (Cc) scalar in `text`, other than those in
-    // `keptScalars`, with `\u{XXXX}` (uppercase hex, at least four digits).
+    // Replaces every format (Cf), control (Cc), line separator (Zl) and paragraph
+    // separator (Zp) scalar in `text`, other than those in `keptScalars`, with
+    // `\u{XXXX}` (uppercase hex, at least four digits).
     public static func showingInvisibleScalars(in text: String, keeping keptScalars: Set<Unicode.Scalar> = []) -> String {
         var shownText = ""
         for unicodeScalar in text.unicodeScalars {
             let generalCategory = unicodeScalar.properties.generalCategory
-            let isFormatOrControlScalar = generalCategory == .format || generalCategory == .control
-            guard isFormatOrControlScalar, !keptScalars.contains(unicodeScalar) else {
+            let isHiddenOrLineBreakingScalar = generalCategory == .format
+                || generalCategory == .control
+                || generalCategory == .lineSeparator
+                || generalCategory == .paragraphSeparator
+            guard isHiddenOrLineBreakingScalar, !keptScalars.contains(unicodeScalar) else {
                 shownText.unicodeScalars.append(unicodeScalar)
                 continue
             }

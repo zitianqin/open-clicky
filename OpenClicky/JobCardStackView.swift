@@ -311,7 +311,7 @@ struct JobCardView: View {
 
     private var approvalDisplayName: String {
         if case .needsYou(let firstPendingRequest, _) = presentation.status {
-            return firstPendingRequest.displayName
+            return JobApprovalCardText(approvalRequest: firstPendingRequest).displayName
         }
         return ""
     }
@@ -462,7 +462,7 @@ private struct JobApprovalRequestView: View {
         let approvalCardText = JobApprovalCardText(approvalRequest: approvalRequest)
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(approvalRequest.displayName)
+                Text(approvalCardText.displayName)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(DS.Colors.textPrimary)
                 Spacer()
@@ -472,8 +472,8 @@ private struct JobApprovalRequestView: View {
                         .foregroundColor(DS.Colors.textTertiary)
                 }
             }
-            if !approvalRequest.inputSummary.isEmpty {
-                Text(approvalRequest.inputSummary)
+            if !approvalCardText.inputSummary.isEmpty {
+                Text(approvalCardText.inputSummary)
                     .font(.system(size: 11))
                     .foregroundColor(DS.Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
