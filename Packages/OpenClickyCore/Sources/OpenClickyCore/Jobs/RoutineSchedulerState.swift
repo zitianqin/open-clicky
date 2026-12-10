@@ -56,8 +56,7 @@ public struct RoutineSchedulerState: Hashable, Sendable {
     // When the current sleep began; nil while awake. The first `willSleep` of a sleep
     // wins, should two arrive before a wake.
     private var systemSleepStartedAt: Date?
-    private var isPlanInFlight = false
-    private var isAnotherPlanWanted = false
+    private var planPasses = PlanPassCoalescer()
 
     public init() {}
 
@@ -87,7 +86,7 @@ public struct RoutineSchedulerState: Hashable, Sendable {
             return isNetworkAvailable ? requestPlan() : []
         case .routinesTurnedOff:
             areRoutinesOff = true
-            isAnotherPlanWanted = false
+            planPasses.dropWantedPass()
             return [.disarmTimer]
         case .clockOrTimeZoneChanged, .routinesOrRunsChanged, .deadlineReached:
             return requestPlan()
@@ -98,23 +97,16 @@ public struct RoutineSchedulerState: Hashable, Sendable {
     // more if something changed meanwhile. A plan finishing after routines went off arms
     // nothing.
     public mutating func planFinished(_ plan: RoutineRunPlan) -> [Effect] {
-        isPlanInFlight = false
+        // Routines going off dropped any wanted pass, and nothing asks for one after
+        // that, so this starts no pass then.
+        let startsAnotherPass = planPasses.planFinished()
         guard !areRoutinesOff else { return [.disarmTimer] }
-        var effects: [Effect] = [plan.nextDeadline.map(Effect.armTimer(at:)) ?? .disarmTimer]
-        if isAnotherPlanWanted {
-            isAnotherPlanWanted = false
-            effects += requestPlan()
-        }
-        return effects
+        let armEffect = plan.nextDeadline.map(Effect.armTimer(at:)) ?? .disarmTimer
+        return startsAnotherPass ? [armEffect, .plan] : [armEffect]
     }
 
     private mutating func requestPlan() -> [Effect] {
         guard !areRoutinesOff else { return [] }
-        guard !isPlanInFlight else {
-            isAnotherPlanWanted = true
-            return []
-        }
-        isPlanInFlight = true
-        return [.plan]
+        return planPasses.requestPlan() ? [.plan] : []
     }
 }
