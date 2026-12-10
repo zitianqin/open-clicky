@@ -45,6 +45,9 @@ nonisolated enum FocusedFieldAtPress: Sendable {
 
 /// How a transcript ended up.
 enum DictationInsertionOutcome {
+    /// ⌘V was posted. Whether the app took it is only known at the paste's
+    /// read deadline; if it didn't, `TextInsertionService.reportSettledPasteOutcome`
+    /// says so then.
     case pasted
     /// The text was left on the clipboard instead. `pasteShortcutDisplayText`
     /// is how the layout draws paste (⌘V), or nil if no key types "v".
@@ -55,8 +58,10 @@ enum DictationInsertionOutcome {
     case nothingInserted
 }
 
-/// Owns one insertion at a time: from the shortcut's release, when it starts
-/// watching the keyboard, to the paste being read or given up on.
+/// Owns one insertion at a time, from the shortcut's release, when it starts
+/// watching the keyboard, to ⌘V being posted, and then that paste until it
+/// is settled at its read deadline. The dictation ends at ⌘V, so the next
+/// one can start while the paste is still settling.
 @MainActor
 final class TextInsertionService {
     /// Accessibility waits up to 6 s for an app by default. A hung app would
@@ -118,8 +123,37 @@ final class TextInsertionService {
     private var keyboardWatchStartSystemUptime: TimeInterval?
     private var wasKeyDownSeenByKeyboardWatch = false
     private var modifierKeysWaitContinuation: CheckedContinuation<ModifierKeysWaitResult, Never>?
-    private var pasteReadDeadlineContinuation: CheckedContinuation<Void, Never>?
+
+    /// A paste whose ⌘V was posted but which isn't settled yet: what's
+    /// needed at its deadline to tell whether it was read and to put the
+    /// user's clipboard back.
+    private struct UnsettledPaste {
+        let pasteboardDataProvider: DictationPasteboardDataProvider
+        /// The pasteboard's `changeCount` right after OpenClicky wrote the
+        /// paste: a different one later means someone else wrote it since.
+        let insertionChangeCount: Int
+        let clipboardSnapshot: [PasteboardItemSnapshot]?
+        /// Something (a clipboard manager ignoring the transient marker)
+        /// read the item during the checks before ⌘V. The pasteboard then
+        /// caches the text, so the target's own read never reaches the
+        /// provider and can't be told from no read at all.
+        let wasReadBeforePasteKeyPosted: Bool
+
+        /// Read after ⌘V, so the target (or something after it, once the
+        /// target had its turn) took it.
+        var wasReadAfterPasteKeyPosted: Bool {
+            !wasReadBeforePasteKeyPosted && pasteboardDataProvider.hasBeenRead
+        }
+    }
+
+    private var unsettledPaste: UnsettledPaste?
     private var pasteReadDeadlineTask: Task<Void, Never>?
+
+    /// Told how a paste settled when that isn't `.pasted`: the dictation
+    /// already ended at ⌘V, so a paste that wasn't read is reported late,
+    /// through this. Never called for a paste superseded by a newer one.
+    var reportSettledPasteOutcome: ((DictationInsertionOutcome) -> Void)?
+
     /// The provider of the latest paste. Kept until the next paste replaces
     /// it, so an app that reads the transcript after the deadline (it was
     /// left on the clipboard, and the user may still ⌘V it) gets the text.
@@ -200,20 +234,20 @@ final class TextInsertionService {
     }
 
     /// Ends the insertion in progress: an insert still waiting for the
-    /// modifier keys returns `nothingInserted`; one waiting for the paste to
-    /// be read settles at once, as at the deadline.
+    /// modifier keys returns `nothingInserted`. A paste already posted keeps
+    /// settling at its deadline.
     func cancel() {
         stopWatchingKeyboard()
         keyboardWatchStartSystemUptime = nil
         wasKeyDownSeenByKeyboardWatch = false
         resumeModifierKeysWait(with: .cancelled)
-        endPasteReadDeadlineWait()
     }
 
     /// Types `transcript` into `focusedFieldAtPress`'s field by pasting it,
     /// or leaves it on the clipboard when that field doesn't have focus any
-    /// more, a password field has it, a key was pressed, or the paste wasn't
-    /// read.
+    /// more, a password field has it or a key was pressed. A paste that
+    /// isn't read in time is reported later, through
+    /// `reportSettledPasteOutcome`.
     func insert(_ transcript: String, into focusedFieldAtPress: FocusedFieldAtPress) async -> DictationInsertionOutcome {
         defer { stopWatchingKeyboard() }
         let plainTranscript = DictationInsertionText.textToInsert(transcript: transcript, textBeforeInsertionPoint: nil)
@@ -248,7 +282,7 @@ final class TextInsertionService {
         guard let pasteKeyCode = Self.pasteKeyCodeForCurrentKeyboardLayout() else {
             return copyToClipboard(plainTranscript, because: .noPasteKeyInLayout)
         }
-        return await paste(textToPaste, into: insertionTarget, pasteKeyCode: pasteKeyCode, plainTranscript: plainTranscript)
+        return paste(textToPaste, into: insertionTarget, pasteKeyCode: pasteKeyCode, plainTranscript: plainTranscript)
     }
 
     /// Whether ⌘V would land in the field the user dictated for: no key was
@@ -335,8 +369,10 @@ final class TextInsertionService {
 
     // MARK: - Pasting
 
-    /// Puts `textToPaste` on the pasteboard as a lazy item, posts ⌘V, and at
-    /// `pasteReadFailureDeadline` settles what happened.
+    /// Puts `textToPaste` on the pasteboard as a lazy item and posts ⌘V,
+    /// then returns: the dictation ends there, so the next dictation (or a
+    /// push to talk press) isn't held back. The paste settles separately, at
+    /// `pasteReadFailureDeadline` (`settleUnsettledPasteAtReadDeadline`).
     ///
     /// The provider being read is the only sign of the paste, but it can't
     /// say who read it: a clipboard manager that ignores the transient marker
@@ -354,7 +390,10 @@ final class TextInsertionService {
         into insertionTarget: DictationInsertionTarget,
         pasteKeyCode: CGKeyCode,
         plainTranscript: String
-    ) async -> DictationInsertionOutcome {
+    ) -> DictationInsertionOutcome {
+        // Before the snapshot: an earlier paste's transient item would make
+        // the snapshot skip the clipboard, losing what the user had copied.
+        settleUnsettledPasteNow()
         let generalPasteboard = NSPasteboard.general
         let clipboardSnapshot = Self.snapshotOfGeneralPasteboardIfAllowed()
 
@@ -387,51 +426,86 @@ final class TextInsertionService {
         if case .notReady(let clipboardFallbackReason) = checkPasteTarget(insertionTarget) {
             return copyToClipboard(plainTranscript, because: clipboardFallbackReason)
         }
+        // Read last, right before ⌘V: the checks above make Accessibility
+        // calls, long enough for a clipboard manager to read the item first.
+        // Such a paste settles as unread (the transcript stays on the
+        // clipboard with the Copied notice), since a later read by the
+        // target can't be seen. Writing a fresh item instead wouldn't help:
+        // a manager that reads every clipboard change could read that one
+        // first too.
+        let wasReadBeforePasteKeyPosted = pasteboardDataProvider.hasBeenRead
+        if wasReadBeforePasteKeyPosted {
+            print("📋 Text insertion: the paste was read before ⌘V, so the clipboard won't be restored")
+        }
         pasteKeyDownEvent.post(tap: .cghidEventTap)
         pasteKeyUpEvent.post(tap: .cghidEventTap)
 
-        await waitForPasteReadDeadline()
+        unsettledPaste = UnsettledPaste(
+            pasteboardDataProvider: pasteboardDataProvider,
+            insertionChangeCount: insertionChangeCount,
+            clipboardSnapshot: clipboardSnapshot,
+            wasReadBeforePasteKeyPosted: wasReadBeforePasteKeyPosted
+        )
+        pasteReadDeadlineTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: Self.pasteReadFailureDeadline)
+            } catch {
+                // Cancelled: a newer paste or quitting settled it first.
+                return
+            }
+            self?.settleUnsettledPasteAtReadDeadline()
+        }
+        return .pasted
+    }
 
-        let isPasteboardStillOurs = generalPasteboard.changeCount == insertionChangeCount
-        if pasteboardDataProvider.hasBeenRead {
-            if let clipboardSnapshot, isPasteboardStillOurs {
+    /// The paste's deadline: read → the user's clipboard is put back if
+    /// nothing else wrote it since; not read → the transcript stays on the
+    /// clipboard and the user is told.
+    private func settleUnsettledPasteAtReadDeadline() {
+        pasteReadDeadlineTask = nil
+        guard let unsettledPaste else { return }
+        self.unsettledPaste = nil
+
+        let isPasteboardStillOurs = NSPasteboard.general.changeCount == unsettledPaste.insertionChangeCount
+        if unsettledPaste.wasReadAfterPasteKeyPosted {
+            if let clipboardSnapshot = unsettledPaste.clipboardSnapshot, isPasteboardStillOurs {
                 Self.restoreGeneralPasteboard(from: clipboardSnapshot)
             }
-            return .pasted
+            return
         }
         guard isPasteboardStillOurs else {
             // Someone else wrote the pasteboard meanwhile; the transcript is
             // gone from it, so there's nothing left to point at.
             print("⚠️ Text insertion: the paste wasn't read and the pasteboard changed meanwhile")
-            return .couldNotCopy
+            reportSettledPasteOutcome?(.couldNotCopy)
+            return
         }
         print("📋 Text insertion: the app didn't read the paste in time; the transcript stays on the clipboard")
-        return .copiedToClipboard(pasteShortcutDisplayText: Self.pasteShortcutDisplayTextForCurrentKeyboardLayout())
+        reportSettledPasteOutcome?(.copiedToClipboard(pasteShortcutDisplayText: Self.pasteShortcutDisplayTextForCurrentKeyboardLayout()))
     }
 
-    /// Returns at `pasteReadFailureDeadline`, or sooner if the insertion is
-    /// cancelled.
-    private func waitForPasteReadDeadline() async {
-        await withCheckedContinuation { continuation in
-            pasteReadDeadlineContinuation = continuation
-            pasteReadDeadlineTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: Self.pasteReadFailureDeadline)
-                } catch {
-                    // Cancelled: the insertion was cancelled.
-                    return
-                }
-                self?.endPasteReadDeadlineWait()
-            }
-        }
-    }
-
-    private func endPasteReadDeadlineWait() {
+    /// Settles a paste still waiting for its deadline at once, without a
+    /// notice, because a newer transcript is about to replace the clipboard
+    /// or the app is stopping (the deadline won't come). The user's clipboard is put back whether or not
+    /// the paste was read, if nothing else wrote it since:
+    /// - Read: as at the deadline.
+    /// - Not read: leaving the item would only keep a transcript the newer
+    ///   one overwrites next, and would make the newer paste's snapshot skip
+    ///   the clipboard (it holds a transient item), losing the user's copy
+    ///   for good. A late read of the old ⌘V can't be lost to this: a newer
+    ///   paste needs a whole hold (longer than
+    ///   `ShortcutTapGestureDetector.maximumTapDuration`) after it, many
+    ///   times the measured read time.
+    /// No notice: the user has moved on from that paste.
+    func settleUnsettledPasteNow() {
         pasteReadDeadlineTask?.cancel()
         pasteReadDeadlineTask = nil
-        guard let pasteReadDeadlineContinuation else { return }
-        self.pasteReadDeadlineContinuation = nil
-        pasteReadDeadlineContinuation.resume()
+        guard let unsettledPaste else { return }
+        self.unsettledPaste = nil
+        let isPasteboardStillOurs = NSPasteboard.general.changeCount == unsettledPaste.insertionChangeCount
+        if let clipboardSnapshot = unsettledPaste.clipboardSnapshot, isPasteboardStillOurs {
+            Self.restoreGeneralPasteboard(from: clipboardSnapshot)
+        }
     }
 
     /// Leaves `plainTranscript` on the clipboard (D5: the user's clipboard is
@@ -439,6 +513,10 @@ final class TextInsertionService {
     /// managers don't keep it.
     private func copyToClipboard(_ plainTranscript: String, because clipboardFallbackReason: ClipboardFallbackReason) -> DictationInsertionOutcome {
         print("📋 Text insertion: copied instead of pasting, because \(clipboardFallbackReason.rawValue)")
+        // Settle an earlier paste first, as a newer paste does: its deadline
+        // would find the clipboard changed, drop the user's copy and report
+        // a paste the user has moved on from.
+        settleUnsettledPasteNow()
         let transcriptPasteboardItem = NSPasteboardItem()
         guard transcriptPasteboardItem.setString(plainTranscript, forType: .string) else {
             print("⚠️ Text insertion: couldn't prepare the transcript for the clipboard")

@@ -54,6 +54,11 @@ final class DictationController: ObservableObject {
     init(buddyDictationManager: BuddyDictationManager, updateAnswerInFlightForPress: @escaping (ShortcutPressStage) -> Void) {
         self.buddyDictationManager = buddyDictationManager
         self.updateAnswerInFlightForPress = updateAnswerInFlightForPress
+        // The dictation ends at ⌘V; a paste found unread at its deadline
+        // is reported afterwards, through the same notices.
+        textInsertionService.reportSettledPasteOutcome = { [weak self] dictationInsertionOutcome in
+            self?.showNotice(for: dictationInsertionOutcome)
+        }
     }
 
     /// True while dictating or while a notice is on screen: the cursor must
@@ -94,6 +99,7 @@ final class DictationController: ObservableObject {
         insertionTask?.cancel()
         insertionTask = nil
         textInsertionService.cancel()
+        textInsertionService.settleUnsettledPasteNow()
         if isDictating {
             buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
         }
