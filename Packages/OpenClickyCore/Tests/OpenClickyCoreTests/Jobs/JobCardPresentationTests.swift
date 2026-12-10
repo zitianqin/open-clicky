@@ -89,6 +89,57 @@ struct JobCardPresentationTests {
         #expect(hiddenCardCount == 2)
         let (allCards, _) = JobCardPresentation.cardStack(from: [olderFinished, newerFinished])
         #expect(allCards.map(\.title) == ["Newer finished", "Older finished"])
+
+        // Expanded, the stack shows every card that isn't dismissed, in the same order.
+        let expandedCards = JobCardPresentation.stackedCards(from: [olderFinished, waiting, dismissed, newerFinished, working, needingYou])
+        #expect(expandedCards.map(\.title) == ["Needs you", "Working", "Waiting", "Newer finished", "Older finished"])
+    }
+
+    // A follow-up the chat agent sent on its own must be seen, so it brings a dismissed
+    // card back even when the job was already waiting.
+    @Test func followUpBringsADismissedCardBack() throws {
+        var waitingRecord = try makeRecord(afterEvents: [])
+        waitingRecord.isDismissed = true
+        try waitingRecord.queueFollowUp(message: "Add a section on prices.")
+        #expect(!waitingRecord.isDismissed)
+    }
+
+    // Text from the agent (or a page it read) can't hide what an approval reaches: format
+    // and control scalars become visible escapes, an address shows its host on its own
+    // line, and only pretty-printed JSON keeps its line breaks.
+    @Test func approvalTextShowsInvisibleScalars() {
+        let reversedAddress = "https://example.com/\u{202E}moc.knab"
+        let fetchRequest = JobApprovalRequest(
+            requestID: "fetch",
+            toolName: "WebFetch",
+            displayName: "Fetch",
+            inputSummary: "Read a page",
+            toolInput: .object(["url": .string(reversedAddress), "note": .string("zero\u{200B}width\u{85}next")]),
+            target: .url(reversedAddress)
+        )
+        let fetchText = JobApprovalCardText(approvalRequest: fetchRequest)
+        #expect(fetchText.targetLines == ["Host: example.com", "https://example.com/\\u{202E}moc.knab"])
+        #expect(fetchText.rawInputText.contains("\\u{202E}moc.knab"))
+        #expect(fetchText.rawInputText.contains("zero\\u{200B}width\\u{0085}next"))
+        #expect(fetchText.rawInputText.contains("\n"))
+        let rawInputHiddenScalars = fetchText.rawInputText.unicodeScalars.filter { unicodeScalar in
+            let generalCategory = unicodeScalar.properties.generalCategory
+            return (generalCategory == .format || generalCategory == .control) && unicodeScalar != "\n"
+        }
+        #expect(rawInputHiddenScalars.isEmpty)
+
+        let unreadableAddressText = JobApprovalCardText(approvalRequest: JobApprovalRequest(
+            requestID: "fetch", toolName: "WebFetch", displayName: "Fetch", inputSummary: "", toolInput: .null, target: .url("not an address")
+        ))
+        #expect(unreadableAddressText.targetLines == ["Host: none found in this address", "not an address"])
+
+        let commandText = JobApprovalCardText(approvalRequest: JobApprovalRequest(
+            requestID: "command", toolName: "Bash", displayName: "Bash", inputSummary: "", toolInput: .null,
+            target: .command(commandLine: "echo one\necho two", workingDirectoryPath: "/tmp/\u{200F}job")
+        ))
+        #expect(commandText.targetLines == ["echo one\\u{000A}echo two", "in /tmp/\\u{200F}job"])
+
+        #expect(JobApprovalCardText.showingInvisibleScalars(in: "plain café") == "plain café")
     }
 
     // A dismissed card comes back when the job needs the user again: an approval, the

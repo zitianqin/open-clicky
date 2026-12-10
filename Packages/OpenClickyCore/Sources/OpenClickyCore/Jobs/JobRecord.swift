@@ -222,11 +222,14 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // it was never answered, so the job has no session yet, and a follow-up in a new
     // session carries the brief anyway (`ClaudeJobLaunchArguments.turnText`). A Resume's
     // carry-on turn is replaced: the user's message says what to do next. Only a queued
-    // job takes a follow-up (after `resumeRequested`, which restores the turn).
+    // job takes a follow-up (after `resumeRequested`, which restores the turn). Brings a
+    // dismissed card back: a follow-up can come from the chat agent alone, so its card
+    // must show what was sent even when the job was already waiting.
     public mutating func queueFollowUp(message: String) throws(JobStoreError) {
         guard lifecycleState == .queued else {
             throw .followUpQueuedWhileNotQueued(jobID: id, lifecycleState: lifecycleState)
         }
+        isDismissed = false
         switch pendingTurn {
         case .followUp(let restoredMessage)?:
             pendingTurn = .followUp(message: restoredMessage + "\n\n" + message)

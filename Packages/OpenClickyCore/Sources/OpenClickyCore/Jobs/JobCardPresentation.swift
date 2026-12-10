@@ -95,12 +95,11 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
         }
     }
 
-    // The cards to stack, most urgent first: needs you, then working (including
+    // Every card to stack, most urgent first: needs you, then working (including
     // stopping), then waiting, then finished; newest first within each. Dismissed jobs
-    // aren't stacked. At most `maximumVisibleCardCount` are visible; the rest are counted
-    // for the "+k more" row.
-    public static func cardStack(from jobRecords: [JobRecord]) -> (visibleCards: [JobCardPresentation], hiddenCardCount: Int) {
-        let stackedCards = jobRecords
+    // aren't stacked. An expanded stack shows them all.
+    public static func stackedCards(from jobRecords: [JobRecord]) -> [JobCardPresentation] {
+        jobRecords
             .filter { !$0.isDismissed }
             .sorted { firstRecord, secondRecord in
                 let firstUrgency = stackUrgency(of: firstRecord.lifecycleState)
@@ -111,6 +110,12 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
                 return firstRecord.wasChangedMoreRecently(than: secondRecord)
             }
             .map(JobCardPresentation.init(jobRecord:))
+    }
+
+    // The collapsed stack: the first `maximumVisibleCardCount` of `stackedCards`, and how
+    // many more there are for the "Show k more" row.
+    public static func cardStack(from jobRecords: [JobRecord]) -> (visibleCards: [JobCardPresentation], hiddenCardCount: Int) {
+        let stackedCards = stackedCards(from: jobRecords)
         let visibleCards = Array(stackedCards.prefix(maximumVisibleCardCount))
         return (visibleCards, stackedCards.count - visibleCards.count)
     }
@@ -140,6 +145,83 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
             return 2
         case .finished:
             return 3
+        }
+    }
+}
+
+// An approval request's target and raw input as the card shows them. Both come from the
+// job's agent, which may be repeating a web page, so every Unicode format (Cf) and
+// control (Cc) scalar is shown as a visible `\u{XXXX}` escape: a right-to-left override,
+// a zero-width space or a line break hidden in an address could otherwise make the card
+// show another host than the one the request reaches.
+public struct JobApprovalCardText: Hashable, Sendable {
+    // One line each: for a command, the command and its folder; for files, each path; for
+    // an address, its host (or that it has none the card can read) above the full address.
+    public let targetLines: [String]
+    // The tool's input as pretty-printed JSON with sorted keys, so the same input always
+    // reads the same. Its own line breaks and tabs are kept.
+    public let rawInputText: String
+
+    // The line breaks and tabs of pretty-printed JSON, which lay it out rather than hide
+    // anything; a string's own line breaks and tabs are already escaped by the encoder.
+    private static let jsonLayoutScalars: Set<Unicode.Scalar> = ["\n", "\t"]
+    // At least four digits, the way Unicode writes code points (U+202E).
+    private static let minimumEscapeHexadecimalDigitCount = 4
+
+    public init(approvalRequest: JobApprovalRequest) {
+        targetLines = Self.unescapedTargetLines(for: approvalRequest.target).map { targetLine in
+            Self.showingInvisibleScalars(in: targetLine)
+        }
+        rawInputText = Self.showingInvisibleScalars(in: Self.prettyPrintedJSON(approvalRequest.toolInput), keeping: Self.jsonLayoutScalars)
+    }
+
+    // Replaces every format (Cf) and control (Cc) scalar in `text`, other than those in
+    // `keptScalars`, with `\u{XXXX}` (uppercase hex, at least four digits).
+    public static func showingInvisibleScalars(in text: String, keeping keptScalars: Set<Unicode.Scalar> = []) -> String {
+        var shownText = ""
+        for unicodeScalar in text.unicodeScalars {
+            let generalCategory = unicodeScalar.properties.generalCategory
+            let isFormatOrControlScalar = generalCategory == .format || generalCategory == .control
+            guard isFormatOrControlScalar, !keptScalars.contains(unicodeScalar) else {
+                shownText.unicodeScalars.append(unicodeScalar)
+                continue
+            }
+            let hexadecimalValue = String(unicodeScalar.value, radix: 16, uppercase: true)
+            let zeroPadding = String(repeating: "0", count: max(0, minimumEscapeHexadecimalDigitCount - hexadecimalValue.count))
+            shownText += "\\u{\(zeroPadding)\(hexadecimalValue)}"
+        }
+        return shownText
+    }
+
+    private static func unescapedTargetLines(for approvalTarget: JobApprovalTarget) -> [String] {
+        switch approvalTarget {
+        case .command(let commandLine, let workingDirectoryPath):
+            return [commandLine] + (workingDirectoryPath.map { ["in \($0)"] } ?? [])
+        case .files(let paths):
+            return paths
+        case .url(let address):
+            return [hostLine(for: address), address]
+        case .unspecified:
+            return []
+        }
+    }
+
+    // The host the address reaches, percent-decoded so an encoded dot or letter can't
+    // pass for part of another name.
+    private static func hostLine(for address: String) -> String {
+        guard let host = URL(string: address)?.host(percentEncoded: false), !host.isEmpty else {
+            return "Host: none found in this address"
+        }
+        return "Host: \(host)"
+    }
+
+    private static func prettyPrintedJSON(_ toolInput: JobJSONValue) -> String {
+        let rawInputEncoder = JSONEncoder()
+        rawInputEncoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        do {
+            return String(decoding: try rawInputEncoder.encode(toolInput), as: UTF8.self)
+        } catch {
+            return "Couldn't show the input: \(error.localizedDescription)"
         }
     }
 }
