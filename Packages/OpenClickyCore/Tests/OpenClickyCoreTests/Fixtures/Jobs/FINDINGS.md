@@ -649,3 +649,14 @@ the CLI wrote its sessions and caches under that scratch home, which was deleted
   apply)" (`claude --help`, 2.1.341), and connector jobs keep `--restricted`. So dropping `--safe-mode` doesn't let a
   user's `permissions.allow` pre-approve a connector or web call, and no `--setting-sources` flag is added (it would
   repeat what `--restricted` already does). Managed settings still apply, as for every job.
+- **Positive control (one more haiku turn):** the same scratch HOME and a settings.json with
+  `{"permissions":{"allow":["WebFetch","mcp__<server>"]},"env":{"OPENCLICKY_G_USER_SETTINGS":"loaded"}}`, and the
+  connector-job argv with only `--restricted` taken out. No `can_use_tool` at all: both the connector's `list_items` and
+  WebFetch ran unasked, and the canary's environment had the marker. So the file was read and honoured once
+  `--restricted` was gone, and it is `--restricted` that keeps it out of every connector job. Fixture (scrubbed like
+  §30): `claude-mcp-connector-job-user-settings-without-restricted.transcript`.
+- **fd 3 isn't passed on to servers:** in the same turn the connector was `/bin/sh -c 'ls -l /dev/fd > …; exec python3
+  canary_mcp.py stdio'`. The server's only socket was fd 0 (its stdio); fd 3 was the directory `ls` itself opened to
+  list `/dev/fd`, not the configuration socket. So the CLI doesn't hand its fd 3 to the servers it starts, and nothing
+  needs setting on its side; by then OpenClicky has also shut its end's writing down, so the socket would read as
+  end-of-file anyway.

@@ -86,7 +86,7 @@ struct ClaudeJobStreamEventsTests {
             switch entry {
             case .received(let line):
                 if case .controlRequest(.canUseTool(let canUseToolRequest)) = try ClaudeJobStreamEvent.decode(line: line) {
-                    approvalRequests.append(canUseToolRequest.approvalRequest(attachedConnectors: []))
+                    approvalRequests.append(canUseToolRequest.approvalRequest(turnConnectors: []))
                 }
             case .sent(let line):
                 if line.contains("\"control_response\"") {
@@ -179,7 +179,7 @@ struct ClaudeJobStreamEventsTests {
 
         let turnResult = try #require(turnResults(in: "claude-job-deny-and-carry-on.transcript").first)
         #expect(!turnResult.turnResult.isError)
-        #expect(turnResult.refusedToolUses.map { $0.refusedAction(attachedConnectors: []) } == [
+        #expect(turnResult.refusedToolUses.map { $0.refusedAction(turnConnectors: []) } == [
             JobRefusedAction(toolName: "WebFetch", target: .url("https://example.com")),
             JobRefusedAction(toolName: "WebSearch", target: .unspecified),
         ])
@@ -210,7 +210,7 @@ struct ClaudeJobStreamEventsTests {
 
     // Glob and Grep refused outside the folder show the path they tried.
     @Test func refusedSearchesShowTheirPath() throws {
-        let refusedActions = try #require(turnResults(in: "claude-job-glob-grep-outside-refused.transcript").first).refusedToolUses.map { $0.refusedAction(attachedConnectors: []) }
+        let refusedActions = try #require(turnResults(in: "claude-job-glob-grep-outside-refused.transcript").first).refusedToolUses.map { $0.refusedAction(turnConnectors: []) }
         #expect(refusedActions.first == JobRefusedAction(toolName: "Glob", target: .files(paths: ["/private/tmp/openclicky-fixture/secrets"])))
         #expect(refusedActions.last == JobRefusedAction(toolName: "Grep", target: .files(paths: [".."])))
     }
@@ -330,7 +330,7 @@ struct ClaudeJobStreamEventsTests {
     @Test func webToolsAskEveryTimeAndFetchesShowTheirURL() throws {
         let approvalRequests = try receivedEvents(in: "claude-job-webfetch-local-and-private-hosts.transcript").compactMap { event -> JobApprovalRequest? in
             guard case .controlRequest(.canUseTool(let canUseToolRequest)) = event else { return nil }
-            return canUseToolRequest.approvalRequest(attachedConnectors: [])
+            return canUseToolRequest.approvalRequest(turnConnectors: [])
         }
         #expect(approvalRequests.map(\.target) == [
             .url("https://example.com"),
@@ -340,7 +340,7 @@ struct ClaudeJobStreamEventsTests {
         ])
         let webSearchRequests = try receivedEvents(in: "claude-job-webfetch-websearch-ask.transcript").compactMap { event -> JobApprovalRequest? in
             guard case .controlRequest(.canUseTool(let canUseToolRequest)) = event else { return nil }
-            return canUseToolRequest.approvalRequest(attachedConnectors: [])
+            return canUseToolRequest.approvalRequest(turnConnectors: [])
         }
         #expect(webSearchRequests.map(\.toolName) == ["WebFetch", "WebSearch"])
         #expect(webSearchRequests.last?.target == .unspecified)

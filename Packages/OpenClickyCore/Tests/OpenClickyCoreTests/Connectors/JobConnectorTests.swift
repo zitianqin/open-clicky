@@ -241,4 +241,19 @@ struct JobConnectorTests {
         #expect(usable == [notes])
         #expect(leftOut.map(\.problem) == [.executablePathNotAbsolute, .displayNameTaken(displayName: "notes"), .connectorAttachedTwice(displayName: "Notes")])
     }
+
+    // A secret left empty keeps the saved one only under the same name.
+    @Test func aSecretNeedsAValueUnlessOneIsSavedUnderItsName() throws {
+        let saved = Self.makeConnector(environmentVariables: [.init(name: "TOKEN", value: .keychainSecret)])
+        let edited = Self.makeConnector(environmentVariables: [.init(name: "TOKEN", value: .keychainSecret), .init(name: "OTHER", value: .keychainSecret)])
+        #expect(throws: JobConnectorProblem.secretValueMissing(variableName: "OTHER")) {
+            try edited.validateSecretsForSaving(typedSecretVariableNames: [], previouslySavedConnector: saved)
+        }
+        try edited.validateSecretsForSaving(typedSecretVariableNames: ["OTHER"], previouslySavedConnector: saved)
+        // A new connector has nothing saved: every secret needs typing.
+        #expect(throws: JobConnectorProblem.secretValueMissing(variableName: "TOKEN")) {
+            try saved.validateSecretsForSaving(typedSecretVariableNames: [], previouslySavedConnector: nil)
+        }
+        #expect(edited.secretVariableNames == ["TOKEN", "OTHER"])
+    }
 }

@@ -200,6 +200,9 @@ public enum JobConnectorProblem: Error, Hashable, Sendable, CustomStringConverti
     case executablePathNotAbsolute
     case environmentVariableNameInvalid(name: String)
     case environmentVariableNamedTwice(name: String)
+    // A secret variable whose field was left empty with no secret saved under its name
+    // (a new row, or one renamed): Settings keeps a saved secret only under the same name.
+    case secretValueMissing(variableName: String)
     // A NUL can't be passed to a program at all.
     case containsNullCharacter
     // The CLI expands `${VAR}` in a server's command, arguments and environment values
@@ -226,6 +229,8 @@ public enum JobConnectorProblem: Error, Hashable, Sendable, CustomStringConverti
             return "\(name.isEmpty ? "An empty name" : name) isn't a variable name: use letters, digits and _, not starting with a digit."
         case .environmentVariableNamedTwice(let name):
             return "\(name) is set twice."
+        case .secretValueMissing(let variableName):
+            return "Enter the secret value of \(variableName)."
         case .containsNullCharacter:
             return "A value contains a NUL character."
         case .containsVariableExpansion:
@@ -318,6 +323,25 @@ extension JobConnector {
         return connector
     }
 
+    // The secrets rule for saving this connector (one `preparedForSaving` returned): every
+    // secret variable either has a value typed now (`typedSecretVariableNames`) or keeps
+    // the one `previouslySavedConnector` has saved under the same name. Settings never
+    // reads a saved secret back, so a renamed variable or a new row needs a value typed.
+    public func validateSecretsForSaving(typedSecretVariableNames: Set<String>, previouslySavedConnector: JobConnector?) throws(JobConnectorProblem) {
+        let previouslySavedSecretNames = Set(previouslySavedConnector?.secretVariableNames ?? [])
+        for secretVariableName in secretVariableNames
+            where !typedSecretVariableNames.contains(secretVariableName) && !previouslySavedSecretNames.contains(secretVariableName) {
+            throw .secretValueMissing(variableName: secretVariableName)
+        }
+    }
+
+    // The names of the variables kept in the Keychain, in order.
+    public var secretVariableNames: [String] {
+        environmentVariables.compactMap { environmentVariable in
+            environmentVariable.value == .keychainSecret ? environmentVariable.name : nil
+        }
+    }
+
     func hasSameDisplayName(as otherConnector: JobConnector) -> Bool {
         displayName.caseInsensitiveCompare(otherConnector.displayName) == .orderedSame
     }
@@ -326,7 +350,9 @@ extension JobConnector {
     // breaks a rule (settings saved before a rule existed, or edited by hand) is left out
     // with its problem, as is a second one with an id or name already listed, so one bad
     // connector never keeps the others or the job from starting.
-    static func usableForOneJob(_ connectors: [JobConnector]) -> (usable: [JobConnector], leftOut: [(connector: JobConnector, problem: JobConnectorProblem)]) {
+    // Also what the chat's abilities block lists, so the chat never hears of a connector a
+    // job it starts wouldn't get.
+    public static func usableForOneJob(_ connectors: [JobConnector]) -> (usable: [JobConnector], leftOut: [(connector: JobConnector, problem: JobConnectorProblem)]) {
         var usableConnectors: [JobConnector] = []
         var leftOutConnectors: [(connector: JobConnector, problem: JobConnectorProblem)] = []
         for connector in connectors {

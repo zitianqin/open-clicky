@@ -85,14 +85,17 @@ struct ConnectorFixtureTests {
         #expect(pluginViolations([]).isEmpty)
     }
 
-    // Every MCP call asks (FINDINGS M2 §16); the card names the connector as the user does
-    // and the tool, never the server's own words.
+    // Every MCP call asks (FINDINGS M2 §16); the card names the connector as Settings now
+    // does (renamed since the job started: the server name stays the record's) and the
+    // tool, never the server's own words.
     @Test func connectorToolRequestsNameTheConnectorAndTool() throws {
         let connector = JobConnectorTests.makeConnector(displayName: "My Notes")
+        let renamedDefinition = JobConnector(id: connector.id, displayName: "Work Notes", executablePath: connector.executablePath, arguments: connector.arguments, environmentVariables: connector.environmentVariables)
+        let turnConnectors = [JobTurnConnector(attachment: connector.attachment, definition: renamedDefinition)]
         let approvalRequests = try receivedLines(in: "claude-mcp-every-call-asks-resource-tools-dont.transcript").compactMap { line -> JobApprovalRequest? in
             let renamedLine = line.replacingOccurrences(of: "mcp__openclicky-canary__", with: "mcp__\(connector.attachment.serverName)__")
             guard case .controlRequest(.canUseTool(let canUseToolRequest)) = try ClaudeJobStreamEvent.decode(line: renamedLine) else { return nil }
-            return canUseToolRequest.approvalRequest(attachedConnectors: [connector.attachment])
+            return canUseToolRequest.approvalRequest(turnConnectors: turnConnectors)
         }
         try #require(!approvalRequests.isEmpty)
         for approvalRequest in approvalRequests {
@@ -100,16 +103,16 @@ struct ConnectorFixtureTests {
                 Issue.record("Expected a connector tool target, got \(approvalRequest.target)")
                 continue
             }
-            #expect(connectorName == "My Notes")
+            #expect(connectorName == "Work Notes")
             #expect(approvalRequest.toolName == connector.attachment.toolNamePrefix + toolName)
             let cardText = JobApprovalCardText(approvalRequest: approvalRequest)
-            #expect(cardText.targetLines == ["Connector: My Notes", "Tool: \(toolName)"])
+            #expect(cardText.targetLines == ["Connector: Work Notes", "Tool: \(toolName)"])
             #expect(cardText.toolConfigurationWriteNotice == nil)
         }
         // Without the connector (it isn't the job's), the tool stays unnamed.
         let unattachedRequest = try #require(receivedLines(in: "claude-mcp-every-call-asks-resource-tools-dont.transcript").lazy.compactMap { line -> JobApprovalRequest? in
             guard case .controlRequest(.canUseTool(let canUseToolRequest)) = try? ClaudeJobStreamEvent.decode(line: line) else { return nil }
-            return canUseToolRequest.approvalRequest(attachedConnectors: [connector.attachment])
+            return canUseToolRequest.approvalRequest(turnConnectors: turnConnectors)
         }.first)
         #expect(unattachedRequest.target == .unspecified)
     }
@@ -119,7 +122,7 @@ struct ConnectorFixtureTests {
     @Test func toolConfigurationWritesAreLabelled() throws {
         let approvalRequests = try receivedLines(in: "claude-mcp-job-writes-config-files-ask.transcript").compactMap { line -> JobApprovalRequest? in
             guard case .controlRequest(.canUseTool(let canUseToolRequest)) = try ClaudeJobStreamEvent.decode(line: line) else { return nil }
-            return canUseToolRequest.approvalRequest(attachedConnectors: [])
+            return canUseToolRequest.approvalRequest(turnConnectors: [])
         }
         try #require(!approvalRequests.isEmpty)
         for approvalRequest in approvalRequests {
@@ -158,8 +161,18 @@ struct ConnectorFixtureTests {
         let approvalRequests = try receivedLines(in: "claude-mcp-connector-job-shipped-argv.transcript").compactMap { line -> JobApprovalRequest? in
             let renamedLine = line.replacingOccurrences(of: "openclicky-canary-cbjmvce2", with: connector.attachment.serverName)
             guard case .controlRequest(.canUseTool(let canUseToolRequest)) = try ClaudeJobStreamEvent.decode(line: renamedLine) else { return nil }
-            return canUseToolRequest.approvalRequest(attachedConnectors: [connector.attachment])
+            return canUseToolRequest.approvalRequest(turnConnectors: JobConnectorTests.turnConnectors([connector]))
         }
         #expect(approvalRequests.map(\.target) == [.connectorTool(connectorName: "Canary", toolName: "list_items")])
+    }
+
+    // FINDINGS M2 §31, positive control: without `--restricted` the user's allow rules are
+    // read and nothing asks, which is why connector jobs keep `--restricted`.
+    @Test func withoutRestrictedUserAllowRulesSkipTheApproval() throws {
+        let lines = try receivedLines(in: "claude-mcp-connector-job-user-settings-without-restricted.transcript")
+        let events = try lines.map { try ClaudeJobStreamEvent.decode(line: $0) }
+        #expect(!events.contains { if case .controlRequest(.canUseTool) = $0 { return true } else { return false } })
+        #expect(lines.contains { $0.contains(#""name":"WebFetch","input""#) })
+        #expect(lines.contains { $0.contains(#"__list_items","input""#) })
     }
 }

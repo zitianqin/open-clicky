@@ -219,21 +219,21 @@ struct ClaudeJobCanUseToolRequest: Sendable, Equatable {
 
     // The card's request; its target is read from the input, or for a connector's tool
     // from the job's connectors (`JobApprovalTarget.ofClaudeToolCall`).
-    func approvalRequest(attachedConnectors: [JobAttachedConnector]) -> JobApprovalRequest {
+    func approvalRequest(turnConnectors: [JobTurnConnector]) -> JobApprovalRequest {
         JobApprovalRequest(
             requestID: requestID,
             toolName: toolName,
             displayName: displayName ?? toolName,
             inputSummary: description ?? "",
             toolInput: input,
-            target: .ofClaudeToolCall(toolName: toolName, toolInput: input, attachedConnectors: attachedConnectors),
+            target: .ofClaudeToolCall(toolName: toolName, toolInput: input, turnConnectors: turnConnectors),
             decisionReasonType: decisionReasonType
         )
     }
 
     // The request as a refused action, for a request denied without asking.
-    func refusedAction(attachedConnectors: [JobAttachedConnector]) -> JobRefusedAction {
-        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: input, attachedConnectors: attachedConnectors))
+    func refusedAction(turnConnectors: [JobTurnConnector]) -> JobRefusedAction {
+        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: input, turnConnectors: turnConnectors))
     }
 }
 
@@ -243,10 +243,12 @@ extension JobApprovalTarget {
     // carry data out), `file_path` for the file tools, `path` for Glob and Grep (refused
     // without asking when outside the job folder, FINDINGS §10), `command` for a shell
     // tool (none is enabled for jobs, but a request for one must still show the command).
-    // A connector's tool shows the connector's name and the tool; its input is shown raw.
-    static func ofClaudeToolCall(toolName: String, toolInput: JobJSONValue, attachedConnectors: [JobAttachedConnector]) -> JobApprovalTarget {
-        if let attachedConnector = attachedConnectors.first(where: { toolName.hasPrefix($0.toolNamePrefix) }) {
-            return .connectorTool(connectorName: attachedConnector.displayName, toolName: String(toolName.dropFirst(attachedConnector.toolNamePrefix.count)))
+    // A connector's tool shows the connector's current name and the tool; its input is shown raw.
+    static func ofClaudeToolCall(toolName: String, toolInput: JobJSONValue, turnConnectors: [JobTurnConnector]) -> JobApprovalTarget {
+        // The tool is matched by the server name the record fixes, and named on the card by
+        // the connector's name in Settings now, which is what the user knows it by.
+        if let turnConnector = turnConnectors.first(where: { toolName.hasPrefix($0.attachment.toolNamePrefix) }) {
+            return .connectorTool(connectorName: turnConnector.definition.displayName, toolName: String(toolName.dropFirst(turnConnector.attachment.toolNamePrefix.count)))
         }
         if ClaudeJobToolName(rawValue: toolName) == .webFetch, let url = toolInput[field: "url"]?.asString {
             return .url(url)
@@ -270,8 +272,8 @@ struct JobRefusedToolUse: Sendable, Hashable, Decodable {
     let toolName: String
     let toolInput: JobJSONValue
 
-    func refusedAction(attachedConnectors: [JobAttachedConnector]) -> JobRefusedAction {
-        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: toolInput, attachedConnectors: attachedConnectors))
+    func refusedAction(turnConnectors: [JobTurnConnector]) -> JobRefusedAction {
+        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: toolInput, turnConnectors: turnConnectors))
     }
 
     private enum CodingKeys: String, CodingKey {

@@ -135,7 +135,7 @@ public actor ClaudeJobSession {
     // The connectors this turn starts (the record's, less those removed or switched off),
     // known once the launch is prepared: what init may list, and how the card names a
     // connector's tool.
-    private var attachedConnectors: [JobAttachedConnector] = []
+    private var turnConnectors: [JobTurnConnector] = []
     // The approvals waiting on the user, kept to echo their input in an allow.
     private var pendingApprovalRequestsByID: [String: JobApprovalRequest] = [:]
     // The turn's outcome once it is known (its `result`, a lockdown violation, a record
@@ -212,7 +212,7 @@ public actor ClaudeJobSession {
         autonomyLevel = startingJobRecord.autonomyLevel
 
         guard let launch = await prepareLaunch(of: startingJobRecord, turn: turn) else { return }
-        attachedConnectors = launch.turnConnectors
+        turnConnectors = launch.turnConnectors
         do {
             try await store.claimSession(for: jobID)
         } catch {
@@ -365,7 +365,7 @@ public actor ClaudeJobSession {
         let expectedSessionStart: ExpectedSessionStart
         // The connectors this turn starts, and their `--mcp-config`, secrets included, for
         // fd 3; nil when the turn starts none.
-        let turnConnectors: [JobAttachedConnector]
+        let turnConnectors: [JobTurnConnector]
         let mcpConfigurationData: Data?
     }
 
@@ -438,7 +438,7 @@ public actor ClaudeJobSession {
                 sessionChoice: sessionChoice,
                 workingDirectoryPath: Self.comparablePath(of: workspace.folderURL)
             ),
-            turnConnectors: turnConnectors.map(\.attachment),
+            turnConnectors: turnConnectors,
             mcpConfigurationData: mcpConfigurationData
         )
     }
@@ -581,12 +581,12 @@ public actor ClaudeJobSession {
     // run time: any approval request is denied unasked (`requestApproval`).
     private func checkLockdown(_ systemInitialization: ClaudeJobSystemInitialization) async {
         let expectedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: autonomyLevel).map(\.rawValue)
-        let connectorCheck = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: attachedConnectors)
+        let connectorCheck = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: turnConnectors.map(\.attachment))
         // Connector tools are allowed by server name; the resource tools are reported by the
         // connector check, so they aren't listed twice.
         let unexpectedToolNames = systemInitialization.toolNames.filter { toolName in
             !expectedToolNames.contains(toolName)
-                && !ClaudeJobConnectorInitializationCheck.isAttachedConnectorTool(toolName, attachedConnectors: attachedConnectors)
+                && !ClaudeJobConnectorInitializationCheck.isAttachedConnectorTool(toolName, attachedConnectors: turnConnectors.map(\.attachment))
                 && !ClaudeJobMCPConfiguration.resourceToolNames.contains(toolName)
         }
         let missingToolNames = expectedToolNames.filter { !systemInitialization.toolNames.contains($0) }
@@ -658,11 +658,11 @@ public actor ClaudeJobSession {
     }
 
     private func requestApproval(_ canUseToolRequest: ClaudeJobCanUseToolRequest) async {
-        let approvalRequest = canUseToolRequest.approvalRequest(attachedConnectors: attachedConnectors)
+        let approvalRequest = canUseToolRequest.approvalRequest(turnConnectors: turnConnectors)
         // A tool of an MCP server the job doesn't have can't happen once init passed (it
         // would have listed the server); one asked for anyway is refused and ends the job.
         if ClaudeJobConnectorInitializationCheck.isMCPTool(approvalRequest.toolName),
-           !ClaudeJobConnectorInitializationCheck.isAttachedConnectorTool(approvalRequest.toolName, attachedConnectors: attachedConnectors) {
+           !ClaudeJobConnectorInitializationCheck.isAttachedConnectorTool(approvalRequest.toolName, attachedConnectors: turnConnectors.map(\.attachment)) {
             send(ClaudeJobControlResponseLine.deny(requestID: approvalRequest.requestID, message: Self.unattachedConnectorToolDenialMessage))
             stopProcess(decidingOutcome: .failed(reason: .couldNotStart(detail: "Claude Code asked to use \(approvalRequest.toolName), which isn't one of the job's connectors")))
             return
@@ -674,7 +674,7 @@ public actor ClaudeJobSession {
         guard autonomyLevel == .askEachTime else {
             Self.logger.error("Claude Code asked for approval of \(approvalRequest.toolName, privacy: .public) in a job that denies requests; denying it")
             send(ClaudeJobControlResponseLine.deny(requestID: approvalRequest.requestID, message: Self.autonomousApprovalDenialMessage))
-            let refusedAction = canUseToolRequest.refusedAction(attachedConnectors: attachedConnectors)
+            let refusedAction = canUseToolRequest.refusedAction(turnConnectors: turnConnectors)
             await updateRecord { jobRecord in jobRecord.latestTurnRefusals.append(refusedAction) }
             return
         }
@@ -703,7 +703,7 @@ public actor ClaudeJobSession {
         // Every refusal of the turn, those denied above included (a denied request is
         // listed too, FINDINGS §3).
         let turnRefusals = JobTurnRefusals(refusedActions: turnResult.refusedToolUses.map { refusedToolUse in
-            refusedToolUse.refusedAction(attachedConnectors: attachedConnectors)
+            refusedToolUse.refusedAction(turnConnectors: turnConnectors)
         })
         let turnOutcome: JobOutcome
         let finalMessage: JobFinalMessage?
