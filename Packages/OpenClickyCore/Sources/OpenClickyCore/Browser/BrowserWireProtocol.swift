@@ -11,22 +11,26 @@ import Foundation
 // Every command carries the blocked sites and the limits, so the extension enforces the
 // list as the user has it at that call (plan Revision 1 item 1) and has no caps of its own
 // (plan B8); Swift cuts again on receipt (`boundedBy`).
-public enum BrowserWireProtocol {
+//
+// Both directions are coded in Swift, though OpenClicky only writes commands and reads
+// responses: the broker's tests (M7 S3) stand in for the extension with a Swift fake that
+// reads commands and writes responses through these same types.
+enum BrowserWireProtocol {
     // Raised whenever a message's shape changes. Both sides refuse any other version: a
     // response is read version first, so a mismatch is reported as one, not as whatever
     // else in the message fails to decode.
-    public static let version = 1
+    static let version = 1
     // What the extension passes to `connectNative`. Lowercase letters, digits, `_` and `.`
     // only (the native-messaging name rule), from the app's bundle identifier's stem.
-    public static let nativeMessagingHostName = "com.openclicky.browser_bridge"
+    static let nativeMessagingHostName = "com.openclicky.browser_bridge"
 }
 
-public enum BrowserCommandName: String, CaseIterable, Codable, Hashable, Sendable {
+enum BrowserCommandName: String, CaseIterable, Codable, Hashable, Sendable {
     case listSharedTabs = "list_shared_tabs"
     case readPage = "read_page"
 }
 
-public enum BrowserResultName: String, CaseIterable, Codable, Hashable, Sendable {
+enum BrowserResultName: String, CaseIterable, Codable, Hashable, Sendable {
     case sharedTabs = "shared_tabs"
     case page
     case refused
@@ -35,7 +39,7 @@ public enum BrowserResultName: String, CaseIterable, Codable, Hashable, Sendable
 // Why the extension didn't carry a command out. Only a code crosses the wire: the text the
 // model reads is written here, so nothing the extension or a page says reaches it as an
 // explanation.
-public enum BrowserCommandRefusal: String, CaseIterable, Codable, Hashable, Sendable, CustomStringConvertible {
+enum BrowserCommandRefusal: String, CaseIterable, Codable, Hashable, Sendable, CustomStringConvertible {
     // The user pressed Pause in the extension's popup.
     case paused
     // Not in the extension's shared-tab record: never shared, unshared, closed, reloaded
@@ -50,7 +54,7 @@ public enum BrowserCommandRefusal: String, CaseIterable, Codable, Hashable, Send
     // The browser refused to run the reading code there.
     case pageUnreadable = "page_unreadable"
 
-    public var description: String {
+    var description: String {
         switch self {
         case .paused: return "The user paused OpenClicky in their browser."
         case .tabNotShared: return "That tab isn't shared with OpenClicky any more. List the shared tabs again."
@@ -63,7 +67,7 @@ public enum BrowserCommandRefusal: String, CaseIterable, Codable, Hashable, Send
 }
 
 // What kind of thing a page element listed with the text is.
-public enum BrowserPageElementRole: String, CaseIterable, Codable, Hashable, Sendable {
+enum BrowserPageElementRole: String, CaseIterable, Codable, Hashable, Sendable {
     case heading
     case link
     case button
@@ -71,19 +75,19 @@ public enum BrowserPageElementRole: String, CaseIterable, Codable, Hashable, Sen
 }
 
 // The caps a reading obeys, sent with every command; the extension has no caps of its own.
-public struct BrowserReadLimits: Codable, Hashable, Sendable {
-    public let maximumSharedTabCount: Int
-    public let maximumTitleUnicodeScalarCount: Int
+struct BrowserReadLimits: Codable, Hashable, Sendable {
+    let maximumSharedTabCount: Int
+    let maximumTitleUnicodeScalarCount: Int
     // A tab or link whose address is longer is left out on receipt: cutting an address
     // would make it point somewhere else.
-    public let maximumAddressUTF8ByteCount: Int
-    public let maximumPageTextUnicodeScalarCount: Int
-    public let maximumListedElementCount: Int
-    public let maximumElementLabelUnicodeScalarCount: Int
+    let maximumAddressUTF8ByteCount: Int
+    let maximumPageTextUnicodeScalarCount: Int
+    let maximumListedElementCount: Int
+    let maximumElementLabelUnicodeScalarCount: Int
 
     // Text long enough for an article, elements enough for a page's navigation and
     // headings, all far below the model's context and the 1 MiB frame.
-    public static let standard = BrowserReadLimits(
+    static let standard = BrowserReadLimits(
         maximumSharedTabCount: 50,
         maximumTitleUnicodeScalarCount: 300,
         maximumAddressUTF8ByteCount: 8192,
@@ -93,14 +97,14 @@ public struct BrowserReadLimits: Codable, Hashable, Sendable {
     )
 }
 
-public struct BrowserExtensionCommand: Codable, Hashable, Sendable {
-    public enum Body: Hashable, Sendable {
+struct BrowserExtensionCommand: Codable, Hashable, Sendable {
+    enum Body: Hashable, Sendable {
         case listSharedTabs
         // `address` is the tab's address as the job last saw it; the extension refuses
         // (`tabChanged`) unless the tab is still there.
         case readPage(tabID: Int64, address: String)
 
-        public var commandName: BrowserCommandName {
+        var commandName: BrowserCommandName {
             switch self {
             case .listSharedTabs: return .listSharedTabs
             case .readPage: return .readPage
@@ -109,12 +113,12 @@ public struct BrowserExtensionCommand: Codable, Hashable, Sendable {
     }
 
     // Matches a response to its command; the broker numbers them per connection.
-    public let requestID: Int64
-    public let blockedSites: [BrowserSitePattern]
-    public let limits: BrowserReadLimits
-    public let body: Body
+    let requestID: Int64
+    let blockedSites: [BrowserSitePattern]
+    let limits: BrowserReadLimits
+    let body: Body
 
-    public init(requestID: Int64, blockedSites: [BrowserSitePattern], limits: BrowserReadLimits, body: Body) {
+    init(requestID: Int64, blockedSites: [BrowserSitePattern], limits: BrowserReadLimits, body: Body) {
         self.requestID = requestID
         self.blockedSites = blockedSites
         self.limits = limits
@@ -125,7 +129,7 @@ public struct BrowserExtensionCommand: Codable, Hashable, Sendable {
         case version, id, command, blockedSites, limits, tab, url
     }
 
-    public init(from decoder: Decoder) throws {
+    init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try BrowserWireProtocolVersionMismatch.check(try container.decode(Int.self, forKey: .version))
         requestID = try container.decode(Int64.self, forKey: .id)
@@ -139,7 +143,7 @@ public struct BrowserExtensionCommand: Codable, Hashable, Sendable {
         }
     }
 
-    public func encode(to encoder: Encoder) throws {
+    func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(BrowserWireProtocol.version, forKey: .version)
         try container.encode(requestID, forKey: .id)
@@ -155,12 +159,12 @@ public struct BrowserExtensionCommand: Codable, Hashable, Sendable {
 
 // A tab the user shared, as `list_shared_tabs` returns it. `tabID` is the browser's own,
 // unique within that browser's connection (plan Revision 1 item 8).
-public struct BrowserSharedTab: Codable, Hashable, Sendable {
-    public let tabID: Int64
-    public let address: String
-    public let title: String
+struct BrowserSharedTab: Codable, Hashable, Sendable {
+    let tabID: Int64
+    let address: String
+    let title: String
 
-    public init(tabID: Int64, address: String, title: String) {
+    init(tabID: Int64, address: String, title: String) {
         self.tabID = tabID
         self.address = address
         self.title = title
@@ -171,13 +175,13 @@ public struct BrowserSharedTab: Codable, Hashable, Sendable {
     }
 }
 
-public struct BrowserPageElement: Codable, Hashable, Sendable {
-    public let role: BrowserPageElementRole
-    public let label: String
+struct BrowserPageElement: Codable, Hashable, Sendable {
+    let role: BrowserPageElementRole
+    let label: String
     // Where a link goes; nil for anything else.
-    public let address: String?
+    let address: String?
 
-    public init(role: BrowserPageElementRole, label: String, address: String?) {
+    init(role: BrowserPageElementRole, label: String, address: String?) {
         self.role = role
         self.label = label
         self.address = address
@@ -190,15 +194,15 @@ public struct BrowserPageElement: Codable, Hashable, Sendable {
 
 // One page as `read_page` returns it: its title, the address it is at now (after any
 // redirect), its visible text and the elements that give it structure.
-public struct BrowserPageContent: Codable, Hashable, Sendable {
-    public let title: String
-    public let address: String
-    public let text: String
-    public let isTextTruncated: Bool
-    public let elements: [BrowserPageElement]
-    public let isElementListTruncated: Bool
+struct BrowserPageContent: Codable, Hashable, Sendable {
+    let title: String
+    let address: String
+    let text: String
+    let isTextTruncated: Bool
+    let elements: [BrowserPageElement]
+    let isElementListTruncated: Bool
 
-    public init(title: String, address: String, text: String, isTextTruncated: Bool, elements: [BrowserPageElement], isElementListTruncated: Bool) {
+    init(title: String, address: String, text: String, isTextTruncated: Bool, elements: [BrowserPageElement], isElementListTruncated: Bool) {
         self.title = title
         self.address = address
         self.text = text
@@ -212,13 +216,13 @@ public struct BrowserPageContent: Codable, Hashable, Sendable {
     }
 }
 
-public struct BrowserExtensionResponse: Codable, Hashable, Sendable {
-    public enum Outcome: Hashable, Sendable {
+struct BrowserExtensionResponse: Codable, Hashable, Sendable {
+    enum Outcome: Hashable, Sendable {
         case sharedTabs([BrowserSharedTab])
         case page(BrowserPageContent)
         case refused(BrowserCommandRefusal)
 
-        public var resultName: BrowserResultName {
+        var resultName: BrowserResultName {
             switch self {
             case .sharedTabs: return .sharedTabs
             case .page: return .page
@@ -227,10 +231,10 @@ public struct BrowserExtensionResponse: Codable, Hashable, Sendable {
         }
     }
 
-    public let requestID: Int64
-    public let outcome: Outcome
+    let requestID: Int64
+    let outcome: Outcome
 
-    public init(requestID: Int64, outcome: Outcome) {
+    init(requestID: Int64, outcome: Outcome) {
         self.requestID = requestID
         self.outcome = outcome
     }
@@ -239,7 +243,7 @@ public struct BrowserExtensionResponse: Codable, Hashable, Sendable {
         case version, id, result, tabs, page, refusal
     }
 
-    public init(from decoder: Decoder) throws {
+    init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try BrowserWireProtocolVersionMismatch.check(try container.decode(Int.self, forKey: .version))
         requestID = try container.decode(Int64.self, forKey: .id)
@@ -253,7 +257,7 @@ public struct BrowserExtensionResponse: Codable, Hashable, Sendable {
         }
     }
 
-    public func encode(to encoder: Encoder) throws {
+    func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(BrowserWireProtocol.version, forKey: .version)
         try container.encode(requestID, forKey: .id)
@@ -268,7 +272,7 @@ public struct BrowserExtensionResponse: Codable, Hashable, Sendable {
     // The outcome cut to `limits` again, whatever the extension did: text and labels to
     // their scalar caps (whole characters only), lists to their counts, and tabs and link
     // addresses over the address cap left out, since a cut address points elsewhere.
-    public func boundedBy(_ limits: BrowserReadLimits) -> BrowserExtensionResponse {
+    func boundedBy(_ limits: BrowserReadLimits) -> BrowserExtensionResponse {
         func cut(_ text: String, to maximumUnicodeScalarCount: Int) -> (text: String, isTruncated: Bool) {
             UntrustedTextQuoting.wholeCharacterPrefix(of: text, maximumUnicodeScalarCount: maximumUnicodeScalarCount)
         }
@@ -309,8 +313,8 @@ public struct BrowserExtensionResponse: Codable, Hashable, Sendable {
 
 // A message of another protocol version: the extension and the app are from different
 // releases, and the user should reload the extension.
-public struct BrowserWireProtocolVersionMismatch: Error, Hashable, Sendable {
-    public let receivedVersion: Int
+struct BrowserWireProtocolVersionMismatch: Error, Hashable, Sendable {
+    let receivedVersion: Int
 
     static func check(_ receivedVersion: Int) throws {
         guard receivedVersion == BrowserWireProtocol.version else {

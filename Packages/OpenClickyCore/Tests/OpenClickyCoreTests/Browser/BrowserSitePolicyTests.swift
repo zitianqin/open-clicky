@@ -29,6 +29,10 @@ struct BrowserSitePolicyTests {
         ("https://xn--bnk-qla.example/", "xn--bnk-qla.example", true),
         ("https://login.xn--bnk-qla.example/", "xn--bnk-qla.example", true),
         ("https://bank.example/", "xn--bnk-qla.example", false),
+        // A name typed with its own letters is stored and matched in its xn-- form.
+        ("https://xn--bcher-kva.de/", "bücher.de", true),
+        ("https://shop.xn--bcher-kva.de/", "BÜCHER.de", true),
+        ("https://bucher.de/", "bücher.de", false),
         // Blocking a subdomain doesn't block its parent.
         ("https://example.com/", "mail.example.com", false),
     ])
@@ -69,12 +73,17 @@ struct BrowserSitePolicyTests {
         ("http://app.localhost/", .localNetwork),
         ("http://printer.local/", .localNetwork),
         ("http://intranet/", .localNetwork),
+        ("http://router.home.arpa/", .localNetwork),
+        ("http://home.arpa./", .localNetwork),
+        ("http://wiki.corp.internal/", .localNetwork),
+        ("http://internal/", .localNetwork),
     ])
     func refusesWhatIsNotAPublicWebSite(address: String, expectedRefusal: BrowserSiteRefusal) throws {
         #expect(try policy(blocking: []).refusal(forAddress: address) == expectedRefusal)
     }
 
-    @Test(arguments: ["https://example.com/", "http://www.example.org/path?q=1#top", "https://a_b.example.net/", "https://xn--bnk-qla.example/"])
+    // Names that only end like a reserved local suffix are public sites.
+    @Test(arguments: ["https://example.com/", "https://myhome.arpa/", "https://notinternal.example/", "https://local.example/", "http://www.example.org/path?q=1#top", "https://a_b.example.net/", "https://xn--bnk-qla.example/"])
     func allowsAPublicSiteWhenNothingBlocksIt(address: String) throws {
         #expect(try policy(blocking: ["example.test"]).refusal(forAddress: address) == nil)
     }
@@ -82,7 +91,6 @@ struct BrowserSitePolicyTests {
     @Test(arguments: [
         ("", BrowserSitePatternError.empty),
         ("   ", .empty),
-        ("b\u{E4}nk.example", .notASCII),
         ("https://example.com", .notAHostName),
         ("example.com/path", .notAHostName),
         ("*.example.com", .notAHostName),
@@ -97,6 +105,13 @@ struct BrowserSitePolicyTests {
 
     @Test func storesAPatternTrimmedLowercasedAndWithoutItsTrailingDot() throws {
         #expect(try pattern("  Mail.Example.COM. ").hostName == "mail.example.com")
+        #expect(try pattern("Bücher.de.").hostName == "xn--bcher-kva.de")
+    }
+
+    // A non-ASCII name Foundation can't convert is refused, never stored as something else.
+    @Test(arguments: ["\u{FC}..de", "b\u{FC}cher de", "\u{FC}\u{0}.de"])
+    func refusesANonASCIINameThatDoesNotConvert(patternText: String) {
+        #expect(throws: BrowserSitePatternError.self) { try BrowserSitePattern(validating: patternText) }
     }
 
     @Test func decodingAPatternChecksItAgain() throws {

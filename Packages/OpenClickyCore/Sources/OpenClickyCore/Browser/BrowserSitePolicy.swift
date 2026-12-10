@@ -2,7 +2,8 @@ import Foundation
 
 // One site the user blocked: a host name that also covers every subdomain, so
 // `example.com` blocks `mail.example.com` but not `evil-example.com`. Stored lowercased,
-// without a trailing dot. Encoded as the plain host name, which is how the extension
+// without a trailing dot, and in ASCII: a name with other letters (`bücher.de`) is stored
+// in the `xn--` form browsers reach it by (`xn--bcher-kva.de`). Encoded as the plain host name, which is how the extension
 // receives the list with every command (it enforces it too, plan Revision 1 item 1), and
 // decoding checks it again, so a hand-edited list can't carry a pattern that matches
 // nothing or everything.
@@ -12,11 +13,10 @@ public struct BrowserSitePattern: Codable, Hashable, Sendable, CustomStringConve
     public init(validating patternText: String) throws(BrowserSitePatternError) {
         let lowercasedText = patternText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lowercasedText.isEmpty else { throw .empty }
-        guard lowercasedText.unicodeScalars.allSatisfy(\.isASCII) else { throw .notASCII }
-        let hostName = BrowserSitePolicy.withoutOneTrailingDot(lowercasedText)
         // An address or a path, checked first since its scheme's colon would read as IPv6.
-        guard !hostName.contains("/") else { throw .notAHostName }
-        if BrowserSitePolicy.isIPAddress(hostName) { throw .ipAddress }
+        guard !lowercasedText.contains("/") else { throw .notAHostName }
+        let hostName = WebAddressHost.withoutOneTrailingDot(try Self.asciiHostName(lowercasedText))
+        if WebAddressHost.isIPAddress(hostName) { throw .ipAddress }
         guard BrowserSitePolicy.isWellFormedHostName(hostName) else { throw .notAHostName }
         self.hostName = hostName
     }
@@ -37,6 +37,21 @@ public struct BrowserSitePattern: Codable, Hashable, Sendable, CustomStringConve
 
     public var description: String { hostName }
 
+    // The name as is when it is ASCII; otherwise its `xn--` form from Foundation's IDNA
+    // conversion (`URLComponents.encodedHost`, macOS 13). Where that fails it percent-
+    // encodes instead, so anything still not plain ASCII, or holding a `%`, is refused:
+    // a system that doesn't convert can't leave a pattern that matches nothing.
+    private static func asciiHostName(_ lowercasedText: String) throws(BrowserSitePatternError) -> String {
+        guard !lowercasedText.unicodeScalars.allSatisfy(\.isASCII) else { return lowercasedText }
+        var hostComponents = URLComponents()
+        hostComponents.host = lowercasedText
+        guard let encodedHost = hostComponents.encodedHost?.lowercased(),
+              encodedHost.unicodeScalars.allSatisfy(\.isASCII),
+              !encodedHost.contains("%")
+        else { throw .internationalNameNotConvertible }
+        return encodedHost
+    }
+
     // The host itself or any of its subdomains: the match is on whole labels.
     func matches(host: String) -> Bool {
         host == hostName || host.hasSuffix("." + hostName)
@@ -46,16 +61,15 @@ public struct BrowserSitePattern: Codable, Hashable, Sendable, CustomStringConve
 // Why a typed pattern wasn't saved, worded for the Settings row that will show it.
 public enum BrowserSitePatternError: Error, Hashable, Sendable, CustomStringConvertible {
     case empty
-    // A name with accented or other non-ASCII letters is reached through its `xn--` form,
-    // and Foundation has no public way to convert one, so the user writes that form.
-    case notASCII
+    // A name with non-ASCII letters that Foundation couldn't convert to its `xn--` form.
+    case internationalNameNotConvertible
     case ipAddress
     case notAHostName
 
     public var description: String {
         switch self {
         case .empty: return "Type a site, like example.com."
-        case .notASCII: return "Type the site's xn-- form, as the browser's address bar shows it."
+        case .internationalNameNotConvertible: return "This name couldn't be read. Type it as the browser's address bar shows it."
         case .ipAddress: return "IP addresses are always blocked."
         case .notAHostName: return "Type a site's name only, like example.com, without https:// or a path."
         }
@@ -64,24 +78,24 @@ public enum BrowserSitePatternError: Error, Hashable, Sendable, CustomStringConv
 
 // Whether a job may read a page at an address (plan B5, Revision 1: v1 has a deny list
 // only). Pure, so the broker can check every call against the Settings list as it is at
-// that call. In order: only http and https; the host must be one `JobApprovalCardText`
-// reads the same way the browser does (the one host reader); IP addresses, `localhost`,
-// `.local` and single-label hosts are refused, since they reach the user's own machine or
-// network, where pages aren't meant for the web; then the user's blocked sites.
-public struct BrowserSitePolicy: Hashable, Sendable {
-    public let blockedSites: [BrowserSitePattern]
+// that call. In order: only http and https; the host must be one `WebAddressHost` reads
+// the same way the browser does (the one host reader); IP addresses and the names reserved
+// for the user's own machine or network are refused, since pages there aren't meant for
+// the web; then the user's blocked sites.
+struct BrowserSitePolicy: Hashable, Sendable {
+    let blockedSites: [BrowserSitePattern]
 
-    public init(blockedSites: [BrowserSitePattern]) {
+    init(blockedSites: [BrowserSitePattern]) {
         self.blockedSites = blockedSites
     }
 
-    public func refusal(forAddress address: String) -> BrowserSiteRefusal? {
+    func refusal(forAddress address: String) -> BrowserSiteRefusal? {
         guard let scheme = URL(string: address)?.scheme?.lowercased(), Self.allowedSchemes.contains(scheme) else {
             return .schemeNotAllowed
         }
-        guard let readHost = JobApprovalCardText.unambiguousHost(of: address) else { return .hostUnreadable }
-        let host = Self.withoutOneTrailingDot(readHost)
-        if Self.isIPAddress(host) { return .ipAddress }
+        guard let readHost = WebAddressHost.unambiguousHost(of: address) else { return .hostUnreadable }
+        let host = WebAddressHost.withoutOneTrailingDot(readHost)
+        if WebAddressHost.isIPAddress(host) { return .ipAddress }
         guard Self.isWellFormedHostName(host) else { return .hostUnreadable }
         if Self.isOnTheUsersMachineOrNetwork(host) { return .localNetwork }
         if let blockingPattern = blockedSites.first(where: { $0.matches(host: host) }) {
@@ -94,20 +108,6 @@ public struct BrowserSitePolicy: Hashable, Sendable {
     // RFC 1035's limits on a name and on each of its labels.
     static let maximumHostNameUTF8ByteCount = 253
     static let maximumLabelUTF8ByteCount = 63
-
-    // `example.com.` and `example.com` are the same site; only one dot is dropped, so
-    // `example.com..` keeps an empty label and is refused as malformed.
-    static func withoutOneTrailingDot(_ host: String) -> String {
-        host.hasSuffix(".") ? String(host.dropLast()) : host
-    }
-
-    // IPv6 (the only hosts with a colon), or a last label WHATWG reads as a number, which
-    // makes the whole host an IPv4 address in one of its forms.
-    static func isIPAddress(_ host: String) -> Bool {
-        if host.contains(":") || host.hasPrefix("[") { return true }
-        guard let lastLabel = host.split(separator: ".", omittingEmptySubsequences: false).last else { return false }
-        return JobApprovalCardText.isNumericIPv4Label(lastLabel)
-    }
 
     // Lowercase ASCII letters, digits, hyphens and underscores (which real subdomains
     // use), in non-empty labels, within RFC 1035's lengths.
@@ -122,23 +122,30 @@ public struct BrowserSitePolicy: Hashable, Sendable {
 
     private static let hostNameScalars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-_")
 
-    // `localhost` and its subdomains reach this Mac (RFC 6761, and Chrome resolves them so);
-    // `.local` names are found on the local network by Bonjour; a single-label name is
-    // resolved inside the user's network.
+    // Names for this Mac or the user's network, by the name alone: `localhost` (RFC 6761,
+    // and Chrome resolves its subdomains to this Mac too), `local` (Bonjour, RFC 6762),
+    // `home.arpa` (home networks, RFC 8375), `internal` (private use, reserved by ICANN in
+    // 2024), each with its subdomains, and any single-label name, resolved inside the
+    // user's network. Nothing is looked up in DNS, so a name that resolves to a
+    // private address isn't caught here.
+    static let localNetworkNameSuffixes = ["localhost", "local", "home.arpa", "internal"]
+
     private static func isOnTheUsersMachineOrNetwork(_ host: String) -> Bool {
-        host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") || !host.contains(".")
+        !host.contains(".") || localNetworkNameSuffixes.contains { localSuffix in
+            host == localSuffix || host.hasSuffix("." + localSuffix)
+        }
     }
 }
 
 // Why a page's address can't be read. The text is the tool's error for the model.
-public enum BrowserSiteRefusal: Hashable, Sendable, CustomStringConvertible {
+enum BrowserSiteRefusal: Hashable, Sendable, CustomStringConvertible {
     case schemeNotAllowed
     case hostUnreadable
     case ipAddress
     case localNetwork
     case blocked(by: BrowserSitePattern)
 
-    public var description: String {
+    var description: String {
         switch self {
         case .schemeNotAllowed: return "Only http and https pages can be read."
         case .hostUnreadable: return "The page's address has a host that can't be read unambiguously, so it isn't read."

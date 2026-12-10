@@ -4,5 +4,20 @@
   "commands": ["list_shared_tabs", "read_page"],
   "results": ["page", "refused", "shared_tabs"],
   "refusals": ["grant_ended", "page_unreadable", "paused", "site_blocked", "tab_changed", "tab_not_shared"],
-  "elementRoles": ["button", "field", "heading", "link"]
+  "elementRoles": ["button", "field", "heading", "link"],
+  "keys": {
+    "command": ["blockedSites", "command", "id", "limits", "tab", "url", "version"],
+    "response": ["id", "page", "refusal", "result", "tabs", "version"],
+    "sharedTab": ["tab", "title", "url"],
+    "page": ["elements", "isElementListTruncated", "isTextTruncated", "text", "title", "url"],
+    "element": ["label", "role", "url"],
+    "limits": [
+      "maximumAddressUTF8ByteCount",
+      "maximumElementLabelUnicodeScalarCount",
+      "maximumListedElementCount",
+      "maximumPageTextUnicodeScalarCount",
+      "maximumSharedTabCount",
+      "maximumTitleUnicodeScalarCount"
+    ]
+  }
 }

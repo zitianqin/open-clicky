@@ -55,6 +55,18 @@ struct NativeMessagingTests {
         #expect(NativeMessagingFrameReader().maximumIncomingMessageByteCount == NativeMessagingFrame.maximumExtensionMessageByteCount)
     }
 
+    // Messages completed before an oversize length in the same read are still returned;
+    // the refusal comes with the next read, and stays.
+    @Test func returnsTheMessagesBeforeAnOversizeLengthThenRefuses() throws {
+        var reader = NativeMessagingFrameReader(maximumIncomingMessageByteCount: 8)
+        let oversizeLength = withUnsafeBytes(of: UInt32(9)) { Data($0) }
+        #expect(try reader.messages(appending: frame("one") + frame("two") + oversizeLength) == [Data("one".utf8), Data("two".utf8)])
+        #expect(throws: NativeMessagingFrameError.messageTooLong(byteCount: 9, maximumByteCount: 8)) {
+            try reader.messages(appending: Data())
+        }
+        #expect(throws: NativeMessagingFrameError.self) { try reader.messages(appending: frame("ok")) }
+    }
+
     // The test vector from FINDINGS §33: this public key gave this id in a running browser.
     @Test func theExtensionIDComesFromTheCommittedPublicKey() {
         #expect(BrowserExtensionIdentity.extensionID == "kfdeclbmfkaeleegmcjnedngclaccfog")

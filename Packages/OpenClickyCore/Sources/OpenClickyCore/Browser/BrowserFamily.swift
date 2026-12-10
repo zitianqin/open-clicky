@@ -55,16 +55,16 @@ public enum BrowserFamily: String, CaseIterable, Hashable, Sendable {
     // `applicationSupportFolderURL` is the user's (`FileManager`'s
     // `.applicationSupportDirectory` in the user domain), passed in so tests use a
     // temporary folder.
-    public func userDataFolderURL(inApplicationSupportFolder applicationSupportFolderURL: URL) -> URL {
+    func userDataFolderURL(inApplicationSupportFolder applicationSupportFolderURL: URL) -> URL {
         applicationSupportFolderURL.appending(path: userDataFolderRelativePath, directoryHint: .isDirectory)
     }
 
-    public func nativeMessagingHostsFolderURL(inApplicationSupportFolder applicationSupportFolderURL: URL) -> URL {
+    func nativeMessagingHostsFolderURL(inApplicationSupportFolder applicationSupportFolderURL: URL) -> URL {
         userDataFolderURL(inApplicationSupportFolder: applicationSupportFolderURL)
             .appending(path: Self.nativeMessagingHostsFolderName, directoryHint: .isDirectory)
     }
 
-    public func hostManifestURL(for hostManifest: NativeMessagingHostManifest, inApplicationSupportFolder applicationSupportFolderURL: URL) -> URL {
+    func hostManifestURL(for hostManifest: NativeMessagingHostManifest, inApplicationSupportFolder applicationSupportFolderURL: URL) -> URL {
         nativeMessagingHostsFolderURL(inApplicationSupportFolder: applicationSupportFolderURL)
             .appending(path: hostManifest.fileName, directoryHint: .notDirectory)
     }

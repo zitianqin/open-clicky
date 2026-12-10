@@ -3,7 +3,7 @@ import Foundation
 // Every browser tool a job can be given. v1 only reads (plan Revision 1): the tabs the user
 // shared, and one shared tab's text and structure. The one list of names, as
 // `MacToolName` is for the Mac apps tools, which the same helper serves.
-public enum BrowserToolName: String, CaseIterable, Hashable, Sendable {
+enum BrowserToolName: String, CaseIterable, Hashable, Sendable {
     case listSharedTabs = "browser_list_tabs"
     case readPage = "browser_read_page"
 }

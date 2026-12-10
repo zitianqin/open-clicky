@@ -12,6 +12,40 @@ struct BrowserWireProtocolTests {
         let results: [String]
         let refusals: [String]
         let elementRoles: [String]
+        let keys: [String: [String]]
+    }
+
+    // The keys a sample of each type is encoded with, across every case of it.
+    private func encodedKeys(of samples: [some Encodable]) throws -> Set<String> {
+        try samples.reduce(into: Set<String>()) { encodedKeys, sample in
+            guard case .object(let encodedFields) = try JSONDecoder().decode(JobJSONValue.self, from: JSONEncoder().encode(sample)) else {
+                Issue.record("not an object")
+                return
+            }
+            encodedKeys.formUnion(encodedFields.keys)
+        }
+    }
+
+    // The extension reads every key from the file, so Swift can't rename one silently.
+    @Test func theExtensionsFileNamesEveryKeyTheSwiftTypesWrite() throws {
+        let fileKeys = try wireProtocolFile().keys.mapValues(Set.init)
+        let sharedTab = BrowserSharedTab(tabID: 1, address: "https://example.com/", title: "A")
+        let link = BrowserPageElement(role: .link, label: "More", address: "https://example.org/")
+        let page = BrowserPageContent(title: "T", address: "https://example.com/", text: "x", isTextTruncated: false, elements: [link], isElementListTruncated: false)
+        #expect(fileKeys["command"] == (try encodedKeys(of: [
+            BrowserExtensionCommand(requestID: 1, blockedSites: [], limits: .standard, body: .listSharedTabs),
+            BrowserExtensionCommand(requestID: 2, blockedSites: [], limits: .standard, body: .readPage(tabID: 1, address: "https://example.com/")),
+        ])))
+        #expect(fileKeys["response"] == (try encodedKeys(of: [
+            BrowserExtensionResponse(requestID: 1, outcome: .sharedTabs([sharedTab])),
+            BrowserExtensionResponse(requestID: 2, outcome: .page(page)),
+            BrowserExtensionResponse(requestID: 3, outcome: .refused(.paused)),
+        ])))
+        #expect(fileKeys["sharedTab"] == (try encodedKeys(of: [sharedTab])))
+        #expect(fileKeys["page"] == (try encodedKeys(of: [page])))
+        #expect(fileKeys["element"] == (try encodedKeys(of: [link])))
+        #expect(fileKeys["limits"] == (try encodedKeys(of: [BrowserReadLimits.standard])))
+        #expect(fileKeys.count == 6)
     }
 
     private func wireProtocolFile() throws -> WireProtocolFile {
