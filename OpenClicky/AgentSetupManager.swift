@@ -154,6 +154,17 @@ final class AgentSetupManager: ObservableObject {
         applySelectedModel(value: isDefaultPicked ? nil : modelValue)
     }
 
+    /// New chat: the agent forgets the conversation. Its session is replaced
+    /// once idle (see `AgentHarness.startNewConversation`). With no harness
+    /// running there's nothing remembered to forget: the next one starts
+    /// with no earlier exchanges.
+    func startNewConversation() {
+        guard let agentHarness else { return }
+        Task {
+            await agentHarness.startNewConversation()
+        }
+    }
+
     /// Sends one turn to the agent, streaming its text through `onTextDelta`.
     /// Waits for a setup check that is still running, including one started
     /// by switching agents while waiting. Cancelling the calling task
