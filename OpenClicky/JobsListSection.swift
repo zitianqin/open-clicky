@@ -41,7 +41,7 @@ struct JobsListSection: View {
                         .padding(.bottom, 4)
                 }
 
-                ForEach(jobsModel.jobRecordsMostRecentFirst.prefix(Self.maximumListedJobCount), id: \.id) { jobRecord in
+                ForEach(jobsModel.listedJobRecordsMostRecentFirst.prefix(Self.maximumListedJobCount), id: \.id) { jobRecord in
                     JobsListRow(
                         jobCardPresentation: JobCardPresentation(jobRecord: jobRecord),
                         showCard: { jobsModel.showCard(of: jobRecord.id) },

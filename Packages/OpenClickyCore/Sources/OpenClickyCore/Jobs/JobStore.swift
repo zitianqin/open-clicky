@@ -74,6 +74,7 @@ public struct JobRecordLoadFailure: Hashable, Sendable {
 
 // Owns every job record and keeps it on disk:
 //   <rootDirectory>/<job UUID>/job.json
+// next to `RoutineStore`'s routines.json.
 // The app passes `~/Library/Application Support/OpenClicky/Jobs`, which must stay
 // outside every folder a job's CLI may write (see `JobRecord`). Each record is written
 // atomically (a temporary file renamed over the old one), so a crash mid-write leaves
@@ -140,7 +141,10 @@ public actor JobStore {
 
         var loadedRecordsByJobID: [JobID: JobRecord] = [:]
         var loadFailures: [JobRecordLoadFailure] = []
-        for recordFolderURL in recordFolderURLs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        // routines.json shares the folder (`RoutineStore`) and is the one item in it that
+        // isn't a job's record folder; anything else unexpected still shows as unreadable.
+        let jobRecordFolderURLs = recordFolderURLs.filter { $0.lastPathComponent != RoutineStore.routinesFileName }
+        for recordFolderURL in jobRecordFolderURLs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             do {
                 let jobRecord = try Self.decodeRecord(
                     from: Data(contentsOf: recordFolderURL.appending(path: Self.recordFileName, directoryHint: .notDirectory))

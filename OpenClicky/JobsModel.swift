@@ -48,11 +48,17 @@ final class JobsModel: ObservableObject {
     @Published private(set) var jobRecordsByJobID: [JobID: JobRecord] = [:] {
         didSet {
             stackedJobCards = JobCardPresentation.stackedCards(from: Array(jobRecordsByJobID.values))
+            listedJobRecordsMostRecentFirst = RoutineRunHistory.keepingOnlyLatestRunPerRoutine(
+                jobRecordsByJobID.values.sorted { $0.wasChangedMoreRecently(than: $1) }
+            )
         }
     }
     /// The cards that aren't dismissed, most urgent first: the one place the
     /// card order is worked out, read by the card stack and the shelf.
     @Published private(set) var stackedJobCards: [JobCardPresentation] = []
+    /// The jobs the panel's Jobs list shows, most recently changed first:
+    /// every job, except each routine's older finished runs.
+    @Published private(set) var listedJobRecordsMostRecentFirst: [JobRecord] = []
     /// Job folders in the store that couldn't be read at launch.
     @Published private(set) var recordLoadFailures: [JobRecordLoadFailure] = []
     @Published private(set) var activityLineByJobID: [JobID: String] = [:]
@@ -289,11 +295,6 @@ final class JobsModel: ObservableObject {
         if !collapsedCardStack.visibleCards.contains(where: { $0.jobID == jobID }) {
             isCardStackExpanded = true
         }
-    }
-
-    /// Every job, most recently changed first, for the panel's list.
-    var jobRecordsMostRecentFirst: [JobRecord] {
-        jobRecordsByJobID.values.sorted { $0.wasChangedMoreRecently(than: $1) }
     }
 
     private func makeCardContent(for cardPresentation: JobCardPresentation) -> JobCardContent {

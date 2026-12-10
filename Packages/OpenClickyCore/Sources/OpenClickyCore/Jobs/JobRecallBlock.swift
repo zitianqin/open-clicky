@@ -60,10 +60,12 @@ public struct JobRecallBlock: Hashable, Sendable {
     }
 
     // `jobRecordsMostRecentFirst` as `JobStore.recordsMostRecentFirst` returns them; the
-    // first `maximumRecalledJobCount` are recalled. `newJobAutonomyLevel` is what a job
+    // first `maximumRecalledJobCount` are recalled, leaving out each routine's older
+    // finished runs (`RoutineRunHistory.keepingOnlyLatestRunPerRoutine`), so a routine
+    // that runs often can't push the user's own jobs out. `newJobAutonomyLevel` is what a job
     // started on this turn would get. Throws only if a line can't be encoded as JSON.
     public init(jobRecordsMostRecentFirst: [JobRecord], newJobAutonomyLevel: JobAutonomyLevel) throws {
-        let recalledJobRecords = jobRecordsMostRecentFirst.prefix(Self.maximumRecalledJobCount)
+        let recalledJobRecords = RoutineRunHistory.keepingOnlyLatestRunPerRoutine(jobRecordsMostRecentFirst).prefix(Self.maximumRecalledJobCount)
         jobShortIDs = Set(recalledJobRecords.map(\.id.shortID))
         let quotedLineEncoder = JSONEncoder()
         // Stable key order, so the same jobs always produce the same text. Slash escaping
