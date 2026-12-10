@@ -250,7 +250,7 @@ struct SettingsView: View {
     /// What hears the user and what answers them: the microphone (with its live
     /// level), the language it listens in and the custom words it listens
     /// for, then the speaker, the voice (offered for that language) and its
-    /// speed, then captions of what it says. Device rows live here rather
+    /// speed, then captions of what it says and staying quiet during calls. Device rows live here rather
     /// than in a tab of their own because they are about speech in and out.
     /// The Language row sits above Voice because the voice list follows it.
     private var voiceSettingsTab: some View {
@@ -306,6 +306,11 @@ struct SettingsView: View {
                     get: { companionManager.isCaptionsEnabled },
                     set: { companionManager.setCaptionsEnabled($0) }
                 )
+            )
+
+            QuietDuringCallsSettingsRow(
+                answerSpeechRouter: companionManager.answerSpeechRouter,
+                microphoneUseMonitor: companionManager.microphoneUseMonitor
             )
         }
     }
@@ -760,6 +765,32 @@ private struct MicrophoneSettingsRow: View {
 /// The Speaker row: a menu of "System default (<device>)" and every connected
 /// speaker. The hint says that a saved speaker isn't connected, or why speech
 /// last failed to play.
+/// "Stay quiet during calls": while another app uses the microphone, answers
+/// show on screen instead of being spoken. Its own view so it re-renders when
+/// the router or the monitor changes (SettingsView observes CompanionManager,
+/// which doesn't republish them). The hint says why calls can't be noticed,
+/// when Core Audio refuses.
+private struct QuietDuringCallsSettingsRow: View {
+    @ObservedObject var answerSpeechRouter: AnswerSpeechRouter
+    @ObservedObject var microphoneUseMonitor: MicrophoneUseMonitor
+
+    var body: some View {
+        let monitoringFailureExplanation = answerSpeechRouter.isQuietDuringCallsEnabled
+            ? microphoneUseMonitor.monitoringFailureExplanation
+            : nil
+        SettingsToggleRow(
+            systemImageName: "phone.down",
+            title: "Stay quiet during calls",
+            isOn: Binding(
+                get: { answerSpeechRouter.isQuietDuringCallsEnabled },
+                set: { answerSpeechRouter.setQuietDuringCallsEnabled($0) }
+            ),
+            hintText: monitoringFailureExplanation,
+            isHintAFailure: monitoringFailureExplanation != nil
+        )
+    }
+}
+
 private struct SpeakerSettingsRow: View {
     @ObservedObject var audioDeviceCatalog: AudioDeviceCatalog
     @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer

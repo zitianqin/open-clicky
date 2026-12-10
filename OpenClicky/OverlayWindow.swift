@@ -361,12 +361,16 @@ struct BlueCursorView: View {
                 .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
                 .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
 
-            // Caption of the sentence being spoken, at the bottom centre of
-            // the screen the buddy is on (where it's pointing, during a
-            // flight to another screen), so only one screen shows it.
-            if companionManager.isCaptionsEnabled && buddyIsVisibleOnThisScreen {
+            // Caption of the sentence being spoken (with Captions on), or of
+            // an answer shown instead of spoken during a call (always), at the
+            // bottom centre of the screen the buddy is on (where it's
+            // pointing, during a flight to another screen), so only one
+            // screen shows it.
+            if buddyIsVisibleOnThisScreen {
                 SpeechCaptionView(
                     localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
+                    answerSpeechRouter: companionManager.answerSpeechRouter,
+                    isCaptionsEnabled: companionManager.isCaptionsEnabled,
                     screenFrame: screenFrame
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -857,17 +861,24 @@ private struct DictationNoticeBubbleView: View {
 
 // MARK: - Speech Caption
 
-/// The sentence OpenClicky is saying, as a caption: light text on a nearly
-/// opaque dark plate with a hairline border, so it stays legible over any
-/// background, light or dark. Shown from the moment a sentence is heard
-/// until the next one is heard, and gone once speech stops or the queue
-/// empties (`LocalSpeechSynthesizer.sentenceBeingSpoken`).
+/// What OpenClicky is saying, as a caption: light text on a nearly opaque
+/// dark plate with a hairline border, so it stays legible over any
+/// background, light or dark. Two sources, never both at once:
+/// - With Captions on, the sentence being heard, from the moment it's heard
+///   until the next one is, gone once speech stops or the queue empties
+///   (`LocalSpeechSynthesizer.sentenceBeingSpoken`).
+/// - During a call, whatever the Captions setting, the answer shown instead
+///   of spoken (`AnswerSpeechRouter.silentAnswerText`), until the next
+///   interaction or a click. A long answer keeps its newest lines in view.
 ///
-/// Hidden from VoiceOver: the same words are already being spoken aloud,
-/// and announcing them would talk over the speech. The overlay ignores the
-/// mouse, so the caption has no hover or pointer behaviour.
+/// Hidden from VoiceOver: spoken sentences are already heard, and announcing
+/// them would talk over the speech; a silent answer's sentences are
+/// announced by the router as they arrive. The overlay ignores the mouse, so
+/// the caption has no hover or pointer behaviour.
 private struct SpeechCaptionView: View {
     @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
+    @ObservedObject var answerSpeechRouter: AnswerSpeechRouter
+    let isCaptionsEnabled: Bool
     /// The frame of the screen this caption is drawn on.
     let screenFrame: CGRect
 
@@ -885,6 +896,17 @@ private struct SpeechCaptionView: View {
     /// Nearly opaque, so light text stays legible even over a white page,
     /// while a hint of what's behind keeps the plate from feeling like a hole.
     static let plateBackgroundOpacity: Double = 0.9
+    /// A silent answer can run to paragraphs; beyond this many lines its
+    /// start is cut (the newest text is what the user is reading), so the
+    /// plate never covers most of the screen.
+    static let maximumCaptionLineCount = 8
+
+    private var captionText: String? {
+        if let silentAnswerText = answerSpeechRouter.silentAnswerText {
+            return silentAnswerText
+        }
+        return isCaptionsEnabled ? localSpeechSynthesizer.sentenceBeingSpoken : nil
+    }
 
     private var maximumCaptionWidth: CGFloat {
         min(screenFrame.width * Self.maximumWidthFractionOfScreen, Self.maximumReadableWidth)
@@ -902,8 +924,10 @@ private struct SpeechCaptionView: View {
 
     var body: some View {
         ZStack {
-            if let sentenceBeingSpoken = localSpeechSynthesizer.sentenceBeingSpoken {
-                Text(sentenceBeingSpoken)
+            if let captionText {
+                Text(captionText)
+                    .lineLimit(Self.maximumCaptionLineCount)
+                    .truncationMode(.head)
                     .font(.system(size: Self.captionFontSize, weight: .medium))
                     .foregroundColor(DS.Colors.textPrimary)
                     .multilineTextAlignment(.center)
@@ -924,7 +948,7 @@ private struct SpeechCaptionView: View {
             }
         }
         .padding(.bottom, captionBottomInset)
-        .animation(.easeOut(duration: 0.15), value: localSpeechSynthesizer.sentenceBeingSpoken)
+        .animation(.easeOut(duration: 0.15), value: captionText)
         .accessibilityHidden(true)
     }
 }
