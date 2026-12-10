@@ -24,7 +24,7 @@ struct OverlayScreenReconciliationTests {
         )
         #expect(reconciliation.screensToKeep == [builtInScreen])
         #expect(reconciliation.screensToAdd == [externalScreen])
-        #expect(!reconciliation.removesAnyWindow)
+        #expect(reconciliation.screensToRemove.isEmpty)
     }
 
     @Test func aRemovedDisplayLosesItsWindow() {

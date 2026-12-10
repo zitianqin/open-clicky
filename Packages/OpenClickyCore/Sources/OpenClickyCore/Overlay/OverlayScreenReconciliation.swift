@@ -31,10 +31,6 @@ public struct OverlayScreenReconciliation: Equatable, Sendable {
     /// whose frame changed.
     public let screensToRemove: [OverlayScreen]
 
-    /// Whether any window the overlay had is taken away (removed or rebuilt), so whatever
-    /// it was animating ends.
-    public var removesAnyWindow: Bool { !screensToRemove.isEmpty }
-
     public var changesAnything: Bool { !screensToAdd.isEmpty || !screensToRemove.isEmpty }
 
     /// `screensWithWindows` are the screens the overlay has windows for, as they were

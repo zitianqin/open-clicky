@@ -1047,6 +1047,10 @@ class OverlayWindowManager {
     private struct ScreenOverlayWindow {
         let overlayScreen: OverlayScreen
         let window: OverlayWindow
+        /// Built with an onboarding run's identifier, so it may be the one
+        /// playing that run's welcome. Windows added for screen changes never
+        /// are.
+        let isBuiltForOnboardingWelcome: Bool
     }
 
     private var screenOverlayWindows: [ScreenOverlayWindow] = []
@@ -1122,6 +1126,17 @@ class OverlayWindowManager {
         )
     }
 
+    /// Whether applying `reconciliation` would take away a window built for
+    /// an onboarding welcome. A plain window added for a new display and
+    /// then rebuilt as its frame settles (macOS often posts a second change
+    /// after a plug-in) doesn't count.
+    func removesAnyOnboardingWelcomeWindow(_ reconciliation: OverlayScreenReconciliation) -> Bool {
+        screenOverlayWindows.contains { screenOverlayWindow in
+            screenOverlayWindow.isBuiltForOnboardingWelcome
+                && reconciliation.screensToRemove.contains(screenOverlayWindow.overlayScreen)
+        }
+    }
+
     /// Removes the windows of displays that are gone or changed frame and
     /// adds plain windows (never an onboarding welcome) for new or changed
     /// displays. Windows of unchanged displays are left alone, so their
@@ -1158,7 +1173,11 @@ class OverlayWindowManager {
         hostingView.frame = overlayScreen.frame
         window.contentView = hostingView
 
-        screenOverlayWindows.append(ScreenOverlayWindow(overlayScreen: overlayScreen, window: window))
+        screenOverlayWindows.append(ScreenOverlayWindow(
+            overlayScreen: overlayScreen,
+            window: window,
+            isBuiltForOnboardingWelcome: onboardingSequenceIdentifier != nil
+        ))
         window.orderFrontRegardless()
     }
 

@@ -82,6 +82,12 @@ final class CompanionManager: ObservableObject {
     /// "introduce yourself" prompt streams in.
     private var isOnboardingDemoPointingInProgress = false
 
+    /// True from a run's start until its welcome reports finishing (or the
+    /// run is cancelled). Unlike `activeOnboardingSequenceIdentifier`, which
+    /// stays set after a run ends normally, this says whether a window is
+    /// still playing the welcome, which a screen change must not take away.
+    private var isOnboardingWelcomePlaying = false
+
     // MARK: - Onboarding Prompt Bubble
 
     /// Text streamed character-by-character on the cursor after the onboarding demo finishes.
@@ -452,6 +458,7 @@ final class CompanionManager: ObservableObject {
 
         let onboardingSequenceIdentifier = playWelcomeAnimation ? UUID() : nil
         activeOnboardingSequenceIdentifier = onboardingSequenceIdentifier
+        isOnboardingWelcomePlaying = playWelcomeAnimation
 
         overlayWindowManager.showOverlay(
             onScreens: NSScreen.screens,
@@ -479,20 +486,24 @@ final class CompanionManager: ObservableObject {
     /// adds plain windows for new or changed ones. Does nothing while the
     /// overlay is hidden or fading out.
     ///
-    /// During an onboarding run, a window going away may be the one playing
-    /// the welcome or the demo flight, and its completion would never come,
-    /// leaving the run (and the transient hide waiting for it) stuck. So
-    /// then the whole overlay is rebuilt plain, which cancels the run, the
-    /// same as any other overlay rebuild (Replay starts it again). A display
-    /// only being added never touches the run: its window is plain, so there
-    /// is never a second welcome.
+    /// While an onboarding welcome is playing, taking away a window built
+    /// for it may take the welcome with it, and its completion would never
+    /// come, leaving the run (and the transient hide waiting for it) stuck.
+    /// So then the whole overlay is rebuilt plain, which cancels the run, the
+    /// same as any other overlay rebuild (Replay starts it again). Windows
+    /// added for new displays are plain, so there is never a second welcome,
+    /// and removing them (as a new display's frame settles) leaves the run
+    /// alone. The demo needs no rebuild: its agent turn doesn't use a window,
+    /// its pointing checks the screen first (`canPointAtElement`), and a
+    /// flight whose window goes ends below through
+    /// `detectedElementPointingDidFinish`, which streams the prompt in.
     private func reconcileOverlayWithCurrentScreens() {
         guard let reconciliation = overlayWindowManager.reconciliationWithCurrentScreens(),
               reconciliation.changesAnything else {
             return
         }
 
-        if activeOnboardingSequenceIdentifier != nil && reconciliation.removesAnyWindow {
+        if isOnboardingWelcomePlaying && overlayWindowManager.removesAnyOnboardingWelcomeWindow(reconciliation) {
             print("🖥️ Screens changed during onboarding; rebuilding the overlay and ending the run")
             showCursorOverlay(playWelcomeAnimation: false)
             // The run was what kept a transient overlay up; with it gone,
@@ -1852,6 +1863,7 @@ final class CompanionManager: ObservableObject {
     /// callback, the demo request, the pointing follow-up, and the prompt.
     private func cancelOnboardingSequence() {
         activeOnboardingSequenceIdentifier = nil
+        isOnboardingWelcomePlaying = false
         onboardingDemoTask?.cancel()
         onboardingDemoTask = nil
         isOnboardingDemoPointingInProgress = false
@@ -1862,6 +1874,7 @@ final class CompanionManager: ObservableObject {
     /// has faded out. Starts the pointing demo if this run is still current.
     func onboardingWelcomeAnimationDidFinish(onboardingSequenceIdentifier: UUID) {
         guard onboardingSequenceIdentifier == activeOnboardingSequenceIdentifier else { return }
+        isOnboardingWelcomePlaying = false
         startOnboardingDemoInteraction()
     }
 
