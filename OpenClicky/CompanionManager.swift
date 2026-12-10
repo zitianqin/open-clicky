@@ -129,6 +129,27 @@ final class CompanionManager: ObservableObject {
         audioDeviceCatalog: audioDeviceCatalog,
         speechRecognitionSettings: speechRecognitionSettings
     )
+    /// Whether another app is capturing audio (a call). Lazy so it can be
+    /// told when OpenClicky's own microphone engines stop.
+    private(set) lazy var microphoneUseMonitor = MicrophoneUseMonitor(
+        audioDeviceCatalog: audioDeviceCatalog,
+        ownMicrophoneCaptureStopped: buddyDictationManager.ownMicrophoneCaptureStopped.eraseToAnyPublisher()
+    )
+    /// Every sentence of an answer and every spoken error goes through this:
+    /// spoken, or shown instead during calls (Settings › Voice › "Stay quiet
+    /// during calls"). Stopping speech goes through it too, so a silent
+    /// answer leaves the screen whenever speech would have stopped.
+    private(set) lazy var answerSpeechRouter = AnswerSpeechRouter(
+        localSpeechSynthesizer: localSpeechSynthesizer,
+        microphoneUseMonitor: microphoneUseMonitor,
+        canOverlayShowSilentAnswer: $isOverlayVisible
+            .combineLatest($isCursorOverlayEnabled)
+            .map { isOverlayVisible, isCursorOverlayEnabled in
+                Self.canOverlayShowSilentAnswer(isOverlayVisible: isOverlayVisible, isCursorOverlayEnabled: isCursorOverlayEnabled)
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    )
     /// The local agent CLI that answers. It keeps the conversation's memory
     /// itself, so nothing here stores earlier exchanges.
     let agentSetupManager = AgentSetupManager(baseSystemPrompt: CompanionManager.companionVoiceResponseSystemPrompt)
@@ -147,6 +168,7 @@ final class CompanionManager: ObservableObject {
     private var dictationBusyCancellable: AnyCancellable?
     private var audioPowerCancellable: AnyCancellable?
     private var speechSynthesizerSpeakingCancellable: AnyCancellable?
+    private var silentAnswerCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
     private var pendingKeyboardShortcutStartTask: Task<Void, Never>?
     /// True from a push-to-talk press that started listening until that
@@ -207,6 +229,13 @@ final class CompanionManager: ObservableObject {
             // The run's welcome and demo have no cursor to play on once the
             // overlay is gone.
             cancelOnboardingSequence()
+            // A silent answer is shown only in the overlay; hiding it now
+            // would leave the answer, and its later sentences, shown nowhere.
+            // Transient mode keeps the overlay while it is up and fades it
+            // once it is dismissed (`bindSilentAnswerState`).
+            if answerSpeechRouter.silentAnswerText != nil {
+                return
+            }
             overlayWindowManager.hideOverlay()
             isOverlayVisible = false
         }
@@ -265,6 +294,7 @@ final class CompanionManager: ObservableObject {
         bindShortcutGestures()
         bindDictationBusyState()
         bindSpeechSynthesizerSpeakingState()
+        bindSilentAnswerState()
         // Checks the agent CLI and starts its session now, so the first
         // question (or the onboarding demo) doesn't wait for it.
         agentSetupManager.start()
@@ -334,7 +364,7 @@ final class CompanionManager: ObservableObject {
     private func endInFlightVoiceInteraction() {
         currentResponseTask?.cancel()
         currentResponseTask = nil
-        localSpeechSynthesizer.stopSpeaking()
+        answerSpeechRouter.stopSaying()
         voiceState = .idle
         clearDetectedElementLocation()
     }
@@ -384,12 +414,13 @@ final class CompanionManager: ObservableObject {
 
         currentResponseTask?.cancel()
         currentResponseTask = nil
-        localSpeechSynthesizer.stopSpeaking()
+        answerSpeechRouter.stopSaying()
         shortcutGestureCancellable?.cancel()
         voiceStateCancellable?.cancel()
         dictationBusyCancellable?.cancel()
         audioPowerCancellable?.cancel()
         speechSynthesizerSpeakingCancellable?.cancel()
+        silentAnswerCancellable?.cancel()
         accessibilityCheckTimer?.invalidate()
         accessibilityCheckTimer = nil
     }
@@ -616,6 +647,40 @@ final class CompanionManager: ObservableObject {
             }
     }
 
+    /// Whether a silent answer's caption can be seen: the overlay is on
+    /// screen, or "Always show cursor" is off, so transient mode brings it
+    /// back for the answer (`bindSilentAnswerState`). With it on, the overlay
+    /// stays hidden until onboarding is done with every permission granted,
+    /// while push to talk needs only Accessibility, so the router speaks
+    /// then rather than show text nobody can see.
+    private static func canOverlayShowSilentAnswer(isOverlayVisible: Bool, isCursorOverlayEnabled: Bool) -> Bool {
+        isOverlayVisible || !isCursorOverlayEnabled
+    }
+
+    /// The cursor stays while a silent answer is on screen (an answer shown
+    /// instead of spoken during a call): in transient mode it comes back for
+    /// it and fades once it's dismissed.
+    private func bindSilentAnswerState() {
+        silentAnswerCancellable = answerSpeechRouter.$silentAnswerText
+            .map { $0 != nil }
+            .removeDuplicates()
+            // Delivered on the next main-queue turn so the property already
+            // holds the new value when the hide reads it.
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] isShowingSilentAnswer in
+                guard let self else { return }
+                guard isShowingSilentAnswer else {
+                    scheduleTransientHideIfNeeded()
+                    return
+                }
+                transientHideTask?.cancel()
+                transientHideTask = nil
+                if !isCursorOverlayEnabled && !isOverlayVisible {
+                    showCursorOverlay(playWelcomeAnimation: false)
+                }
+            }
+    }
+
     /// The cursor stays while dictating or showing a dictation notice: in
     /// transient mode it comes back for them and fades once both are over.
     private func bindDictationBusyState() {
@@ -827,7 +892,7 @@ final class CompanionManager: ObservableObject {
     /// the buddy to that element; the tag itself is never spoken.
     private func sendTranscriptToAgentWithScreenshot(transcript: String) {
         currentResponseTask?.cancel()
-        localSpeechSynthesizer.stopSpeaking()
+        answerSpeechRouter.stopSaying()
 
         currentResponseTask = Task {
             voiceState = .processing
@@ -860,7 +925,7 @@ final class CompanionManager: ObservableObject {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 print("⚠️ Agent response error: \(error)")
                 if let spokenErrorMessage = Self.spokenMessage(forAgentResponseError: error, agentKind: agentSetupManager.selectedAgentKind) {
-                    localSpeechSynthesizer.stopSpeaking()
+                    answerSpeechRouter.stopSaying()
                     speakErrorMessage(spokenErrorMessage)
                 }
             }
@@ -909,13 +974,13 @@ final class CompanionManager: ObservableObject {
         for await textDelta in streamedTextDeltas {
             guard !Task.isCancelled else { return nil }
             for completedSentence in agentReplyStreamParser.appendStreamedText(textDelta) {
-                localSpeechSynthesizer.speak(completedSentence)
+                answerSpeechRouter.say(completedSentence)
             }
         }
         guard !Task.isCancelled else { return nil }
         let agentReplyEnding = agentReplyStreamParser.finishStream()
         for remainingSentence in agentReplyEnding.remainingSentences {
-            localSpeechSynthesizer.speak(remainingSentence)
+            answerSpeechRouter.say(remainingSentence)
         }
         return agentReplyEnding
     }
@@ -997,7 +1062,7 @@ final class CompanionManager: ObservableObject {
     /// If the cursor is in transient mode (user toggled "Always show cursor" off),
     /// fades out the overlay once the interaction is completely over: nothing
     /// being recorded or dictated, no dictation notice, no agent response in flight, nothing queued or being
-    /// spoken, no pointing flight and no onboarding run. Speech is checked
+    /// spoken, no silent answer on screen, no pointing flight and no onboarding run. Speech is checked
     /// with `hasQueuedSpeech`, not `isSpeaking`: a sentence handed to the
     /// synthesizer a moment ago isn't speaking yet but will be. Called by each event that ends
     /// one of those, so the last one to finish starts the fade.
@@ -1031,19 +1096,20 @@ final class CompanionManager: ObservableObject {
             && !dictationController.isBusy
             && currentResponseTask == nil
             && !localSpeechSynthesizer.hasQueuedSpeech
+            && answerSpeechRouter.silentAnswerText == nil
             && detectedElementScreenLocation == nil
             && activeOnboardingSequenceIdentifier == nil
     }
 
     /// Speaks a problem with the same voice as answers, so a failed request
-    /// is never silent.
+    /// is never silent; during a call it's shown instead, like an answer.
     private func speakErrorMessage(_ spokenErrorMessage: String) {
         // While a push-to-talk press is recording, the message waits with the
         // paused speech and the cursor keeps listening.
         if !buddyDictationManager.isDictationInProgress {
             voiceState = .processing
         }
-        localSpeechSynthesizer.speak(spokenErrorMessage)
+        answerSpeechRouter.say(spokenErrorMessage)
     }
 
     private func speakDictationStartFailure(_ dictationStartFailure: DictationStartFailure) {

@@ -115,7 +115,10 @@ struct CompanionPanelView: View {
     @ViewBuilder
     private var permissionsCopySection: some View {
         if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-            PushToTalkShortcutHint(globalShortcutMonitor: companionManager.globalShortcutMonitor)
+            VStack(alignment: .leading, spacing: 6) {
+                PushToTalkShortcutHint(globalShortcutMonitor: companionManager.globalShortcutMonitor)
+                QuietDuringCallsStatusLine(answerSpeechRouter: companionManager.answerSpeechRouter)
+            }
         } else if companionManager.allPermissionsGranted {
             Text("You're all set. Hit Start to meet OpenClicky.")
                 .font(.system(size: 12, weight: .medium))
@@ -499,6 +502,23 @@ private struct PanelFooterButton: View {
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
         .pointerCursor()
+    }
+}
+
+/// "Quiet while Zoom uses the microphone" while answers are shown instead of
+/// spoken, so the user knows why OpenClicky isn't talking. Its own view so it
+/// re-renders when the router changes.
+private struct QuietDuringCallsStatusLine: View {
+    @ObservedObject var answerSpeechRouter: AnswerSpeechRouter
+
+    var body: some View {
+        if let quietStatusLine = answerSpeechRouter.quietStatusLine {
+            Label(quietStatusLine, systemImage: "phone.down")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(DS.Colors.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
