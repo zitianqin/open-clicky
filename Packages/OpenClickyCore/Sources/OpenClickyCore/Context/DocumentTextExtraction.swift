@@ -281,7 +281,7 @@ public actor DocumentTextExtractionCache {
             return latestFinishedResult
         }
         let read = readsInProgress[cacheKey] ?? startRead(of: documentReference, cacheKey: cacheKey)
-        return await Self.result(of: read, waitingAtMost: maximumWait)
+        return await TaskDeadline.value(of: read, waitingAtMost: maximumWait)
     }
 
     // Reads run here, never on Swift's cooperative pool: they block (an `open` waits for
@@ -323,37 +323,5 @@ public actor DocumentTextExtractionCache {
         if case .failure(let failure) = result, !failure.isSameForTheSameFile { return }
         latestFinishedKey = cacheKey
         latestFinishedResult = result
-    }
-
-    // Whichever comes first: the read's result, the deadline (nil) or the caller's
-    // cancellation (nil). Neither of the last two touches the read.
-    private static func result(of read: Task<ExtractionResult, Never>, waitingAtMost maximumWait: Duration) async -> ExtractionResult? {
-        let firstOutcome = OSAllocatedUnfairLock<CheckedContinuation<ExtractionResult?, Never>?>(initialState: nil)
-        @Sendable func finish(with outcome: ExtractionResult?) {
-            firstOutcome.withLock { continuation in
-                continuation?.resume(returning: outcome)
-                continuation = nil
-            }
-        }
-        var watchers: [Task<Void, Never>] = []
-        let outcome = await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<ExtractionResult?, Never>) in
-                firstOutcome.withLock { $0 = continuation }
-                // A cancellation that came before the continuation was stored found nothing to resume.
-                if Task.isCancelled { finish(with: nil) }
-                watchers = [
-                    Task { finish(with: await read.value) },
-                    Task {
-                        // Cancelled once the result is in; either way it gives up.
-                        try? await Task.sleep(for: maximumWait)
-                        finish(with: nil)
-                    },
-                ]
-            }
-        } onCancel: {
-            finish(with: nil)
-        }
-        watchers.forEach { $0.cancel() }
-        return outcome
     }
 }

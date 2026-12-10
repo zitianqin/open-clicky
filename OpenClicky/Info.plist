@@ -4,6 +4,8 @@
 <dict>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>OpenClicky reads your upcoming events to answer questions about your day, once you turn on Calendar in chat in Settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>OpenClicky uses your microphone so you can talk to it</string>
 	<key>NSScreenCaptureUsageDescription</key>
