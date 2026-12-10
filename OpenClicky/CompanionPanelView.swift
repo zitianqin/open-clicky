@@ -449,7 +449,7 @@ struct CompanionPanelView: View {
             return DS.Colors.success
         case .listening:
             return DS.Colors.blue400
-        case .processing, .responding:
+        case .processing, .responding, .dictating:
             return DS.Colors.blue400
         }
     }
@@ -470,6 +470,8 @@ struct CompanionPanelView: View {
             return "Processing"
         case .responding:
             return "Responding"
+        case .dictating:
+            return "Dictating"
         }
     }
 

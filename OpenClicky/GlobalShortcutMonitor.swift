@@ -52,17 +52,13 @@ final class GlobalShortcutMonitor: ObservableObject {
         shortcutsByPurpose[.pushToTalk] ?? .defaultShortcut
     }
 
-    var pushToTalkListeningFailureExplanation: String? {
-        listeningFailureExplanationsByPurpose[.pushToTalk]
-    }
 
     /// The tap for every modifier-only shortcut. `observesKeyPresses` says
     /// whether it got `keyDown` too (see `installModifierOnlyEventTap`), and
     /// `hadListenEventAccessWhenCreated` whether macOS reported listen access
     /// then, so `start()` knows when granting it is worth a retry.
     private struct ModifierOnlyEventTap {
-        let eventTap: CFMachPort
-        let eventTapRunLoopSource: CFRunLoopSource
+        let listenOnlyEventTap: ListenOnlyEventTap
         let observesKeyPresses: Bool
         let hadListenEventAccessWhenCreated: Bool
     }
@@ -84,8 +80,8 @@ final class GlobalShortcutMonitor: ObservableObject {
     private var carbonHotKeyReferencesByPurpose: [ShortcutPurpose: EventHotKeyRef] = [:]
     private var carbonHotKeyFailureExplanationsByPurpose: [ShortcutPurpose: String] = [:]
     private var pressStatesByPurpose: [ShortcutPurpose: ShortcutPressState] = [:]
-    /// The purpose whose press is being reported right now, if any.
-    private var purposeHoldingThePress: ShortcutPurpose?
+    /// Lets one purpose's press through at a time (the first press wins).
+    private var shortcutPurposeArbiter = ShortcutPurposeArbiter()
 
     /// True between `start()` and `stop()`: CompanionManager starts listening
     /// once Accessibility is granted and stops when it's revoked or on quit.
@@ -172,6 +168,21 @@ final class GlobalShortcutMonitor: ObservableObject {
 
         Self.saveShortcut(candidateShortcut, for: shortcutPurpose)
         shortcutsByPurpose[shortcutPurpose] = candidateShortcut
+        updateListeners()
+        return nil
+    }
+
+    /// Goes back to the purpose's default: ⌃⌥ for push to talk (checked like
+    /// any new shortcut, since dictation may use keys that clash with it),
+    /// and unbound for dictation, which is always allowed. Returns why it was
+    /// refused, or nil.
+    func resetShortcutToDefault(for shortcutPurpose: ShortcutPurpose) -> PushToTalkShortcutRejection? {
+        if let defaultShortcut = shortcutPurpose.defaultShortcut {
+            return changeShortcut(for: shortcutPurpose, to: defaultShortcut)
+        }
+        guard shortcutsByPurpose[shortcutPurpose] != nil else { return nil }
+        UserDefaults.standard.removeObject(forKey: Self.userDefaultsKey(for: shortcutPurpose))
+        shortcutsByPurpose[shortcutPurpose] = nil
         updateListeners()
         return nil
     }
@@ -305,24 +316,19 @@ final class GlobalShortcutMonitor: ObservableObject {
         publish(shortcutGesture, for: shortcutPurpose)
     }
 
-    /// Passes a gesture on, keeping to one purpose's press at a time: a
-    /// press that begins while another purpose's press is held is cancelled
-    /// in its detector without being reported, so its release is ignored too.
+    /// Passes a gesture on if the arbiter admits it. A press it ignores
+    /// (another purpose's press is held) is cancelled in its detector too,
+    /// so its release is ignored as well.
     private func publish(_ shortcutGesture: ShortcutGesture?, for shortcutPurpose: ShortcutPurpose) {
         guard let shortcutGesture else { return }
-        switch shortcutGesture {
-        case .pressBegan, .doubleTapped:
-            if let purposeHoldingThePress, purposeHoldingThePress != shortcutPurpose {
+        switch shortcutPurposeArbiter.admit(shortcutGesture, for: shortcutPurpose) {
+        case .report:
+            shortcutGesturePublisher.send(ShortcutGestureEvent(shortcutPurpose: shortcutPurpose, shortcutGesture: shortcutGesture))
+        case .ignore:
+            if shortcutGesture == .pressBegan || shortcutGesture == .doubleTapped {
                 _ = pressStatesByPurpose[shortcutPurpose]?.tapGestureDetector.cancelPressInProgress()
-                return
-            }
-            purposeHoldingThePress = shortcutPurpose
-        case .tapped, .holdConfirmed, .cancelled:
-            if purposeHoldingThePress == shortcutPurpose {
-                purposeHoldingThePress = nil
             }
         }
-        shortcutGesturePublisher.send(ShortcutGestureEvent(shortcutPurpose: shortcutPurpose, shortcutGesture: shortcutGesture))
     }
 
     // MARK: - Modifier-only: listen-only CGEvent tap
@@ -341,62 +347,49 @@ final class GlobalShortcutMonitor: ObservableObject {
     /// listen-only tap still sees `flagsChanged` but no `keyDown` (measured),
     /// so there a shortcut held with another key isn't cancelled.
     private func installModifierOnlyEventTap() {
-        let flagsChangedEventMask = CGEventMask(1) << CGEventType.flagsChanged.rawValue
-        let keyDownEventMask = CGEventMask(1) << CGEventType.keyDown.rawValue
+        let flagsChangedEventMask = ListenOnlyEventTap.eventMask(for: [.flagsChanged])
+        let keyDownEventMask = ListenOnlyEventTap.eventMask(for: [.keyDown])
 
         let hasListenEventAccess = CGPreflightListenEventAccess()
 
-        if let eventTap = createListenOnlyEventTap(eventMask: flagsChangedEventMask | keyDownEventMask) {
-            addModifierOnlyEventTap(eventTap, observesKeyPresses: true, hadListenEventAccessWhenCreated: hasListenEventAccess)
+        do {
+            try addModifierOnlyEventTap(
+                eventMask: flagsChangedEventMask | keyDownEventMask,
+                observesKeyPresses: true,
+                hadListenEventAccessWhenCreated: hasListenEventAccess
+            )
             return
+        } catch {
+            print("⚠️ Global shortcuts: couldn't create an event tap for key presses (\(error), listen access preflight: \(hasListenEventAccess)); watching modifiers only")
         }
-        print("⚠️ Global shortcuts: couldn't create an event tap for key presses (listen access preflight: \(hasListenEventAccess)); watching modifiers only")
-        if let eventTap = createListenOnlyEventTap(eventMask: flagsChangedEventMask) {
-            addModifierOnlyEventTap(eventTap, observesKeyPresses: false, hadListenEventAccessWhenCreated: hasListenEventAccess)
-            return
+        do {
+            try addModifierOnlyEventTap(
+                eventMask: flagsChangedEventMask,
+                observesKeyPresses: false,
+                hadListenEventAccessWhenCreated: hasListenEventAccess
+            )
+        } catch {
+            switch error {
+            case .tapCreationRefused:
+                print("⚠️ Global shortcuts: couldn't create CGEvent tap")
+                modifierOnlyEventTapFailureExplanation = "Couldn't listen for the shortcut. Check Accessibility in System Settings."
+            case .runLoopSourceUnavailable:
+                print("⚠️ Global shortcuts: couldn't create event tap run loop source")
+                modifierOnlyEventTapFailureExplanation = "Couldn't listen for the shortcut."
+            }
         }
-        print("⚠️ Global shortcuts: couldn't create CGEvent tap")
-        modifierOnlyEventTapFailureExplanation = "Couldn't listen for the shortcut. Check Accessibility in System Settings."
     }
 
-    private func createListenOnlyEventTap(eventMask: CGEventMask) -> CFMachPort? {
-        let eventTapCallback: CGEventTapCallBack = { _, eventType, event, userInfo in
-            guard let userInfo else {
-                return Unmanaged.passUnretained(event)
-            }
-            // The tap's run loop source is on the main run loop, so this
-            // always runs on the main thread.
-            MainActor.assumeIsolated {
-                let globalShortcutMonitor = Unmanaged<GlobalShortcutMonitor>
-                    .fromOpaque(userInfo)
-                    .takeUnretainedValue()
-                globalShortcutMonitor.handleModifierOnlyEventTapEvent(eventType: eventType, event: event)
-            }
-            return Unmanaged.passUnretained(event)
+    private func addModifierOnlyEventTap(
+        eventMask: CGEventMask,
+        observesKeyPresses: Bool,
+        hadListenEventAccessWhenCreated: Bool
+    ) throws(ListenOnlyEventTapFailure) {
+        let listenOnlyEventTap = try ListenOnlyEventTap(eventMask: eventMask) { [weak self] eventType, event in
+            self?.handleModifierOnlyEventTapEvent(eventType: eventType, event: event)
         }
-
-        return CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: eventMask,
-            callback: eventTapCallback,
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
-        )
-    }
-
-    private func addModifierOnlyEventTap(_ eventTap: CFMachPort, observesKeyPresses: Bool, hadListenEventAccessWhenCreated: Bool) {
-        guard let eventTapRunLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0) else {
-            CFMachPortInvalidate(eventTap)
-            print("⚠️ Global shortcuts: couldn't create event tap run loop source")
-            modifierOnlyEventTapFailureExplanation = "Couldn't listen for the shortcut."
-            return
-        }
-        CFRunLoopAddSource(CFRunLoopGetMain(), eventTapRunLoopSource, .commonModes)
-        CGEvent.tapEnable(tap: eventTap, enable: true)
         modifierOnlyEventTap = ModifierOnlyEventTap(
-            eventTap: eventTap,
-            eventTapRunLoopSource: eventTapRunLoopSource,
+            listenOnlyEventTap: listenOnlyEventTap,
             observesKeyPresses: observesKeyPresses,
             hadListenEventAccessWhenCreated: hadListenEventAccessWhenCreated
         )
@@ -405,17 +398,12 @@ final class GlobalShortcutMonitor: ObservableObject {
 
     private func removeModifierOnlyEventTap() {
         guard let modifierOnlyEventTap else { return }
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), modifierOnlyEventTap.eventTapRunLoopSource, .commonModes)
-        CFMachPortInvalidate(modifierOnlyEventTap.eventTap)
+        modifierOnlyEventTap.listenOnlyEventTap.invalidate()
         self.modifierOnlyEventTap = nil
     }
 
     private func handleModifierOnlyEventTapEvent(eventType: CGEventType, event: CGEvent) {
         switch eventType {
-        case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            if let modifierOnlyEventTap {
-                CGEvent.tapEnable(tap: modifierOnlyEventTap.eventTap, enable: true)
-            }
         case .flagsChanged:
             let heldModifierKeys = PushToTalkModifierKey.heldModifierKeys(eventFlagsRawValue: event.flags.rawValue)
             let shortcutEventTime = ShortcutEventTime(cgEventTimestampNanoseconds: event.timestamp)
@@ -562,23 +550,19 @@ final class GlobalShortcutMonitor: ObservableObject {
     }
 
     /// Each purpose's saved shortcut, or its default when nothing is saved or
-    /// what's saved can't be read, is no longer allowed, or clashes with a
-    /// purpose read before it (push to talk is read first, so it wins).
+    /// what's saved can't be read or is no longer allowed. One that clashes
+    /// with a purpose read before it falls back too (see
+    /// `ShortcutPurposeArbiter.resolvedShortcutsByPurpose`).
     private static func loadSavedShortcuts() -> [ShortcutPurpose: PushToTalkShortcut] {
         var loadedShortcutsByPurpose: [ShortcutPurpose: PushToTalkShortcut] = [:]
         for shortcutPurpose in ShortcutPurpose.allCases {
-            let savedShortcut = loadSavedShortcut(for: shortcutPurpose)
-            let clashingPurpose = loadedShortcutsByPurpose.first { otherPurpose, otherShortcut in
-                savedShortcut?.conflictRejection(withShortcut: otherShortcut, usedFor: otherPurpose) != nil
-            }?.key
-            if let clashingPurpose {
-                print("⚠️ Global shortcuts: the saved \(shortcutPurpose.displayName) shortcut clashes with \(clashingPurpose.displayName); using the default")
-                loadedShortcutsByPurpose[shortcutPurpose] = shortcutPurpose.defaultShortcut
-            } else {
-                loadedShortcutsByPurpose[shortcutPurpose] = savedShortcut
-            }
+            loadedShortcutsByPurpose[shortcutPurpose] = loadSavedShortcut(for: shortcutPurpose)
         }
-        return loadedShortcutsByPurpose
+        let resolvedShortcuts = ShortcutPurposeArbiter.resolvedShortcutsByPurpose(loadedShortcutsByPurpose: loadedShortcutsByPurpose)
+        for (shortcutPurpose, clashingPurpose) in resolvedShortcuts.clashingPurposesByPurpose {
+            print("⚠️ Global shortcuts: the saved \(shortcutPurpose.displayName) shortcut clashes with \(clashingPurpose.displayName); using the default")
+        }
+        return resolvedShortcuts.shortcutsByPurpose
     }
 
     private static func loadSavedShortcut(for shortcutPurpose: ShortcutPurpose) -> PushToTalkShortcut? {

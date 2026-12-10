@@ -1,10 +1,10 @@
 //
-//  PushToTalkShortcutRecorder.swift
+//  ShortcutRecorder.swift
 //  OpenClicky
 //
-//  Records a new push-to-talk shortcut in the Settings window, and names
-//  shortcuts with the user's keyboard layout for everything that shows or
-//  says them.
+//  Records a new shortcut for one purpose (push to talk, dictation) in the
+//  Settings window, and names shortcuts with the user's keyboard layout for
+//  everything that shows or says them.
 //
 
 import AppKit
@@ -25,72 +25,44 @@ extension PushToTalkShortcut {
         spokenText(keyName: keyNameForCurrentKeyboardLayout)
     }
 
+    /// The key named the way the user's current layout labels it (the key at
+    /// the US "Z" position reads "Y" on a German layout).
     private var keyNameForCurrentKeyboardLayout: PushToTalkKeyName? {
         guard let keyCode else { return nil }
-        return PushToTalkKeyName.forKey(
-            keyCode: keyCode,
-            layoutCharacter: Self.characterTypedByKeyInCurrentKeyboardLayout(keyCode: keyCode)
-        )
-    }
-
-    /// The character `keyCode` types with no modifiers in the user's current
-    /// keyboard layout, the way the layout labels its keys (so the key at
-    /// the US "Z" position reads "Y" on a German layout). Nil if the layout
-    /// has no key map, as with some input methods.
-    private static func characterTypedByKeyInCurrentKeyboardLayout(keyCode: UInt16) -> String? {
-        guard let currentKeyboardLayoutInputSource = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let keyboardLayoutDataPointer = TISGetInputSourceProperty(currentKeyboardLayoutInputSource, kTISPropertyUnicodeKeyLayoutData) else {
-            return nil
-        }
-        let keyboardLayoutData = Unmanaged<CFData>.fromOpaque(keyboardLayoutDataPointer).takeUnretainedValue() as Data
-
-        return keyboardLayoutData.withUnsafeBytes { keyboardLayoutBytes -> String? in
-            guard let keyboardLayout = keyboardLayoutBytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
-                return nil
-            }
-            // A dead key (like ´ on many layouts) would otherwise type nothing
-            // and wait for the next key; this asks for the key's own character.
-            var deadKeyState: UInt32 = 0
-            let maximumCharacterCount = 4
-            var typedCharacters = [UniChar](repeating: 0, count: maximumCharacterCount)
-            var typedCharacterCount = 0
-            let translateStatus = UCKeyTranslate(
-                keyboardLayout,
-                keyCode,
-                UInt16(kUCKeyActionDisplay),
-                0,
-                UInt32(LMGetKbdType()),
-                OptionBits(kUCKeyTranslateNoDeadKeysMask),
-                &deadKeyState,
-                maximumCharacterCount,
-                &typedCharacterCount,
-                &typedCharacters
+        let layoutCharacter = TISCopyCurrentKeyboardLayoutInputSource().flatMap { currentKeyboardLayoutInputSource in
+            KeyboardLayoutTranslation.characterTyped(
+                byKeyCode: keyCode,
+                carbonModifiers: 0,
+                keyAction: kUCKeyActionDisplay,
+                in: currentKeyboardLayoutInputSource.takeRetainedValue()
             )
-            guard translateStatus == noErr else { return nil }
-            return String(utf16CodeUnits: typedCharacters, count: typedCharacterCount)
         }
+        return PushToTalkKeyName.forKey(keyCode: keyCode, layoutCharacter: layoutCharacter)
     }
 }
 
-/// Runs one recording at a time for the Shortcut tab. While recording:
-/// - the global listener is suspended, so the old shortcut can't start
-///   dictation;
+/// Runs one recording at a time for the Shortcut tab, for whichever purpose's
+/// Record button was pressed. While recording:
+/// - the global listener is suspended, so an old shortcut can't start
+///   listening while the user is pressing keys;
 /// - macOS's own shortcuts are switched off (`PushSymbolicHotKeyMode`), so
 ///   pressing one, like ⌘Space, reaches this window and can be refused,
 ///   instead of opening Spotlight; macOS turns them back on by itself if
 ///   OpenClicky stops being the active app;
 /// - key events in OpenClicky are captured and kept from the window, so Esc
 ///   or ⌘W record (or cancel) instead of closing it.
-/// Recording ends on a recorded combination, Esc, the Cancel button, leaving
-/// the tab, closing the window or switching to another app.
+/// Recording ends on a recorded combination, Esc, the Cancel button, another
+/// purpose's Record button, leaving the tab, closing the window or switching
+/// to another app.
 @MainActor
-final class PushToTalkShortcutRecorder: ObservableObject {
-    @Published private(set) var isRecording = false
+final class ShortcutRecorder: ObservableObject {
+    /// The purpose being recorded for, or nil while not recording.
+    @Published private(set) var recordingPurpose: ShortcutPurpose?
     /// The modifiers held right now while recording, shown as they're pressed.
     @Published private(set) var heldModifierKeysWhileRecording: Set<PushToTalkModifierKey> = []
-    /// Why the last recorded combination was refused; cleared by the next
-    /// recording or reset.
-    @Published private(set) var lastRejectionExplanation: String?
+    /// Why the last change to each purpose's shortcut was refused; cleared
+    /// by that purpose's next recording or reset.
+    @Published private(set) var lastRejectionExplanationsByPurpose: [ShortcutPurpose: String] = [:]
 
     private let globalShortcutMonitor: GlobalShortcutMonitor
     private var shortcutRecording = PushToTalkShortcutRecording()
@@ -102,19 +74,21 @@ final class PushToTalkShortcutRecorder: ObservableObject {
         self.globalShortcutMonitor = globalShortcutMonitor
     }
 
-    func startRecording() {
-        guard !isRecording else { return }
+    func startRecording(for shortcutPurpose: ShortcutPurpose) {
+        // One recording at a time: the listener is suspended once, and the
+        // key monitor can serve only one purpose.
+        cancelRecording()
         // Recording reads keys with a local monitor and ends when the app resigns active,
         // so it only makes sense while OpenClicky is the active app. Starting it from a
         // background window (VoiceOver can press Record without activating) would suspend
-        // push-to-talk with nothing to end the recording.
+        // the shortcuts with nothing to end the recording.
         guard NSApp.isActive else {
             NSApp.activate()
             return
         }
-        isRecording = true
+        recordingPurpose = shortcutPurpose
         heldModifierKeysWhileRecording = []
-        lastRejectionExplanation = nil
+        lastRejectionExplanationsByPurpose[shortcutPurpose] = nil
         shortcutRecording = PushToTalkShortcutRecording()
 
         globalShortcutMonitor.suspendForShortcutRecording()
@@ -139,18 +113,21 @@ final class PushToTalkShortcutRecorder: ObservableObject {
     }
 
     func cancelRecording() {
-        guard isRecording else { return }
+        guard recordingPurpose != nil else { return }
         endRecording()
     }
 
-    func resetToDefaultShortcut() {
+    /// Push to talk goes back to ⌃⌥; dictation, which has no default, is
+    /// turned off.
+    func resetShortcutToDefault(for shortcutPurpose: ShortcutPurpose) {
         cancelRecording()
-        lastRejectionExplanation = globalShortcutMonitor
-            .changeShortcut(for: .pushToTalk, to: .defaultShortcut)?
+        lastRejectionExplanationsByPurpose[shortcutPurpose] = globalShortcutMonitor
+            .resetShortcutToDefault(for: shortcutPurpose)?
             .explanation
     }
 
     private func handleKeyEventWhileRecording(_ keyEvent: NSEvent) {
+        guard let recordingPurpose else { return }
         let heldModifierKeys = PushToTalkModifierKey.heldModifierKeys(eventFlagsRawValue: UInt64(keyEvent.modifierFlags.rawValue))
         let recordingStep: PushToTalkShortcutRecordingStep
         switch keyEvent.type {
@@ -173,8 +150,8 @@ final class PushToTalkShortcutRecorder: ObservableObject {
             // before they're read for the check, and a refused shortcut leaves
             // the old one listening again.
             endRecording()
-            if let rejection = globalShortcutMonitor.changeShortcut(for: .pushToTalk, to: recordedShortcut) {
-                lastRejectionExplanation = "\(recordedShortcut.displayTextForCurrentKeyboardLayout): \(rejection.explanation)"
+            if let rejection = globalShortcutMonitor.changeShortcut(for: recordingPurpose, to: recordedShortcut) {
+                lastRejectionExplanationsByPurpose[recordingPurpose] = "\(recordedShortcut.displayTextForCurrentKeyboardLayout): \(rejection.explanation)"
             }
         }
     }
@@ -189,7 +166,7 @@ final class PushToTalkShortcutRecorder: ObservableObject {
             self.symbolicHotKeyModeToken = nil
         }
         applicationResignActiveCancellable = nil
-        isRecording = false
+        recordingPurpose = nil
         heldModifierKeysWhileRecording = []
         globalShortcutMonitor.resumeAfterShortcutRecording()
     }

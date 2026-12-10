@@ -45,6 +45,7 @@ private struct BuddyDictationDraftCallbacks {
     let updateDraftText: (String) -> Void
     let submitDraftText: (String) -> Void
     let reportDictationFailure: (DictationStartFailure) -> Void
+    let reportNothingHeard: () -> Void
 }
 
 @MainActor
@@ -141,17 +142,24 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             }
     }
 
+    /// Starts recording for a press. It ends with exactly one of
+    /// `submitDraftText` (something was heard), `reportDictationStartFailure`
+    /// (it couldn't start, or stopped mid-recording) or `reportNothingHeard`,
+    /// unless the caller ends it first: a stop before recording began, or
+    /// `cancelCurrentDictation`, reports nothing, since the caller knows.
     func startPushToTalkFromKeyboardShortcut(
         currentDraftText: String,
         updateDraftText: @escaping (String) -> Void,
         submitDraftText: @escaping (String) -> Void,
-        reportDictationStartFailure: @escaping (DictationStartFailure) -> Void
+        reportDictationStartFailure: @escaping (DictationStartFailure) -> Void,
+        reportNothingHeard: @escaping () -> Void = {}
     ) async {
         await startPushToTalk(
             currentDraftText: currentDraftText,
             updateDraftText: updateDraftText,
             submitDraftText: submitDraftText,
             reportDictationStartFailure: reportDictationStartFailure,
+            reportNothingHeard: reportNothingHeard,
             shouldAutomaticallySubmitFinalDraftOnStop: currentDraftText
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty
@@ -215,6 +223,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         updateDraftText: @escaping (String) -> Void,
         submitDraftText: @escaping (String) -> Void,
         reportDictationStartFailure: @escaping (DictationStartFailure) -> Void,
+        reportNothingHeard: @escaping () -> Void,
         shouldAutomaticallySubmitFinalDraftOnStop: Bool
     ) async {
         guard !isDictationInProgress else { return }
@@ -252,7 +261,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         draftCallbacks = BuddyDictationDraftCallbacks(
             updateDraftText: updateDraftText,
             submitDraftText: submitDraftText,
-            reportDictationFailure: reportDictationStartFailure
+            reportDictationFailure: reportDictationStartFailure,
+            reportNothingHeard: reportNothingHeard
         )
         hasActiveDictationSession = true
         shouldAutomaticallySubmitFinalDraft = shouldAutomaticallySubmitFinalDraftOnStop
@@ -583,10 +593,12 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             // the user, so it's reported like a microphone that went away.
             // After the release with nothing heard there's nothing to say.
             let wasRecording = isRecordingFromKeyboardShortcut
-            let reportDictationFailure = draftCallbacks?.reportDictationFailure
+            let currentDraftCallbacks = draftCallbacks
             cancelCurrentDictation(preserveDraftText: false)
             if wasRecording {
-                reportDictationFailure?(.speechRecognitionFailed)
+                currentDraftCallbacks?.reportDictationFailure(.speechRecognitionFailed)
+            } else {
+                currentDraftCallbacks?.reportNothingHeard()
             }
         }
     }
@@ -611,8 +623,10 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
         resetSessionState()
 
-        guard shouldSubmitFinalDraft else { return }
-        guard !finalTranscriptText.isEmpty else { return }
+        guard shouldSubmitFinalDraft, !finalTranscriptText.isEmpty else {
+            currentDraftCallbacks?.reportNothingHeard()
+            return
+        }
 
         currentDraftCallbacks?.submitDraftText(finalDraftText)
     }
