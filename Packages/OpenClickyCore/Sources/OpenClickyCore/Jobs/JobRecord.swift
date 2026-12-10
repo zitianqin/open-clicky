@@ -186,6 +186,10 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // jobs and for every record saved before routines existed. Only its brief turn's
     // outcome ever changes (`setLifecycleState`).
     public private(set) var routineRun: JobRoutineRun?
+    // The skills copied into the job's folder when it was created, which every turn's
+    // instructions list (`JobSkillSnapshot`). Fixed for the job's life, like the copies.
+    // Empty when it's missing from an older record.
+    public let attachedSkills: [JobAttachedSkill]
     public private(set) var lifecycleState: JobLifecycleState
     public let createdAt: Date
     public private(set) var updatedAt: Date
@@ -242,7 +246,8 @@ public struct JobRecord: Codable, Hashable, Sendable {
         modelIdentifier: String,
         autonomyLevel: JobAutonomyLevel,
         createdAt: Date,
-        routineRun: JobRoutineRun? = nil
+        routineRun: JobRoutineRun? = nil,
+        attachedSkills: [JobAttachedSkill] = []
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.id = id
@@ -252,6 +257,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.modelIdentifier = modelIdentifier
         self.autonomyLevel = autonomyLevel
         self.routineRun = routineRun
+        self.attachedSkills = attachedSkills
         lifecycleState = .queued
         self.createdAt = createdAt
         updatedAt = createdAt
@@ -391,6 +397,8 @@ extension JobRecord {
         autonomyLevel = try container.decodeIfPresent(JobAutonomyLevel.self, forKey: .autonomyLevel) ?? .askEachTime
         // Added with routines. Every job before them was the user's own.
         routineRun = try container.decodeIfPresent(JobRoutineRun.self, forKey: .routineRun)
+        // Added with skills. Records from before them had none.
+        attachedSkills = try container.decodeIfPresent([JobAttachedSkill].self, forKey: .attachedSkills) ?? []
         lifecycleState = try container.decode(JobLifecycleState.self, forKey: .lifecycleState)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)

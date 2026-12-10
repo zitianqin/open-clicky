@@ -477,9 +477,15 @@ public actor ClaudeJobSession {
         }
     }
 
+    // Claude Code's own plugins report this as their path (FINDINGS M2 §13); any other
+    // path is a plugin from a folder, which could bring skills, hooks or MCP servers.
+    static let builtinPluginPath = "builtin"
+
     // Fails closed when the session isn't the one asked for: a weaker permission mode or a
     // tool nobody vetted (managed settings can change both), another session, or another
-    // folder. Missing tools are only reported, since the job can still work without them.
+    // folder; or anything the lockdown flags keep out: MCP servers, skills Claude Code
+    // loaded itself (a loaded skill's `allowed-tools` pre-approves tools, FINDINGS M2 §20),
+    // slash commands, a plugin that isn't built in, or folders beyond the job's. Missing tools are only reported, since the job can still work without them.
     // Both autonomy levels expect the same mode, and each its own tool set, so neither
     // may start weaker: a `denyAndCarryOn` session that reports a web tool fails here.
     // Init doesn't report how approvals are answered, so `denyAndCarryOn` is also held at
@@ -497,6 +503,22 @@ public actor ClaudeJobSession {
         }
         if !unexpectedToolNames.isEmpty {
             lockdownViolations.append("tools that weren't asked for: \(unexpectedToolNames.joined(separator: ", "))")
+        }
+        if !systemInitialization.mcpServers.isEmpty {
+            lockdownViolations.append("MCP servers: \(systemInitialization.mcpServers.map(\.name).joined(separator: ", "))")
+        }
+        if !systemInitialization.skillNames.isEmpty {
+            lockdownViolations.append("skills: \(systemInitialization.skillNames.joined(separator: ", "))")
+        }
+        if !systemInitialization.slashCommands.isEmpty {
+            lockdownViolations.append("slash commands: \(systemInitialization.slashCommands.joined(separator: ", "))")
+        }
+        let pluginsNotBuiltIn = systemInitialization.plugins.filter { $0.path != Self.builtinPluginPath }
+        if !pluginsNotBuiltIn.isEmpty {
+            lockdownViolations.append("plugins that aren't built in: \(pluginsNotBuiltIn.map(\.name).joined(separator: ", "))")
+        }
+        if !systemInitialization.additionalDirectories.isEmpty {
+            lockdownViolations.append("folders beyond the job's: \(systemInitialization.additionalDirectories.joined(separator: ", "))")
         }
         if let expectedSessionStart {
             let expectedSessionID = expectedSessionStart.sessionChoice.sessionID

@@ -5,7 +5,7 @@ import PackageDescription
 // OpenClickyCore holds OpenClicky's non-UI agent logic: child-process I/O, executable
 // discovery, the Claude Code and Codex harnesses, the wire-protocol parsers, the
 // spoken-sentence chunker, the speech playback queue and voice choice, audio device choice, the
-// listening language and custom words, and the push-to-talk shortcut model, and which other apps are using the microphone. The app target depends on it; `swift test` runs its tests
+// listening language and custom words, and the push-to-talk shortcut model, which other apps are using the microphone, and the skills library with its bundled skills. The app target depends on it; `swift test` runs its tests
 // without launching the app.
 let package = Package(
     name: "OpenClickyCore",
@@ -19,6 +19,9 @@ let package = Package(
     targets: [
         .target(
             name: "OpenClickyCore",
+            // The bundled skills and their licence notices, copied as they are (folder
+            // structure kept) into the package's resource bundle, which the app embeds.
+            resources: [.copy("Resources/BundledSkills")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(

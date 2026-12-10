@@ -96,6 +96,12 @@ final class JobsModel: ObservableObject {
     private static let jobsStoreFolderURL = URL.applicationSupportDirectory
         .appending(path: "OpenClicky/Jobs", directoryHint: .isDirectory)
 
+    /// The user's own skills, beside the job records and, like them, outside
+    /// every folder a job may write (`SkillLibrary`). Not created until the
+    /// Skills settings need it.
+    private static let userSkillsFolderURL = URL.applicationSupportDirectory
+        .appending(path: "OpenClicky/Skills", directoryHint: .isDirectory)
+
     /// Sent back to the job's agent as the reason when the user presses Deny,
     /// so it can carry on another way.
     private static let deniedApprovalMessage = "The user denied this request."
@@ -130,6 +136,7 @@ final class JobsModel: ObservableObject {
         jobCenter = JobCenter(
             storeRootDirectoryURL: Self.jobsStoreFolderURL,
             agentFolderURL: agentFolderURL,
+            skillsFolderURLs: [Self.userSkillsFolderURL] + [SkillLibrary.bundledSkillsFolderURL].compactMap { $0 },
             resolveClaudeJobConfiguration: Self.resolveClaudeJobConfiguration,
             anyJobRunningChanged: Self.makeAnyJobRunningChangeHandler(yieldingInto: anyJobRunningChangesContinuation)
         )
@@ -214,7 +221,9 @@ final class JobsModel: ObservableObject {
         modelIdentifier: String,
         autonomyLevel: JobAutonomyLevel
     ) async -> String? {
-        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel)
+        // Skills are off by default, and nothing turns one on until Settings has
+        // a Skills tab, so new jobs get none.
+        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skillsForNewJob: [])
         switch jobDirectiveOutcome {
         case .started:
             return nil

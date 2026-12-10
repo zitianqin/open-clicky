@@ -77,6 +77,7 @@ With Claude Code as the agent, you can ask for bigger work to happen in the back
 - **Files it reports** can only be shown in Finder, never opened from the card, and only when they're inside the job's folder.
 - **Web pages can steer Claude:** a job's result, which may repeat text from pages it read, is shown to Claude in later turns, so a page could talk it into adding to or cancelling another of your jobs. OpenClicky says the job's name out loud when it does, and the card shows what was added.
 - Jobs are off while Codex is the agent (existing jobs keep their cards), and while another copy of OpenClicky is running.
+- **Skills** (instructions a job can follow, such as turning meeting notes into action items) are off by default. Each one a job gets is copied into its folder, under `skills/`, when the job starts, and the job reads it like any file; a skill can't run anything or allow anything on its own. OpenClicky ships a few skills from [Hermes Agent](https://github.com/NousResearch/hermes-agent) (MIT), unmodified; their licences are in `THIRD_PARTY_NOTICES.md` inside the app.
 
 The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has its own tests (`swift test`).
 
@@ -101,6 +102,8 @@ OpenClicky runs your own, unmodified copy of Claude Code or Codex on your Mac, s
 ## Credit
 
 Built from [Clicky](https://github.com/farzaa/clicky) by Farza (MIT).
+
+Bundled skills from [Hermes Agent](https://github.com/NousResearch/hermes-agent) by Nous Research and its contributors (MIT); `humanizer` also by Siqi Chen (MIT). See `Packages/OpenClickyCore/Sources/OpenClickyCore/Resources/BundledSkills/THIRD_PARTY_NOTICES.md`.
 
 ## License
 

@@ -1,0 +1,217 @@
+import Foundation
+
+// Where a bundled skill came from, read from its provider folder's `source.json`, which
+// `scripts/vendor-hermes-skills.sh` writes. Shown as the skill's source in Settings; the
+// licence notices themselves are in `SkillLibrary.thirdPartyNoticesFileName`.
+public struct SkillProvider: Codable, Hashable, Sendable {
+    public let displayName: String
+    public let license: String
+    public let repositoryURL: String
+    public let commit: String
+}
+
+public enum SkillSource: Hashable, Sendable {
+    // Shipped inside the app, read-only.
+    case bundled(SkillProvider)
+    // The user's own, in their skills folder.
+    case user
+}
+
+// A skill that can be enabled.
+public struct LibrarySkill: Hashable, Sendable {
+    public let manifest: SkillManifest
+    public let source: SkillSource
+    public let folderURL: URL
+
+    public var name: String { manifest.name }
+}
+
+public enum SkillLibraryProblemReason: Error, Hashable, Sendable, CustomStringConvertible {
+    case folder(SkillFolderError)
+    case manifest(SkillManifestError)
+    // The folder's name is the skill's path in a job folder, so it must be the name.
+    case nameDoesNotMatchFolder(manifestName: String)
+    // Two skills with one name: a job could only be told about one, so neither is used
+    // until one is renamed or removed.
+    case nameConflict(name: String)
+    case unreadableProvider(detail: String)
+    case unreadableLibraryFolder(detail: String)
+
+    public var description: String {
+        switch self {
+        case .folder(let folderError):
+            return folderError.description
+        case .manifest(let manifestError):
+            return manifestError.description
+        case .nameDoesNotMatchFolder(let manifestName):
+            return "The folder must be named \(manifestName), its SKILL.md name"
+        case .nameConflict(let name):
+            return "Another skill is also named \(name)"
+        case .unreadableProvider(let detail):
+            return "Couldn't read the bundled skills' \(SkillLibrary.providerSourceFileName): \(detail)"
+        case .unreadableLibraryFolder(let detail):
+            return "Couldn't read the skills folder: \(detail)"
+        }
+    }
+}
+
+// A folder in the library that can't be used, with why. Shown, never silently dropped.
+public struct SkillLibraryProblem: Hashable, Sendable {
+    public let folderURL: URL
+    public let reason: SkillLibraryProblemReason
+}
+
+// Every skill OpenClicky knows about: the bundled ones (read-only, inside the app) and the
+// user's own. Background jobs only: a skill never reaches the chat agent, and a job gets a
+// copy of each enabled skill in its own folder (`JobSkillSnapshot`), never the library
+// itself. Skills are off until the user enables them.
+//
+//   <bundled>/<provider>/source.json
+//   <bundled>/<provider>/<skill name>/SKILL.md (and whatever else the skill has)
+//   <bundled>/THIRD_PARTY_NOTICES.md
+//   <user>/<skill name>/SKILL.md
+//
+// Both folders must stay outside every folder a job's CLI may write, or a job could
+// rewrite skills later jobs follow: `JobStore` refuses a job folder that holds either.
+public struct SkillLibrary: Hashable, Sendable {
+    static let bundledSkillsResourceName = "BundledSkills"
+    static let providerSourceFileName = "source.json"
+    public static let thirdPartyNoticesFileName = "THIRD_PARTY_NOTICES.md"
+
+    // Usable skills, sorted by name.
+    public let skills: [LibrarySkill]
+    // Folders that couldn't be used, sorted by path.
+    public let problems: [SkillLibraryProblem]
+
+    // The skills shipped inside OpenClickyCore's resource bundle (and so inside the app).
+    public static var bundledSkillsFolderURL: URL? {
+        Bundle.module.url(forResource: bundledSkillsResourceName, withExtension: nil)
+    }
+
+    // The licence notices for the bundled skills, which ship beside them.
+    public static var thirdPartyNoticesFileURL: URL? {
+        bundledSkillsFolderURL?.appending(path: thirdPartyNoticesFileName, directoryHint: .notDirectory)
+    }
+
+    // Reads both folders. Synchronous file reads: call it off the main actor. A user
+    // folder that doesn't exist yet has no skills and no problem.
+    public static func scan(bundledSkillsFolderURL: URL?, userSkillsFolderURL: URL) -> SkillLibrary {
+        var candidateSkills: [LibrarySkill] = []
+        var problems: [SkillLibraryProblem] = []
+
+        if let bundledSkillsFolderURL {
+            for providerFolderURL in subfolders(of: bundledSkillsFolderURL, problems: &problems) {
+                let provider: SkillProvider
+                do {
+                    let sourceData = try Data(contentsOf: providerFolderURL.appending(path: providerSourceFileName, directoryHint: .notDirectory))
+                    provider = try JSONDecoder().decode(SkillProvider.self, from: sourceData)
+                } catch {
+                    problems.append(SkillLibraryProblem(folderURL: providerFolderURL, reason: .unreadableProvider(detail: String(describing: error))))
+                    continue
+                }
+                for skillFolderURL in subfolders(of: providerFolderURL, problems: &problems) {
+                    readSkill(in: skillFolderURL, source: .bundled(provider), into: &candidateSkills, problems: &problems)
+                }
+            }
+        }
+        if FileManager.default.fileExists(atPath: userSkillsFolderURL.path) {
+            for skillFolderURL in subfolders(of: userSkillsFolderURL, problems: &problems) {
+                readSkill(in: skillFolderURL, source: .user, into: &candidateSkills, problems: &problems)
+            }
+        }
+
+        let skillCountsByName = Dictionary(candidateSkills.map { ($0.name, 1) }, uniquingKeysWith: +)
+        var skills: [LibrarySkill] = []
+        for candidateSkill in candidateSkills {
+            if skillCountsByName[candidateSkill.name, default: 0] > 1 {
+                problems.append(SkillLibraryProblem(folderURL: candidateSkill.folderURL, reason: .nameConflict(name: candidateSkill.name)))
+            } else {
+                skills.append(candidateSkill)
+            }
+        }
+        return SkillLibrary(
+            skills: skills.sorted { $0.name < $1.name },
+            problems: problems.sorted { $0.folderURL.path < $1.folderURL.path }
+        )
+    }
+
+    // The usable skills whose names are in `enabledSkillNames`, sorted by name. A name
+    // with no usable skill (removed, renamed, now in conflict) is left out.
+    public func skills(enabledSkillNames: Set<String>) -> [LibrarySkill] {
+        skills.filter { enabledSkillNames.contains($0.name) }
+    }
+
+    private static func readSkill(in skillFolderURL: URL, source: SkillSource, into candidateSkills: inout [LibrarySkill], problems: inout [SkillLibraryProblem]) {
+        do throws(SkillLibraryProblemReason) {
+            let manifest = try readManifest(in: skillFolderURL)
+            guard manifest.name == skillFolderURL.lastPathComponent else {
+                throw .nameDoesNotMatchFolder(manifestName: manifest.name)
+            }
+            candidateSkills.append(LibrarySkill(manifest: manifest, source: source, folderURL: skillFolderURL))
+        } catch {
+            problems.append(SkillLibraryProblem(folderURL: skillFolderURL, reason: error))
+        }
+    }
+
+    // A skill's folder read once: its checked contents, and its SKILL.md's bytes with the
+    // manifest parsed from those same bytes, so what is shown or copied is what was checked.
+    struct ReadSkillFolder {
+        let contents: SkillFolderContents
+        let skillFileData: Data
+        let manifest: SkillManifest
+    }
+
+    static func readManifest(in skillFolderURL: URL) throws(SkillLibraryProblemReason) -> SkillManifest {
+        try readSkillFolder(at: skillFolderURL).manifest
+    }
+
+    static func readSkillFolder(at skillFolderURL: URL) throws(SkillLibraryProblemReason) -> ReadSkillFolder {
+        let contents: SkillFolderContents
+        let skillFileData: Data
+        do throws(SkillFolderError) {
+            contents = try SkillFolderContents.read(folderURL: skillFolderURL)
+            skillFileData = try contents.data(of: contents.skillFile)
+        } catch {
+            throw .folder(error)
+        }
+        let manifest: SkillManifest
+        do throws(SkillManifestError) {
+            manifest = try SkillManifest(parsing: skillFileData)
+        } catch {
+            throw .manifest(error)
+        }
+        return ReadSkillFolder(contents: contents, skillFileData: skillFileData, manifest: manifest)
+    }
+
+    // The visible subfolders of `folderURL`, sorted. Anything else there (a file, a link)
+    // is skipped: links are refused when a skill is read, and loose files aren't skills.
+    private static func subfolders(of folderURL: URL, problems: inout [SkillLibraryProblem]) -> [URL] {
+        let itemURLs: [URL]
+        do {
+            itemURLs = try FileManager.default.contentsOfDirectory(
+                at: folderURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            )
+        } catch {
+            problems.append(SkillLibraryProblem(folderURL: folderURL, reason: .unreadableLibraryFolder(detail: error.localizedDescription)))
+            return []
+        }
+        var subfolderURLs: [URL] = []
+        for itemURL in itemURLs {
+            let resourceValues: URLResourceValues
+            do {
+                resourceValues = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            } catch {
+                problems.append(SkillLibraryProblem(folderURL: itemURL, reason: .folder(.unreadable(relativePath: itemURL.lastPathComponent, detail: error.localizedDescription))))
+                continue
+            }
+            if resourceValues.isSymbolicLink == true {
+                problems.append(SkillLibraryProblem(folderURL: itemURL, reason: .folder(.containsLink(relativePath: itemURL.lastPathComponent))))
+            } else if resourceValues.isDirectory == true {
+                subfolderURLs.append(itemURL)
+            }
+        }
+        return subfolderURLs.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+}

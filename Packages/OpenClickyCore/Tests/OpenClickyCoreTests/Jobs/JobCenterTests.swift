@@ -185,7 +185,7 @@ struct JobCenterTests {
     }
 
     private func startJob(titled title: String, autonomyLevel: JobAutonomyLevel = .askEachTime, on jobCenter: JobCenter) async throws -> JobID {
-        let outcome = await jobCenter.handle(.success(.start(title: title, brief: "Write \(title).")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: autonomyLevel)
+        let outcome = await jobCenter.handle(.success(.start(title: title, brief: "Write \(title).")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: autonomyLevel, skillsForNewJob: [])
         guard case .started(let jobID) = outcome else {
             throw UnexpectedDirectiveOutcome(outcome: outcome)
         }
@@ -315,7 +315,7 @@ struct JobCenterTests {
         try await jobCenter.cancel(jobID)
         await collector.waitUntil { $0.lifecycleState(of: jobID) == .finished(outcome: .cancelled) }
 
-        let outcome = await jobCenter.handle(.success(.continueJob(jobID.shortID, followUpText: "Add a summary.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime)
+        let outcome = await jobCenter.handle(.success(.continueJob(jobID.shortID, followUpText: "Add a summary.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [])
         #expect(outcome == .followUpQueued(jobID))
         await collector.waitUntil { snapshot in
             snapshot.lifecycleState(of: jobID) == .running && snapshot.recordsByJobID[jobID]?.unansweredTurn == nil
@@ -439,7 +439,7 @@ struct JobCenterTests {
         let jobCenter = harness.makeJobCenter(leftoverGracePeriod: .milliseconds(300))
         let collector = startCollecting(jobCenter)
         await jobCenter.start()
-        let outcome = await jobCenter.handle(.success(.continueJob(jobRecord.id.shortID, followUpText: "Add a summary.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime)
+        let outcome = await jobCenter.handle(.success(.continueJob(jobRecord.id.shortID, followUpText: "Add a summary.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [])
 
         #expect(outcome == .followUpQueued(jobRecord.id))
         #expect(leftoverCLI.hasExited || SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: leftoverCLI.processIdentifier) == nil)
@@ -464,7 +464,7 @@ struct JobCenterTests {
         let secondJobCenter = harness.makeJobCenter()
         let secondCollector = startCollecting(secondJobCenter)
         await secondJobCenter.start()
-        let outcome = await secondJobCenter.handle(.success(.start(title: "Another", brief: "Write it.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime)
+        let outcome = await secondJobCenter.handle(.success(.start(title: "Another", brief: "Write it.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [])
 
         let expectedReason = JobsUnavailableReason.jobsFolderInUseByAnotherOpenClicky(path: harness.storeRootURL.path)
         #expect(outcome == .refused(.jobsUnavailable(expectedReason)))
@@ -489,7 +489,7 @@ struct JobCenterTests {
 
         let jobCenter = harness.makeJobCenter()
         await jobCenter.start()
-        let outcome = await jobCenter.handle(.success(.start(title: "Report", brief: "Write it.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime)
+        let outcome = await jobCenter.handle(.success(.start(title: "Report", brief: "Write it.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [])
 
         guard case .refused(.jobsUnavailable(.couldNotReadJobsFolder(let path, _))) = outcome else {
             Issue.record("Expected an unreadable jobs folder, got \(outcome)")
@@ -497,5 +497,34 @@ struct JobCenterTests {
         }
         #expect(path == harness.storeRootURL.path)
         #expect(try await jobCenter.makeRecallBlock(newJobAutonomyLevel: .denyAndCarryOn).promptText.isEmpty)
+    }
+
+    // A new job gets a copy of each enabled skill and lists them on its record; a skill
+    // that can't be copied refuses the job and leaves no folder behind.
+    @Test(.timeLimit(.minutes(1)))
+    func newJobsGetTheirSkillsCopiedOrAreRefused() async throws {
+        let harness = try Harness.make()
+        defer { harness.remove() }
+        let skillFolderURL = harness.scratchFolderURL.appending(path: "skills/notes", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: skillFolderURL, withIntermediateDirectories: true)
+        try Data("---\nname: notes\ndescription: Take notes.\n---\nBody.\n".utf8).write(to: skillFolderURL.appending(path: "SKILL.md"))
+        let notesSkill = try #require(SkillLibrary.scan(bundledSkillsFolderURL: nil, userSkillsFolderURL: skillFolderURL.deletingLastPathComponent()).skills.first)
+        let jobCenter = harness.makeJobCenter()
+        await jobCenter.start()
+
+        let outcome = await jobCenter.handle(.success(.start(title: "Minutes", brief: "Tidy them.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [notesSkill])
+        guard case .started(let jobID) = outcome else { throw UnexpectedDirectiveOutcome(outcome: outcome) }
+        let jobRecord = try #require(await jobCenter.store.record(for: jobID))
+        #expect(jobRecord.attachedSkills == [JobAttachedSkill(name: "notes", description: "Take notes.")])
+        let workspace = try await jobCenter.workspace(for: jobID)
+        #expect(FileManager.default.fileExists(atPath: workspace.folderURL.appending(path: "skills/notes/SKILL.md").path))
+
+        try FileManager.default.createSymbolicLink(at: skillFolderURL.appending(path: "ssh"), withDestinationURL: URL(filePath: "/etc"))
+        let refusedOutcome = await jobCenter.handle(.success(.start(title: "Second", brief: "Again.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [notesSkill])
+        guard case .refused(.couldNotStartJob(let detail)) = refusedOutcome else { throw UnexpectedDirectiveOutcome(outcome: refusedOutcome) }
+        #expect(detail.contains("ssh"))
+        let jobFolderNames = try FileManager.default.contentsOfDirectory(atPath: harness.agentFolderURL.path)
+        #expect(jobFolderNames == [workspace.folderURL.lastPathComponent])
+        await jobCenter.shutDown()
     }
 }

@@ -23,3 +23,17 @@ What it does, in order:
 The zip, checksum and notes stay in a temporary folder whose path is printed at the end. The build folder is deleted on exit, and the version change is undone if the script stops before committing.
 
 `--dry-run` stops before step 6 and undoes the version change.
+
+## vendor-hermes-skills.sh
+
+Copies the [Hermes Agent](https://github.com/NousResearch/hermes-agent) skills that OpenClicky's background jobs can follow into the app, unmodified, and regenerates their licence notices.
+
+```bash
+scripts/vendor-hermes-skills.sh <full commit hash>
+```
+
+It fetches only `skills/` and `LICENSE` at that commit (git, into a temporary folder), checks every skill, prints `take` or `reject` with the reason for each, then replaces `Packages/OpenClickyCore/Sources/OpenClickyCore/Resources/BundledSkills/hermes/` with byte-for-byte copies of the skills it took, writes `hermes/source.json` (repository, commit, licence) and regenerates `BundledSkills/THIRD_PARTY_NOTICES.md` (each skill's upstream path and author, its own LICENSE word for word, and the Hermes Agent licence). The notices ship inside the app with the skills.
+
+A skill is rejected when its frontmatter name isn't its folder name or its licence isn't MIT, it declares `allowed-tools` or `hooks`, it ships `scripts/`, a link, an executable or a hidden file, any of its Markdown has a shell code block, cron or git instructions, or names a Hermes tool a job has no counterpart for, or it is a port (adapted or ported from elsewhere) without its upstream licence file. `EXCLUDED_SKILL_NAMES` leaves out skills that pass but shouldn't ship, each with its reason.
+
+Afterwards, review the diff and run the package tests: `BundledSkillsLicenseTests` checks every bundled skill is usable, MIT and credited in the notices.

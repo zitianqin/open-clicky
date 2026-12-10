@@ -63,10 +63,32 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(value(of: "--tools", in: arguments) == "Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,TaskCreate,TaskUpdate,TaskList")
         #expect(value(of: "--permission-mode", in: arguments) == "acceptEdits")
         #expect(value(of: "--permission-prompt-tool", in: arguments) == "stdio")
-        #expect(value(of: "--append-system-prompt", in: arguments) == ClaudeJobLaunchArguments.jobInstructions)
+        #expect(value(of: "--append-system-prompt", in: arguments) == ClaudeJobLaunchArguments.baseJobInstructions)
         #expect(!arguments.contains("--include-partial-messages"))
         // Nothing is pre-allowed: WebFetch and WebSearch ask every time.
         #expect(!arguments.contains("--allowedTools"))
+    }
+
+    // A job with skills is told where each copy is, on every turn and in the same words,
+    // from its record; one without gets the base instructions alone.
+    @Test func attachedSkillsAreListedAfterTheBaseInstructions() {
+        let jobRecordWithSkills = JobRecord(
+            id: jobRecord.id, title: jobRecord.title, brief: jobRecord.brief, agentKind: .claudeCode, modelIdentifier: "haiku",
+            autonomyLevel: .askEachTime, createdAt: jobRecord.createdAt,
+            attachedSkills: [
+                JobAttachedSkill(name: "humanizer", description: "Humanize text: strip AI-isms and add real voice."),
+                JobAttachedSkill(name: "meeting-action-items", description: "Turn meeting notes into cited decisions, owners, tickets."),
+            ]
+        )
+        let newSessionInstructions = value(of: "--append-system-prompt", in: ClaudeJobLaunchArguments.arguments(for: jobRecordWithSkills, sessionChoice: .startNewSession(sessionID: "s")))
+        let resumedInstructions = value(of: "--append-system-prompt", in: ClaudeJobLaunchArguments.arguments(for: jobRecordWithSkills, sessionChoice: .resumeEstablishedSession(sessionID: "s")))
+        #expect(newSessionInstructions == resumedInstructions)
+        #expect(newSessionInstructions == [
+            ClaudeJobLaunchArguments.baseJobInstructions,
+            ClaudeJobLaunchArguments.skillsInstructions,
+            "- humanizer (skills/humanizer/SKILL.md): Humanize text: strip AI-isms and add real voice.",
+            "- meeting-action-items (skills/meeting-action-items/SKILL.md): Turn meeting notes into cited decisions, owners, tickets.",
+        ].joined(separator: "\n"))
     }
 
     @Test func sharedLockdownFlagsKeepTheUsersSetupOut() {

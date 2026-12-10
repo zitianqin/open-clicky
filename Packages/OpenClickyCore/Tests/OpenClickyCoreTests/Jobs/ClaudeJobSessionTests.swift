@@ -458,6 +458,29 @@ struct ClaudeJobSessionTests {
         ] }, detailContaining: "working folder")
     }
 
+    // Each is something a lockdown flag keeps out (FINDINGS M2 §13, §20): a session that
+    // reports one isn't the job's locked-down session.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        (#""mcp_servers":[]"#, #""mcp_servers":[{"name":"openclicky-canary","status":"connected"}]"#, "MCP servers: openclicky-canary"),
+        (#""skills":[]"#, #""skills":["oc-skills:canary-note"]"#, "skills: oc-skills:canary-note"),
+        (#""slash_commands":[]"#, #""slash_commands":["loop"]"#, "slash commands: loop"),
+        (#""additional_directories":[]"#, #""additional_directories":["/Users/someone"]"#, "folders beyond the job's: /Users/someone"),
+        (#""path":"builtin""#, #""path":"/private/tmp/plugin/oc-skills""#, "plugins that aren't built in: cc-plugin-agents-md"),
+    ])
+    func initWithSomethingTheLockdownKeepsOutStopsTheJob(lockdownCase: (lockedDownField: String, reportedField: String, expectedDetail: String)) async throws {
+        try await expectCouldNotStart(scriptLines: { harness in [
+            FakeClaudeJobCLI.emit(harness.initialization().replacingOccurrences(of: lockdownCase.lockedDownField, with: lockdownCase.reportedField)),
+        ] }, detailContaining: lockdownCase.expectedDetail)
+    }
+
+    // An init that doesn't say whether skills loaded can't show the lockdown held.
+    @Test(.timeLimit(.minutes(1)))
+    func initWithoutTheSkillsFieldStopsTheJob() async throws {
+        try await expectCouldNotStart(scriptLines: { harness in [
+            FakeClaudeJobCLI.emit(harness.initialization().replacingOccurrences(of: #""skills":[],"#, with: "")),
+        ] }, detailContaining: "couldn't be read")
+    }
+
     // An error result with no init is a turn that never started: its message is the
     // failure, not a lockdown violation.
     @Test(.timeLimit(.minutes(1)))

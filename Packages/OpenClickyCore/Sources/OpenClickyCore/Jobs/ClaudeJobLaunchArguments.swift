@@ -157,7 +157,7 @@ enum ClaudeJobLaunchArguments {
         ] + permissionPromptArguments(for: jobRecord.autonomyLevel) + [
             // Passed again on every turn: it holds every turn and after a resume (FINDINGS §5).
             "--json-schema", finalMessageSchemaJSON,
-            "--append-system-prompt", jobInstructions,
+            "--append-system-prompt", jobInstructions(attachedSkills: jobRecord.attachedSkills),
         ] + sessionArguments + modelArguments
     }
 
@@ -239,9 +239,27 @@ enum ClaudeJobLaunchArguments {
         }
     }()
 
-    // Appended to Claude Code's own system prompt (which describes its tools). Recorded
-    // with the session on the first turn and reused on resume.
-    static let jobInstructions = """
+    // Appended to Claude Code's own system prompt (which describes its tools): the base
+    // instructions, then the job's skills, if it has any. Sent on every turn, from the
+    // record, so every turn lists the same skills.
+    static func jobInstructions(attachedSkills: [JobAttachedSkill]) -> String {
+        guard !attachedSkills.isEmpty else { return baseJobInstructions }
+        let skillIndexLines = attachedSkills.map { attachedSkill in
+            "- \(attachedSkill.name) (\(attachedSkill.skillFileRelativePath)): \(attachedSkill.description)"
+        }
+        return ([baseJobInstructions, skillsInstructions] + skillIndexLines).joined(separator: "\n")
+    }
+
+    // How a job uses the skills copied into its folder (`JobSkillSnapshot`). They aren't
+    // Claude Code skills (no Skill tool, nothing pre-allowed): the job reads one like any
+    // file. Skills written for other agents name tools a job doesn't have.
+    static let skillsInstructions = """
+        Skills: the user enabled these instructions for jobs, and a copy of each is in \(JobWorkspace.skillsFolderName)/ in your folder. \
+        When one fits the job, Read its SKILL.md first and follow it. \
+        A skill may name tools or other skills you don't have: use the tools you have, and say which steps you skipped.
+        """
+
+    static let baseJobInstructions = """
         You are working on a background job for the user of OpenClicky, a voice assistant. \
         Nobody is watching you work and you can't ask questions: make reasonable assumptions and say what they were.
         - Your working folder is this job's own folder. Your file tools can't reach outside it, so don't try.
