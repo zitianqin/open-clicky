@@ -89,7 +89,7 @@ struct ShelfGeometryTests {
             let voicePill = try #require(ShelfGeometry.collapsedPillFrame(on: notchScreen, statusGlyph: voiceGlyph, isHovered: false))
             #expect(voicePill == CGRect(x: notchRect.minX - statusWidth, y: notchRect.minY, width: notchRect.width + statusWidth, height: notchRect.height))
         }
-        for jobGlyph in [ShelfStatusGlyph.jobNeedsYou, .jobsWorking(count: 2)] {
+        for jobGlyph in [ShelfStatusGlyph.jobAwaitingApproval, .jobsWorking(count: 2)] {
             #expect(jobGlyph.pillSide == .rightOfNotch)
             let jobPill = try #require(ShelfGeometry.collapsedPillFrame(on: notchScreen, statusGlyph: jobGlyph, isHovered: false))
             #expect(jobPill == CGRect(x: notchRect.minX, y: notchRect.minY, width: notchRect.width + statusWidth, height: notchRect.height))
@@ -321,7 +321,7 @@ struct ShelfPresentationTests {
         #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: []) == nil)
         #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: workingCards) == .jobsWorking(count: 2))
         let withNeed = workingCards + [try card(afterEvents: Self.needingYou)]
-        #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: withNeed) == .jobNeedsYou)
+        #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: withNeed) == .jobAwaitingApproval)
         #expect(ShelfPresentation.statusGlyph(voiceActivity: .listening, stackedJobCards: withNeed) == .listening)
         #expect(ShelfPresentation.statusGlyph(voiceActivity: .thinking, stackedJobCards: []) == .thinking)
         #expect(ShelfPresentation.statusGlyph(voiceActivity: .speaking, stackedJobCards: []) == .speaking)

@@ -108,7 +108,7 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
         case .jobCannotBeResumed:
             return "That job can't be continued."
         case .jobNeedsUserConfirmationToResume:
-            return "That job needs you to resume it from its card first."
+            return "You'll need to resume that job from its card first."
         case .jobTakesNoWorkFromChat:
             return "That's a routine's run, so I can't add work to it."
         case .jobReachedSpendLimit:
@@ -289,7 +289,7 @@ enum JobDirectiveRouting {
         // Not started yet: the text joins the turn waiting for its slot.
         case .queued:
             return .queueFollowUp(jobRecord.id, followUpText: followUpText)
-        case .starting, .running, .needsYou, .cancelling:
+        case .starting, .running, .awaitingApproval, .cancelling:
             return .refuse(.jobStillWorking(jobShortID))
         case .finished(let outcome):
             guard outcome.isResumable else {
@@ -308,7 +308,7 @@ enum JobDirectiveRouting {
 
     private static func routeCancel(of jobRecord: JobRecord) -> JobDirectiveRoute {
         switch jobRecord.lifecycleState {
-        case .queued, .starting, .running, .needsYou:
+        case .queued, .starting, .running, .awaitingApproval:
             return .cancel(jobRecord.id)
         case .cancelling:
             return .refuse(.jobAlreadyStopping(jobRecord.id.shortID))

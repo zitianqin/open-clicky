@@ -4,8 +4,8 @@ import Foundation
 // `applying(_:)` and carries out the matching work itself (spawning, answering
 // approvals, interrupting).
 //
-//   queued → starting → running ⇄ needsYou → finished(completed | failed | cancelled | interrupted)
-//   starting, running, needsYou → cancelling → finished(cancelled | non-resumable failure)
+//   queued → starting → running ⇄ awaitingApproval → finished(completed | failed | cancelled | interrupted)
+//   starting, running, awaitingApproval → cancelling → finished(cancelled | non-resumable failure)
 //   finished(completed | cancelled | interrupted | most failures) → queued
 //       (a follow-up or Resume: next turn, same session; see `JobOutcome.isResumable`)
 //
@@ -20,7 +20,7 @@ public enum JobLifecycleState: Codable, Hashable, Sendable {
     case running
     // Paused on the user's answer. Parallel tool calls can ask several things at once,
     // so the requests wait in arrival order; never empty.
-    case needsYou(pendingApprovalRequests: [JobApprovalRequest])
+    case awaitingApproval(pendingApprovalRequests: [JobApprovalRequest])
     // The user cancelled; the turn is being interrupted. `pendingApprovalRequestIDs` are
     // the requests that were still waiting when Cancel was pressed: the runner denies
     // each one before interrupting, since an unanswered request leaves the CLI waiting.
@@ -157,6 +157,28 @@ public enum JobLifecycleTransitionError: Error, Hashable, Sendable, CustomString
 }
 
 extension JobLifecycleState {
+    // Decodes a record's state, also accepting the legacy key for `awaitingApproval`.
+    // Encoding is synthesized, so a record is always written with the current name.
+    static func decodeAcceptingLegacyKey<RecordKey: CodingKey>(from container: KeyedDecodingContainer<RecordKey>, forKey key: RecordKey) throws -> JobLifecycleState {
+        let stateContainer = try container.nestedContainer(keyedBy: LegacyStateKey.self, forKey: key)
+        guard stateContainer.contains(.legacyAwaitingApproval) else {
+            return try container.decode(JobLifecycleState.self, forKey: key)
+        }
+        let payloadContainer = try stateContainer.nestedContainer(keyedBy: AwaitingApprovalPayloadKey.self, forKey: .legacyAwaitingApproval)
+        return .awaitingApproval(pendingApprovalRequests: try payloadContainer.decode([JobApprovalRequest].self, forKey: .pendingApprovalRequests))
+    }
+
+    private enum LegacyStateKey: String, CodingKey {
+        // Reads records written by v0.5.0 and earlier, which named `awaitingApproval` this.
+        case legacyAwaitingApproval = "needsYou"
+    }
+
+    private enum AwaitingApprovalPayloadKey: String, CodingKey {
+        case pendingApprovalRequests
+    }
+}
+
+extension JobLifecycleState {
     // The state after `event`, or a typed error if the event makes no sense now. An
     // approval request that arrives while cancelling is also rejected: the caller
     // denies anything it can't route, which is what a job being cancelled needs.
@@ -168,15 +190,15 @@ extension JobLifecycleState {
             return .running
 
         case (.running, .approvalRequested(let approvalRequest)):
-            return .needsYou(pendingApprovalRequests: [approvalRequest])
-        case (.needsYou(let pendingApprovalRequests), .approvalRequested(let approvalRequest)):
-            return .needsYou(pendingApprovalRequests: pendingApprovalRequests + [approvalRequest])
-        case (.needsYou(let pendingApprovalRequests), .approvalAnswered(let answeredRequestID)):
+            return .awaitingApproval(pendingApprovalRequests: [approvalRequest])
+        case (.awaitingApproval(let pendingApprovalRequests), .approvalRequested(let approvalRequest)):
+            return .awaitingApproval(pendingApprovalRequests: pendingApprovalRequests + [approvalRequest])
+        case (.awaitingApproval(let pendingApprovalRequests), .approvalAnswered(let answeredRequestID)):
             guard pendingApprovalRequests.contains(where: { $0.requestID == answeredRequestID }) else {
                 throw .unknownApprovalRequest(requestID: answeredRequestID)
             }
             let stillPendingApprovalRequests = pendingApprovalRequests.filter { $0.requestID != answeredRequestID }
-            return stillPendingApprovalRequests.isEmpty ? .running : .needsYou(pendingApprovalRequests: stillPendingApprovalRequests)
+            return stillPendingApprovalRequests.isEmpty ? .running : .awaitingApproval(pendingApprovalRequests: stillPendingApprovalRequests)
 
         // A turn can only complete once it has started; starting can still fail, or be
         // stopped by OpenClicky quitting before anything was spawned.
@@ -184,7 +206,7 @@ extension JobLifecycleState {
             return .finished(outcome: .failed(reason: failureReason))
         case (.starting, .turnFinished(.interrupted(let interruptionReason))):
             return .finished(outcome: .interrupted(reason: interruptionReason))
-        case (.running, .turnFinished(let outcome)), (.needsYou, .turnFinished(let outcome)):
+        case (.running, .turnFinished(let outcome)), (.awaitingApproval, .turnFinished(let outcome)):
             return .finished(outcome: outcome)
         // A failure that rules out resuming (the folder is gone, the record couldn't be
         // saved) stays a failure: shown as cancelled, the job would offer a Resume that
@@ -201,7 +223,7 @@ extension JobLifecycleState {
             return .finished(outcome: .cancelled)
         case (.starting, .cancelRequested), (.running, .cancelRequested):
             return .cancelling(pendingApprovalRequestIDs: [], forceStopRequested: false)
-        case (.needsYou(let pendingApprovalRequests), .cancelRequested):
+        case (.awaitingApproval(let pendingApprovalRequests), .cancelRequested):
             return .cancelling(pendingApprovalRequestIDs: pendingApprovalRequests.map(\.requestID), forceStopRequested: false)
         case (.cancelling(let pendingApprovalRequestIDs, forceStopRequested: false), .forceStopRequested):
             return .cancelling(pendingApprovalRequestIDs: pendingApprovalRequestIDs, forceStopRequested: true)
@@ -239,7 +261,7 @@ extension JobLifecycleState {
             return self
         case .cancelling:
             return .finished(outcome: .cancelled)
-        case .starting, .running, .needsYou:
+        case .starting, .running, .awaitingApproval:
             return .finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking))
         }
     }

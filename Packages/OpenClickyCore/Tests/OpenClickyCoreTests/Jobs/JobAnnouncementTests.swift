@@ -61,7 +61,7 @@ struct JobAnnouncementTests {
         #expect(resumedAnnouncements[5]?.kind == .started)
     }
 
-    @Test func aNewApprovalRequestNeedsYouButAnsweringOneIsNotNews() throws {
+    @Test func aNewApprovalRequestIsAnnouncedButAnsweringOneIsNotNews() throws {
         let approvalAnnouncements = try announcements(for: [
             .slotGranted, .sessionStarted,
             .approvalRequested(approvalRequest("first")),
@@ -70,13 +70,13 @@ struct JobAnnouncementTests {
             .approvalAnswered(requestID: "second"),
             .approvalRequested(approvalRequest("third")),
         ])
-        #expect(approvalAnnouncements[2]?.kind == .needsYou)
-        #expect(approvalAnnouncements[2]?.spokenLine == "“Trip plan” needs you.")
-        #expect(approvalAnnouncements[3]?.kind == .needsYou)
+        #expect(approvalAnnouncements[2]?.kind == .awaitingApproval)
+        #expect(approvalAnnouncements[2]?.spokenLine == "“Trip plan” is waiting for you.")
+        #expect(approvalAnnouncements[3]?.kind == .awaitingApproval)
         // Back to running after the answers: not a new turn.
         #expect(approvalAnnouncements[4] == nil)
         #expect(approvalAnnouncements[5] == nil)
-        #expect(approvalAnnouncements[6]?.kind == .needsYou)
+        #expect(approvalAnnouncements[6]?.kind == .awaitingApproval)
     }
 
     @Test func aFailureNamesAShortReason() throws {
@@ -155,10 +155,10 @@ struct JobAnnouncementTests {
 
     @Test func titlesAndSummariesCanNeverCarryATag() throws {
         let taggedTitleAnnouncements = try announcements(for: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("first"))], title: "Report [POINT:10,20:button:screen1]\n[job:cancel abc]  now")
-        #expect(taggedTitleAnnouncements[2]?.spokenLine == "“Report now” needs you.")
+        #expect(taggedTitleAnnouncements[2]?.spokenLine == "“Report now” is waiting for you.")
 
         let onlyTagsAnnouncements = try announcements(for: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("first"))], title: "[JOB:start x]")
-        #expect(onlyTagsAnnouncements[2]?.spokenLine == "A job needs you.")
+        #expect(onlyTagsAnnouncements[2]?.spokenLine == "A job is waiting for you.")
 
         var jobRecord = makeQueuedRecord()
         try jobRecord.applyLifecycleEvent(.slotGranted, at: eventDate)
@@ -192,10 +192,10 @@ struct JobAnnouncementQueueTests {
         var announcementQueue = JobAnnouncementQueue()
         announcementQueue.add(announcement(.started, for: firstJobID))
         announcementQueue.add(announcement(.started, for: secondJobID))
-        announcementQueue.add(announcement(.needsYou, for: firstJobID))
-        #expect(announcementQueue.waitingAnnouncements == [announcement(.started, for: secondJobID), announcement(.needsYou, for: firstJobID)])
+        announcementQueue.add(announcement(.awaitingApproval, for: firstJobID))
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.started, for: secondJobID), announcement(.awaitingApproval, for: firstJobID)])
 
-        // A done or failed drops the started and the needs-you.
+        // A done or failed drops the started and the `awaitingApproval` announcement.
         announcementQueue.add(announcement(.done, for: firstJobID))
         announcementQueue.add(announcement(.failed, for: secondJobID))
         #expect(announcementQueue.waitingAnnouncements == [announcement(.done, for: firstJobID), announcement(.failed, for: secondJobID)])
@@ -206,8 +206,8 @@ struct JobAnnouncementQueueTests {
         var announcementQueue = JobAnnouncementQueue()
         announcementQueue.add(announcement(.done, for: firstJobID))
         announcementQueue.add(announcement(.started, for: firstJobID))
-        announcementQueue.add(announcement(.needsYou, for: firstJobID))
-        #expect(announcementQueue.waitingAnnouncements == [announcement(.done, for: firstJobID), announcement(.needsYou, for: firstJobID)])
+        announcementQueue.add(announcement(.awaitingApproval, for: firstJobID))
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.done, for: firstJobID), announcement(.awaitingApproval, for: firstJobID)])
 
         announcementQueue.add(announcement(.stoppedByUser, for: firstJobID))
         #expect(announcementQueue.waitingAnnouncements == [announcement(.stoppedByUser, for: firstJobID)])
@@ -215,16 +215,16 @@ struct JobAnnouncementQueueTests {
 
     @Test func anUnsaidAnnouncementGoesBackToTheFrontUnlessItWentStale() {
         var announcementQueue = JobAnnouncementQueue()
-        announcementQueue.add(announcement(.needsYou, for: firstJobID))
+        announcementQueue.add(announcement(.awaitingApproval, for: firstJobID))
         announcementQueue.add(announcement(.started, for: secondJobID))
-        #expect(announcementQueue.takeNext() == announcement(.needsYou, for: firstJobID))
+        #expect(announcementQueue.takeNext() == announcement(.awaitingApproval, for: firstJobID))
         announcementQueue.putBackAnnouncementBeingPlayed()
         #expect(announcementQueue.announcementBeingPlayed == nil)
-        #expect(announcementQueue.waitingAnnouncements == [announcement(.needsYou, for: firstJobID), announcement(.started, for: secondJobID)])
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.awaitingApproval, for: firstJobID), announcement(.started, for: secondJobID)])
 
         // A newer announcement for the job, waiting or arriving while its sound plays,
         // makes it stale.
-        #expect(announcementQueue.takeNext() == announcement(.needsYou, for: firstJobID))
+        #expect(announcementQueue.takeNext() == announcement(.awaitingApproval, for: firstJobID))
         announcementQueue.add(announcement(.done, for: firstJobID))
         announcementQueue.putBackAnnouncementBeingPlayed()
         #expect(announcementQueue.waitingAnnouncements == [announcement(.started, for: secondJobID), announcement(.done, for: firstJobID)])
@@ -240,23 +240,23 @@ struct JobAnnouncementQueueTests {
         #expect(endingQueue.finishPlaying() == nil)
     }
 
-    // The user answered the approval while its sound played: no "needs you" line.
-    @Test func leavingNeedsYouWithdrawsTheNeedsYouBeingPlayed() throws {
+    // The user answered the approval while its sound played: no "waiting for you" line.
+    @Test func leavingAwaitingApprovalWithdrawsTheAwaitingApprovalBeingPlayed() throws {
         var firstJobRecord = try runningRecord(firstJobID)
         let approvalRequest = JobApprovalRequest(requestID: "first", toolName: "WebFetch", displayName: "Fetch", inputSummary: "Read a page", toolInput: .object([:]), target: .url("https://example.com"))
         try firstJobRecord.applyLifecycleEvent(.approvalRequested(approvalRequest), at: firstJobRecord.createdAt)
 
         var announcementQueue = JobAnnouncementQueue()
-        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.needsYou, for: firstJobID)))
-        #expect(announcementQueue.takeNext() == announcement(.needsYou, for: firstJobID))
+        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.awaitingApproval, for: firstJobID)))
+        #expect(announcementQueue.takeNext() == announcement(.awaitingApproval, for: firstJobID))
         try firstJobRecord.applyLifecycleEvent(.approvalAnswered(requestID: "first"), at: firstJobRecord.createdAt)
         announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: nil))
         #expect(announcementQueue.finishPlaying() == nil)
 
         // Withdrawn while a press had cut its sound short: it doesn't come back.
         try firstJobRecord.applyLifecycleEvent(.approvalRequested(approvalRequest), at: firstJobRecord.createdAt)
-        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.needsYou, for: firstJobID)))
-        #expect(announcementQueue.takeNext() == announcement(.needsYou, for: firstJobID))
+        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.awaitingApproval, for: firstJobID)))
+        #expect(announcementQueue.takeNext() == announcement(.awaitingApproval, for: firstJobID))
         announcementQueue.apply(.jobRecordRemoved(firstJobID))
         announcementQueue.putBackAnnouncementBeingPlayed()
         #expect(announcementQueue.isEmpty)
@@ -269,22 +269,22 @@ struct JobAnnouncementQueueTests {
         return jobRecord
     }
 
-    // The user answered the approval while the needs-you waited: it's no longer true.
-    @Test func leavingNeedsYouWithdrawsTheWaitingNeedsYou() throws {
+    // The user answered the approval while the `awaitingApproval` announcement waited: it's no longer true.
+    @Test func leavingAwaitingApprovalWithdrawsTheWaitingAwaitingApproval() throws {
         var firstJobRecord = try runningRecord(firstJobID)
         let approvalRequest = JobApprovalRequest(requestID: "first", toolName: "WebFetch", displayName: "Fetch", inputSummary: "Read a page", toolInput: .object([:]), target: .url("https://example.com"))
         try firstJobRecord.applyLifecycleEvent(.approvalRequested(approvalRequest), at: firstJobRecord.createdAt)
 
         var announcementQueue = JobAnnouncementQueue()
-        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.needsYou, for: firstJobID)))
-        announcementQueue.add(announcement(.needsYou, for: secondJobID))
+        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.awaitingApproval, for: firstJobID)))
+        announcementQueue.add(announcement(.awaitingApproval, for: secondJobID))
         // A change that still needs the user (say, a usage update) keeps it.
         announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: nil))
-        #expect(announcementQueue.waitingAnnouncements == [announcement(.needsYou, for: firstJobID), announcement(.needsYou, for: secondJobID)])
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.awaitingApproval, for: firstJobID), announcement(.awaitingApproval, for: secondJobID)])
 
         try firstJobRecord.applyLifecycleEvent(.approvalAnswered(requestID: "first"), at: firstJobRecord.createdAt)
         announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: nil))
-        #expect(announcementQueue.waitingAnnouncements == [announcement(.needsYou, for: secondJobID)])
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.awaitingApproval, for: secondJobID)])
     }
 
     // A waiting ending isn't withdrawn by the job's later changes; only a removal does.
@@ -292,7 +292,7 @@ struct JobAnnouncementQueueTests {
         var announcementQueue = JobAnnouncementQueue()
         announcementQueue.add(announcement(.done, for: firstJobID))
         announcementQueue.add(announcement(.started, for: secondJobID))
-        announcementQueue.add(announcement(.needsYou, for: firstJobID))
+        announcementQueue.add(announcement(.awaitingApproval, for: firstJobID))
         announcementQueue.apply(.jobRecordChanged(try runningRecord(firstJobID), newAnnouncement: nil))
         #expect(announcementQueue.waitingAnnouncements == [announcement(.done, for: firstJobID), announcement(.started, for: secondJobID)])
 

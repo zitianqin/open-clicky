@@ -29,7 +29,7 @@ import os
 /// displays sleep or the user's session is inactive (fast user switching,
 /// the login window): a 6:00 routine's result isn't said to an empty room.
 /// They keep their places and the user's own jobs play past them, so a
-/// display asleep after two idle minutes never silences "needs you" for
+/// display asleep after two idle minutes never silences "waiting for you" for
 /// work the user just asked for (`JobAnnouncementQueue.takeNext`). The card
 /// waits either way, and the routines' news plays once the displays wake or
 /// the session comes back. `NSWorkspace`'s notifications say when; no
@@ -66,7 +66,7 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     /// Bright and settled: the work is finished.
     private static let doneSoundName = NSSound.Name("Glass")
     /// A clear call for attention: the job is waiting on the user.
-    private static let needsYouSoundName = NSSound.Name("Ping")
+    private static let awaitingApprovalSoundName = NSSound.Name("Ping")
     /// Low and dull, macOS's own "that didn't work".
     private static let failedSoundName = NSSound.Name("Basso")
     /// Soft and closing: the user stopped it themselves, so nothing louder.
@@ -289,10 +289,10 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
 
     /// VoiceOver interrupts a high-priority announcement with the next one,
     /// so several in a row would cut each other off; medium ones are read in
-    /// turn. Only a job needing the user, which they must act on, is high.
+    /// turn. Only a job awaiting approval, which they must act on, is high.
     private static func voiceOverPriority(for announcementKind: JobAnnouncement.Kind) -> NSAccessibilityPriorityLevel {
         switch announcementKind {
-        case .needsYou:
+        case .awaitingApproval:
             return .high
         case .started, .done, .failed, .stoppedByUser, .routinePausedAfterFailures:
             return .medium
@@ -303,8 +303,8 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         switch announcementKind {
         case .started:
             return startedSoundName
-        case .needsYou:
-            return needsYouSoundName
+        case .awaitingApproval:
+            return awaitingApprovalSoundName
         case .done:
             return doneSoundName
         case .failed:

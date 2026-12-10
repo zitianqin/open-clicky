@@ -17,7 +17,7 @@ public struct JobAnnouncement: Hashable, Sendable {
         // and a sound at 8:00 every morning would be noise; its ending is the news.
         case started
         // The job asked for an approval it doesn't already have on the card.
-        case needsYou
+        case awaitingApproval
         case done
         case failed
         // The user cancelled the job, so only the close sound plays: they know.
@@ -51,7 +51,7 @@ public struct JobAnnouncement: Hashable, Sendable {
     // About a routine or one of its runs: news the schedule made, not the user, which
     // waits while nobody is there (`JobAnnouncementQueue.takeNext`). A job the user
     // asked for is never held that way: a display asleep after two idle minutes mustn't
-    // silence "needs you" for work they just started.
+    // silence "waiting for you" for work they just started.
     public let isAboutRoutine: Bool
 
     public init(kind: Kind, subject: Subject, spokenLine: String?, isAboutRoutine: Bool) {
@@ -72,7 +72,7 @@ public struct JobAnnouncement: Hashable, Sendable {
         switch kind {
         case .done, .failed, .stoppedByUser:
             return true
-        case .started, .needsYou, .routinePausedAfterFailures:
+        case .started, .awaitingApproval, .routinePausedAfterFailures:
             return false
         }
     }
@@ -94,21 +94,21 @@ public struct JobAnnouncement: Hashable, Sendable {
 
         switch changedJobRecord.lifecycleState {
         case .running:
-            // Only a turn starting; coming back from needsYou (approvals answered) isn't news.
+            // Only a turn starting; coming back from awaitingApproval (approvals answered) isn't news.
             // A routine's run starts without a sound (see `Kind.started`).
             guard previousLifecycleState == .starting, changedJobRecord.routineRun == nil else { return nil }
             return JobAnnouncement(kind: .started, jobID: changedJobRecord.id, spokenLine: nil, isRoutineRun: isRoutineRun)
 
-        case .needsYou(let pendingApprovalRequests):
+        case .awaitingApproval(let pendingApprovalRequests):
             let previouslyPendingRequestIDs: Set<String>
-            if case .needsYou(let previouslyPendingApprovalRequests)? = previousLifecycleState {
+            if case .awaitingApproval(let previouslyPendingApprovalRequests)? = previousLifecycleState {
                 previouslyPendingRequestIDs = Set(previouslyPendingApprovalRequests.map(\.requestID))
             } else {
                 previouslyPendingRequestIDs = []
             }
             // Answering one of several requests leaves the rest, which were already news.
             guard pendingApprovalRequests.contains(where: { !previouslyPendingRequestIDs.contains($0.requestID) }) else { return nil }
-            return JobAnnouncement(kind: .needsYou, jobID: changedJobRecord.id, spokenLine: "\(spokenTitle.atSentenceStart) needs you.", isRoutineRun: isRoutineRun)
+            return JobAnnouncement(kind: .awaitingApproval, jobID: changedJobRecord.id, spokenLine: "\(spokenTitle.atSentenceStart) is waiting for you.", isRoutineRun: isRoutineRun)
 
         case .finished(let outcome):
             // A finished job still changes (Dismiss, a late usage update); only the
@@ -224,13 +224,13 @@ public enum JobAnnouncementFeedEvent: Hashable, Sendable {
 //
 // A newer announcement for a job replaces that job's waiting ones that it makes stale,
 // and joins the end of the queue:
-// - a waiting `started` or `needsYou` is about a moment that has passed once anything
+// - a waiting `started` or `awaitingApproval` is about a moment that has passed once anything
 //   newer happens to the job (a done or failed drops the started, an approval
-//   answered and a finish drop the needs-you);
+//   answered and a finish drop the `awaitingApproval` announcement);
 // - a waiting ending (`done`, `failed`, `stoppedByUser`) stays true until the job ends
-//   again, so only a newer ending replaces it; a later turn's `started` or `needsYou`
+//   again, so only a newer ending replaces it; a later turn's `started` or `awaitingApproval`
 //   waits behind it, so the user hears how the earlier turn went first.
-// `apply` also withdraws a waiting needs-you once the job no longer needs the user,
+// `apply` also withdraws a waiting `awaitingApproval` announcement once the job no longer needs the user,
 // a waiting routine pause once the routine is no longer paused after failures (the
 // user turned it back on), and everything waiting for a removed job or routine.
 //
@@ -262,15 +262,15 @@ public struct JobAnnouncementQueue: Sendable {
 
     // Brings the waiting announcements up to date with a store change `JobsModel`
     // received, so none is said after it stopped being true:
-    // - a record that is no longer `needsYou` (its approvals were answered or
-    //   cancelled) withdraws the job's waiting needs-you; an ending, if the change has
+    // - a record that is no longer `awaitingApproval` (its approvals were answered or
+    //   cancelled) withdraws the job's waiting `awaitingApproval` announcement; an ending, if the change has
     //   one, replaces it anyway through `add`;
     // - a removed record withdraws everything waiting for the job.
     public mutating func apply(_ feedEvent: JobAnnouncementFeedEvent) {
         switch feedEvent {
         case .jobRecordChanged(let changedJobRecord, let newAnnouncement):
-            if case .needsYou = changedJobRecord.lifecycleState {} else {
-                withdraw(.needsYou, about: .job(changedJobRecord.id))
+            if case .awaitingApproval = changedJobRecord.lifecycleState {} else {
+                withdraw(.awaitingApproval, about: .job(changedJobRecord.id))
             }
             if let newAnnouncement {
                 add(newAnnouncement)

@@ -36,7 +36,7 @@ Fixture: `claude-restricted-write-outside-refused` (`--permission-mode acceptEdi
 - `--safe-mode` without `--restricted` still listed three of the user's installed plugins in init
   (`claude-tools-default-unrestricted`; user plugins scrubbed). `--restricted` is what removes them.
 
-**Design:** smoke (b) expects a refusal, not a needs-you card. File tools can't "ask outside the folder" under
+**Design:** smoke (b) expects a refusal, not an awaiting-approval card. File tools can't "ask outside the folder" under
 `--restricted`; only in-folder actions the mode doesn't auto-allow reach the host. Ship
 acceptEdits + `--restricted` as the single M1 autonomy level.
 

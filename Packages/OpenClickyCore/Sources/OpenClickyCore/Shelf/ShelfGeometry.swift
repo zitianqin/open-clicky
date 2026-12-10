@@ -60,7 +60,7 @@ extension ShelfStatusGlyph {
     public var pillSide: ShelfPillSide {
         switch self {
         case .listening, .thinking, .speaking: return .leftOfNotch
-        case .jobNeedsYou, .jobsWorking: return .rightOfNotch
+        case .jobAwaitingApproval, .jobsWorking: return .rightOfNotch
         }
     }
 }

@@ -52,7 +52,7 @@ public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConver
 //          releaseSession → turnFinished
 //
 // Calling `run()` is the slot grant: the app's job center calls it once a running-job
-// slot is free, on a queued job. Under `askEachTime`, approvals put the job in needsYou
+// slot is free, on a queued job. Under `askEachTime`, approvals put the job in awaitingApproval
 // until the app calls `answerApproval`; under `denyAndCarryOn` and `searchWithoutAsking`
 // the CLI has no approval surface and refuses them itself (WebSearch, pre-allowed under
 // `searchWithoutAsking`, never asks), and a request that arrives anyway is denied at once.

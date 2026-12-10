@@ -30,7 +30,7 @@ struct JobCardStackView: View {
     let isCardStackExpanded: Bool
     let actions: JobCardStackActions
 
-    /// The menu panel's width, which fits a needs-you card's four buttons
+    /// The menu panel's width, which fits an awaiting-approval card's four buttons
     /// (Allow once, Deny, Cancel job, Dismiss) on one line.
     static let cardWidth: CGFloat = 320
     /// Room between cards: they read as separate, without the stack growing much.
@@ -158,7 +158,7 @@ struct JobCardView: View {
     }
 
     private var isNeedingUser: Bool {
-        if case .needsYou = presentation.status { return true }
+        if case .awaitingApproval = presentation.status { return true }
         return false
     }
 
@@ -223,7 +223,7 @@ struct JobCardView: View {
                     .font(.system(size: 10))
                     .foregroundColor(DS.Colors.textTertiary)
             }
-        case .needsYou(let firstPendingRequest, let pendingRequestCount):
+        case .awaitingApproval(let firstPendingRequest, let pendingRequestCount):
             JobApprovalRequestView(approvalRequest: firstPendingRequest, pendingRequestCount: pendingRequestCount)
             if let activityLine = jobCardContent.activityLine {
                 Text(activityLine)
@@ -322,7 +322,7 @@ struct JobCardView: View {
     }
 
     private var approvalDisplayName: String {
-        if case .needsYou(let firstPendingRequest, _) = presentation.status {
+        if case .awaitingApproval(let firstPendingRequest, _) = presentation.status {
             return JobApprovalCardText(approvalRequest: firstPendingRequest).displayName
         }
         return ""

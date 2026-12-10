@@ -28,7 +28,7 @@ public enum ShelfStatusGlyph: Hashable, Sendable {
     case listening
     case thinking
     case speaking
-    case jobNeedsYou
+    case jobAwaitingApproval
     case jobsWorking(count: Int)
 }
 
@@ -72,7 +72,7 @@ public enum ShelfEvent: Hashable, Sendable {
 //   expand it. Those are the only ways it is opened with the keyboard focus (the app
 //   makes it key for them and nowhere else).
 // - A job's card asked for from the Jobs list expands it, without the focus.
-// - A job entering needs-you expands it on its own. Such a shelf closes once it has
+// - A job entering `awaitingApproval` expands it on its own. Such a shelf closes once it has
 //   nothing to show (no conversation, no card), as long as the user hasn't focused its
 //   composer: the user didn't ask for it, so it goes when the cards it opened for do.
 // - An expanded shelf the user opened (or whose composer they focused) always holds
@@ -193,7 +193,7 @@ public struct ShelfPresentation: Hashable, Sendable {
         case .idle: break
         }
         if stackedJobCards.contains(where: \.isNeedingYou) {
-            return .jobNeedsYou
+            return .jobAwaitingApproval
         }
         let workingJobCount = stackedJobCards.filter { $0.status == .working }.count
         return workingJobCount > 0 ? .jobsWorking(count: workingJobCount) : nil
@@ -202,7 +202,7 @@ public struct ShelfPresentation: Hashable, Sendable {
 
 private extension JobCardPresentation {
     var isNeedingYou: Bool {
-        if case .needsYou = status { return true }
+        if case .awaitingApproval = status { return true }
         return false
     }
 }
