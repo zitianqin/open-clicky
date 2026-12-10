@@ -12,6 +12,7 @@ import AVFoundation
 import Combine
 import Foundation
 import OpenClickyCore
+import os
 import ScreenCaptureKit
 import Speech
 import SwiftUI
@@ -192,6 +193,8 @@ final class CompanionManager: ObservableObject {
     /// interaction is completely over before it fades out, so it doesn't
     /// vanish the instant the last word is spoken.
     private static let transientOverlayLingerDuration: Duration = .seconds(1)
+
+    private static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "CompanionManager")
 
     /// True when every required permission (accessibility, screen recording,
     /// microphone, speech recognition, screen content) is granted. Used by
@@ -954,8 +957,8 @@ final class CompanionManager: ObservableObject {
             // which ids it may name.
             let chatAgentKind = agentSetupManager.selectedAgentKind
             let newJobModelIdentifier = agentSetupManager.savedModelValue(for: .claudeCode) ?? ""
-            // Made alongside the screenshots (it waits for launch recovery
-            // only at launch).
+            // Made alongside the screenshots. Before launch recovery is over
+            // the turn goes without one rather than waiting.
             async let jobRecallBlockForTurn = jobsModel.makeRecallBlock(forChatAgentKind: chatAgentKind)
 
             let screenCaptures: [CompanionScreenCapture]
@@ -984,7 +987,15 @@ final class CompanionManager: ObservableObject {
                 guard !Task.isCancelled else { return }
                 pointAtElementIfRequested(by: agentReplyEnding.pointTarget, screenCaptures: screenCaptures)
                 if let jobDirective = agentReplyEnding.jobDirective {
-                    await carryOutJobDirective(jobDirective, chatAgentKind: chatAgentKind, newJobModelIdentifier: newJobModelIdentifier)
+                    // The directive's ids and rules belong to the agent the turn
+                    // started on; one switched away from mid-turn is no longer
+                    // the user's chat, so its directive is dropped, not routed.
+                    let currentAgentKind = agentSetupManager.selectedAgentKind
+                    if currentAgentKind == chatAgentKind {
+                        await carryOutJobDirective(jobDirective, chatAgentKind: chatAgentKind, newJobModelIdentifier: newJobModelIdentifier)
+                    } else {
+                        Self.logger.notice("Dropped a JOB directive: the agent changed from \(chatAgentKind.displayName, privacy: .private) to \(currentAgentKind.displayName, privacy: .private) during the turn")
+                    }
                 }
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }

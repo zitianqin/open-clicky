@@ -81,6 +81,10 @@ final class JobsModel: ObservableObject {
     /// Held while any job holds a slot, so idle sleep and App Nap don't
     /// suspend a job. Closing the lid still sleeps the Mac.
     private var keepAwakeActivity: NSObjectProtocol?
+    /// Set by the center's first availability event, which comes once launch
+    /// recovery is over (or jobs couldn't start). Until then a chat turn
+    /// doesn't wait for the recall block.
+    private var hasSeenAvailabilityAfterLaunchRecovery = false
 
     private nonisolated static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "JobsModel")
 
@@ -127,11 +131,14 @@ final class JobsModel: ObservableObject {
     // MARK: - Chat
 
     /// The "your jobs" block for a chat turn on `chatAgentKind`, or nil:
-    /// jobs run on Claude Code only, so a Codex turn gets none. A block that
-    /// can't be made is logged and the turn goes without it; continue and
-    /// cancel are then refused by the parser, which is safe.
+    /// jobs run on Claude Code only, so a Codex turn gets none, and a turn
+    /// before launch recovery is over gets none rather than waiting for it
+    /// (recovery ends leftover processes, which can take seconds after a
+    /// crash). A block that can't be made is logged and the turn goes
+    /// without it. Without a block, continue and cancel are refused by the
+    /// parser, which is safe.
     func makeRecallBlock(forChatAgentKind chatAgentKind: AgentKind) async -> JobRecallBlock? {
-        guard chatAgentKind == .claudeCode else { return nil }
+        guard chatAgentKind == .claudeCode, hasSeenAvailabilityAfterLaunchRecovery else { return nil }
         do {
             return try await jobCenter.makeRecallBlock()
         } catch {
@@ -336,6 +343,7 @@ final class JobsModel: ObservableObject {
     private func apply(_ jobCenterEvent: JobCenterEvent) {
         switch jobCenterEvent {
         case .availabilityChanged(let newAvailability):
+            hasSeenAvailabilityAfterLaunchRecovery = true
             availability = newAvailability
         case .storeChanged(.recordsLoaded(let loadedJobRecords)):
             jobRecordsByJobID = Dictionary(uniqueKeysWithValues: loadedJobRecords.map { ($0.id, $0) })
