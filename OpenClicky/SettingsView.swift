@@ -18,6 +18,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     case voice
     case cursor
     case jobs
+    case skills
 
     var id: Self { self }
 
@@ -28,6 +29,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .voice: return "Voice"
         case .cursor: return "Cursor"
         case .jobs: return "Jobs"
+        case .skills: return "Skills"
         }
     }
 
@@ -38,6 +40,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .voice: return "speaker.wave.2"
         case .cursor: return "cursorarrow"
         case .jobs: return "briefcase"
+        case .skills: return "puzzlepiece.extension"
         }
     }
 }
@@ -62,6 +65,8 @@ struct SettingsView: View {
     /// Owned by SettingsWindowController, which cancels a recording when the
     /// window closes or stops being key.
     @ObservedObject var shortcutRecorder: ShortcutRecorder
+    /// Passed on to the Skills tab, which observes it itself.
+    let skillsSettings: SkillsSettings
     /// Replays the onboarding tour; the window controller also closes this
     /// window so the tour isn't hidden behind it.
     let replayOnboarding: () -> Void
@@ -125,6 +130,8 @@ struct SettingsView: View {
             cursorSettingsTab
         case .jobs:
             jobsSettingsTab
+        case .skills:
+            SkillsSettingsTab(skillsSettings: skillsSettings)
         }
     }
 
@@ -499,6 +506,150 @@ private struct JobAutonomySettingsRow: View {
         case .askEachTime: return "New jobs ask you before each web search or fetch."
         case .denyAndCarryOn: return "New jobs can't search or fetch the web, and carry on without it."
         }
+    }
+}
+
+// MARK: - Skills
+
+/// Settings › Skills: the skills folder, then every skill in the library,
+/// each with its source, description and an on/off switch (off until the
+/// user turns it on), then the folders that can't be used, each with why.
+/// New jobs get a copy of the skills that are on. Its own view so it
+/// re-renders when the skills change (SettingsView observes
+/// CompanionManager, which doesn't republish them).
+private struct SkillsSettingsTab: View {
+    @ObservedObject var skillsSettings: SkillsSettings
+
+    /// About six skill rows before the list scrolls, so a large library
+    /// can't grow the window past the bottom of a 13" screen.
+    private static let skillListMaximumHeight: CGFloat = 380
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SettingsRow(
+                systemImageName: "folder",
+                title: "Your skills folder",
+                hintText: skillsSettings.openSkillsFolderFailureDescription,
+                isHintAFailure: true
+            ) {
+                SettingsSecondaryButton(title: "Open", isEnabled: true) {
+                    skillsSettings.openUserSkillsFolder()
+                }
+                .accessibilityLabel("Open skills folder")
+            }
+
+            if let skillLibrary = skillsSettings.skillLibrary, !(skillLibrary.skills.isEmpty && skillLibrary.problems.isEmpty) {
+                Divider()
+                    .background(DS.Colors.borderSubtle)
+                    .padding(.vertical, 4)
+
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(skillLibrary.skills, id: \.folderURL) { librarySkill in
+                            SkillSettingsRow(
+                                title: librarySkill.name,
+                                sourceText: Self.sourceText(for: librarySkill.source),
+                                detailText: librarySkill.manifest.description,
+                                isDetailAProblem: false,
+                                isOn: Binding(
+                                    get: { skillsSettings.isSkillEnabled(librarySkill) },
+                                    set: { skillsSettings.setSkill(librarySkill, enabled: $0) }
+                                )
+                            )
+                        }
+                        // A folder's name and the reason (which can quote a
+                        // name from SKILL.md) are the user's text, not checked
+                        // like a usable skill's: hidden characters are shown
+                        // as \u{…} the way an approval card shows them.
+                        ForEach(skillLibrary.problems, id: \.folderURL) { skillLibraryProblem in
+                            SkillSettingsRow(
+                                title: JobApprovalCardText.showingInvisibleScalars(in: skillLibraryProblem.folderURL.lastPathComponent),
+                                sourceText: Self.sourceText(forProblemFolderURL: skillLibraryProblem.folderURL),
+                                detailText: JobApprovalCardText.showingInvisibleScalars(in: skillLibraryProblem.reason.description),
+                                isDetailAProblem: true,
+                                isOn: nil
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                // As tall as the rows, up to the cap, from the first layout
+                // pass (the same order as the custom words' chips).
+                .frame(maxHeight: Self.skillListMaximumHeight)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// "Hermes Agent · MIT" for a bundled skill, "Yours" for one in the
+    /// user's folder.
+    private static func sourceText(for skillSource: SkillSource) -> String {
+        switch skillSource {
+        case .bundled(let skillProvider):
+            return "\(skillProvider.displayName) · \(skillProvider.license)"
+        case .user:
+            return "Yours"
+        }
+    }
+
+    /// A folder that can't be used has no source of its own, so it's named
+    /// by where it is: inside the user's skills folder, or shipped with the
+    /// app.
+    private static func sourceText(forProblemFolderURL problemFolderURL: URL) -> String {
+        let userSkillsFolderPathComponents = SkillLibrary.userSkillsFolderURL.standardizedFileURL.pathComponents
+        let isInUserSkillsFolder = problemFolderURL.standardizedFileURL.pathComponents.starts(with: userSkillsFolderPathComponents)
+        return isInUserSkillsFolder ? "Yours" : "Bundled"
+    }
+}
+
+/// One skill (or folder that can't be used) in the Skills tab: its name and
+/// source over its description (or why it can't be used, in the warning
+/// colour), and a switch. A folder that can't be used has no switch to
+/// press: it shows a disabled one, off, so the row still lines up and reads
+/// as something that can't be turned on.
+private struct SkillSettingsRow: View {
+    let title: String
+    let sourceText: String
+    let detailText: String
+    let isDetailAProblem: Bool
+    /// Nil for a folder that can't be used.
+    let isOn: Binding<Bool>?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(DS.Colors.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(sourceText)
+                        .font(.system(size: 10))
+                        .foregroundColor(DS.Colors.textTertiary)
+                        .lineLimit(1)
+                }
+                Text(detailText)
+                    .font(.system(size: 11))
+                    .foregroundColor(isDetailAProblem ? DS.Colors.warning : DS.Colors.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            .accessibilityElement(children: .combine)
+
+            Spacer(minLength: 0)
+
+            Toggle(title, isOn: isOn ?? .constant(false))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+                .tint(DS.Colors.accent)
+                .disabled(isOn == nil)
+                .pointerCursor(isEnabled: isOn != nil)
+                .accessibilityHint(isOn == nil ? detailText : "")
+        }
+        .padding(.vertical, 6)
     }
 }
 
@@ -1017,8 +1168,9 @@ private struct SettingsTabButton: View {
 
     @State private var isHovering = false
 
-    /// Room for the longest tab title at the tab font size.
-    private static let tabButtonWidth: CGFloat = 72
+    /// Room for the longest tab title at the tab font size, with all six
+    /// tabs and their spacing inside the settings content width.
+    private static let tabButtonWidth: CGFloat = 64
     private static let tabButtonHeight: CGFloat = 46
 
     var body: some View {

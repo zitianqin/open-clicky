@@ -368,7 +368,7 @@ public actor JobCenter {
     // re-check its routine with no suspension left before the job is created. A skill that
     // can't be copied refuses the job rather than starting it without the skill: the user
     // enabled it, and a job quietly missing it would do the work differently.
-    private func startNewJob(jobID: JobID, title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, skills: [LibrarySkill] = [], routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
+    private func startNewJob(jobID: JobID, title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, skills: [LibrarySkill], routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
         let workspace: JobWorkspace
         do {
             workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: title, inAgentFolder: agentFolderURL)
@@ -644,7 +644,9 @@ public actor JobCenter {
     // the rest (`RoutineStore.carryOut`). Returns the plan; the app arms one timer at its
     // `nextDeadline` and plans again then or when a condition changes. While routines are
     // off (the store refuses to plan) nothing is armed, ever again until the next launch.
-    public func runDueRoutines(at now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String) async -> RoutineRunPlan {
+    // `skillsForNewRuns` are the skills enabled now: a run is a new job, so it gets a copy
+    // of them like any other new job.
+    public func runDueRoutines(at now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String, skillsForNewRuns: [LibrarySkill]) async -> RoutineRunPlan {
         let areJobsAvailable = await availabilityAfterLaunchRecovery() == .available
         let routinesToPlan: [RoutineRecord]
         do {
@@ -657,7 +659,7 @@ public actor JobCenter {
         for decision in plan.decisions {
             var decisionToSave = decision
             if case .start(let occurrence) = decision.action {
-                let startOutcome = await startRoutineRunIfDue(routineID: decision.routineID, occurrence: occurrence, now: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier)
+                let startOutcome = await startRoutineRunIfDue(routineID: decision.routineID, occurrence: occurrence, now: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier, skillsForNewRun: skillsForNewRuns)
                 guard case .refused(.couldNotCreateJob) = startOutcome else { continue }
                 // Spent as missed, so a job that can't be created isn't retried in a loop.
                 decisionToSave = RoutineRunDecision(routineID: decision.routineID, action: .consume(through: occurrence, because: .missed), deadline: decision.deadline)
@@ -678,8 +680,8 @@ public actor JobCenter {
     // suspension and the run's job record (which spends the occurrence) is saved before
     // the claim is let go, so each occurrence runs at most once. The routine then records
     // it as spent too (forward only), so an unreadable job.json can't rerun it.
-    func startRoutineRunIfDue(routineID: RoutineID, occurrence: Date, now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String) async -> RoutineRunStartOutcome {
-        let startOutcome = await startRoutineRun(routineID, occurrence: occurrence, modelIdentifier: modelIdentifier) { routineRecord, jobRecords in
+    func startRoutineRunIfDue(routineID: RoutineID, occurrence: Date, now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String, skillsForNewRun: [LibrarySkill]) async -> RoutineRunStartOutcome {
+        let startOutcome = await startRoutineRun(routineID, occurrence: occurrence, modelIdentifier: modelIdentifier, skills: skillsForNewRun) { routineRecord, jobRecords in
             let decision = RoutineRunPlanner.decision(for: routineRecord, jobRecords: jobRecords, now: now, calendar: calendar, conditions: conditions)
             return decision.action == .start(occurrence: occurrence) ? nil : .occurrenceNotDue(occurrence)
         }
@@ -695,8 +697,8 @@ public actor JobCenter {
 
     // Run now from Settings: spends no occurrence, and runs a paused routine too, but
     // never one awaiting Turn on or one whose earlier run hasn't finished.
-    public func runRoutineNow(_ routineID: RoutineID, modelIdentifier: String) async -> RoutineRunStartOutcome {
-        await startRoutineRun(routineID, occurrence: nil, modelIdentifier: modelIdentifier) { routineRecord, jobRecords in
+    public func runRoutineNow(_ routineID: RoutineID, modelIdentifier: String, skillsForNewRun: [LibrarySkill]) async -> RoutineRunStartOutcome {
+        await startRoutineRun(routineID, occurrence: nil, modelIdentifier: modelIdentifier, skills: skillsForNewRun) { routineRecord, jobRecords in
             if routineRecord.activation == .awaitingConfirmation {
                 return .awaitingTurnOn
             }
@@ -705,11 +707,13 @@ public actor JobCenter {
     }
 
     // A new ordinary job with the routine's title, brief and autonomy level, carrying the
-    // routine and occurrence, unless `refusal` (given the routine and every job) says no.
+    // routine and occurrence and a copy of `skills`, unless `refusal` (given the routine and
+    // every job) says no.
     private func startRoutineRun(
         _ routineID: RoutineID,
         occurrence: Date?,
         modelIdentifier: String,
+        skills: [LibrarySkill],
         refusal: (RoutineRecord, [JobRecord]) -> RoutineRunRefusal?
     ) async -> RoutineRunStartOutcome {
         guard routineIDsWithRunBeingStarted.insert(routineID).inserted else {
@@ -743,7 +747,7 @@ public actor JobCenter {
             return .refused(.routineChangedWhileStarting)
         }
         let routineRun = JobRoutineRun(routineID: routineID, occurrence: occurrence)
-        switch await startNewJob(jobID: jobID, title: routineRecord.title, brief: routineRecord.brief, modelIdentifier: modelIdentifier, autonomyLevel: routineRecord.autonomyLevel, routineRun: routineRun) {
+        switch await startNewJob(jobID: jobID, title: routineRecord.title, brief: routineRecord.brief, modelIdentifier: modelIdentifier, autonomyLevel: routineRecord.autonomyLevel, skills: skills, routineRun: routineRun) {
         case .started:
             return .started(jobID)
         case let otherOutcome:

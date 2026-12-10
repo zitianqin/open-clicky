@@ -190,6 +190,30 @@ struct SkillLibraryTests {
         }
     }
 
+    // A linked user skills folder is refused, never read through, and Open won't make
+    // anything through a link on the way to it.
+    @Test func aLinkedUserSkillsFolderIsRefused() throws {
+        defer { remove() }
+        let realFolderURL = scratchFolderURL.appending(path: "real", directoryHint: .isDirectory)
+        try writeSkill(named: "notes", in: realFolderURL)
+        try FileManager.default.createSymbolicLink(at: userFolderURL, withDestinationURL: realFolderURL)
+
+        let skillLibrary = SkillLibrary.scan(bundledSkillsFolderURL: nil, userSkillsFolderURL: userFolderURL)
+
+        #expect(skillLibrary.skills.isEmpty)
+        #expect(skillLibrary.problems == [SkillLibraryProblem(folderURL: userFolderURL, reason: .userSkillsFolderIsLink)])
+
+        let linkedParentURL = scratchFolderURL.appending(path: "linked-parent", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: linkedParentURL, withDestinationURL: realFolderURL)
+        #expect(throws: SkillLibraryProblemReason.userSkillsFolderIsLink) {
+            try SkillLibrary.createFolder(at: ["linked-parent", "Skills"], in: scratchFolderURL)
+        }
+        #expect(!FileManager.default.fileExists(atPath: realFolderURL.appending(path: "Skills").path))
+        try SkillLibrary.createFolder(at: ["made", "Skills"], in: scratchFolderURL)
+        try SkillLibrary.createFolder(at: ["made", "Skills"], in: scratchFolderURL)
+        #expect(FileManager.default.fileExists(atPath: scratchFolderURL.appending(path: "made/Skills").path))
+    }
+
     @Test func aMissingUserFolderHasNoSkillsAndNoProblems() {
         let skillLibrary = SkillLibrary.scan(bundledSkillsFolderURL: nil, userSkillsFolderURL: userFolderURL)
         #expect(skillLibrary.skills.isEmpty)

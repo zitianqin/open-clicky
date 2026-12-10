@@ -106,6 +106,8 @@ final class JobsModel: ObservableObject {
     private static let keepAwakeReason = "Running OpenClicky background jobs"
 
     private let jobCenter: JobCenter
+    /// The enabled skills each new job gets a copy of.
+    private let skillsSettings: SkillsSettings
     /// The center reports "a job holds a slot" changes on its own executor;
     /// they're passed through this stream so the main actor sees them in order.
     private let anyJobRunningChanges: AsyncStream<Bool>
@@ -121,7 +123,8 @@ final class JobsModel: ObservableObject {
 
     private nonisolated static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "JobsModel")
 
-    init() {
+    init(skillsSettings: SkillsSettings) {
+        self.skillsSettings = skillsSettings
         let agentFolderURL = JobWorkspaceLayout.defaultAgentFolderURL(homeDirectoryURL: URL.homeDirectory)
         self.agentFolderURL = agentFolderURL
         autonomyLevelForNewJobs = Self.readSavedAutonomyLevelForNewJobs()
@@ -215,9 +218,16 @@ final class JobsModel: ObservableObject {
         modelIdentifier: String,
         autonomyLevel: JobAutonomyLevel
     ) async -> String? {
-        // Skills are off by default, and nothing turns one on until Settings has
-        // a Skills tab, so new jobs get none.
-        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skillsForNewJob: [])
+        // Only a start makes a new job, so only a start reads the skill folders
+        // again (`SkillsSettings.enabledSkillsForNewJob`); a follow-up keeps the
+        // job's own copies.
+        let skillsForNewJob: [LibrarySkill]
+        if case .success(.start) = parsedJobDirective {
+            skillsForNewJob = await skillsSettings.enabledSkillsForNewJob()
+        } else {
+            skillsForNewJob = []
+        }
+        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skillsForNewJob: skillsForNewJob)
         switch jobDirectiveOutcome {
         case .started:
             return nil
