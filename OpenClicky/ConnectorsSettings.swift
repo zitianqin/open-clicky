@@ -166,19 +166,18 @@ final class ConnectorsSettings: ObservableObject {
         } catch {
             return error.description
         }
-        let trimmedRows = connectorDraft.environmentRows.map { environmentRow in
-            (name: environmentRow.name.trimmingCharacters(in: .whitespaces), environmentRow: environmentRow)
+        // `preparedForSaving` keeps every row, in order, with its name trimmed, so
+        // each row pairs with its variable as the package names it.
+        let trimmedRows = zip(connector.environmentVariables, connectorDraft.environmentRows).map { environmentVariable, environmentRow in
+            (name: environmentVariable.name, environmentRow: environmentRow)
         }
-        // A secret row with nothing typed keeps its saved secret only under the
-        // same name; anything else needs a value.
-        let previouslySavedSecretNames = Set(existingConnector?.environmentVariables.compactMap { environmentVariable in
-            environmentVariable.value == .keychainSecret ? environmentVariable.name : nil
-        } ?? [])
-        for (variableName, environmentRow) in trimmedRows where environmentRow.isSecret && environmentRow.value.isEmpty {
-            guard environmentRow.hasSavedSecret, previouslySavedSecretNames.contains(variableName) else {
-                return "Enter the secret value of \(variableName)."
-            }
+        let typedSecretVariableNames = Set(trimmedRows.filter { $0.environmentRow.isSecret && !$0.environmentRow.value.isEmpty }.map(\.name))
+        do throws(JobConnectorProblem) {
+            try connector.validateSecretsForSaving(typedSecretVariableNames: typedSecretVariableNames, previouslySavedConnector: existingConnector)
+        } catch {
+            return error.description
         }
+        let previouslySavedSecretNames = Set(existingConnector?.secretVariableNames ?? [])
 
         do throws(ConnectorSecretKeychainWriteError) {
             for (variableName, environmentRow) in trimmedRows where environmentRow.isSecret && !environmentRow.value.isEmpty {

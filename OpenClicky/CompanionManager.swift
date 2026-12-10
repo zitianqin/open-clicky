@@ -1546,7 +1546,9 @@ final class CompanionManager: ObservableObject {
     /// only: Codex chats can't start jobs.
     private func makeJobAbilitiesBlock(forChatAgentKind chatAgentKind: AgentKind, newJobAutonomyLevel: JobAutonomyLevel) -> JobAbilitiesBlock? {
         guard chatAgentKind == .claudeCode else { return nil }
-        let connectorDisplayNames = JobConnector.attachable(connectorsSettings.enabledConnectors, toJobAt: newJobAutonomyLevel).map(\.displayName)
+        // The same filter a new job's connectors go through in `JobCenter`, so the chat
+        // never hears of a connector the job wouldn't get.
+        let connectorDisplayNames = JobConnector.usableForOneJob(JobConnector.attachable(connectorsSettings.enabledConnectors, toJobAt: newJobAutonomyLevel)).usable.map(\.displayName)
         do {
             return try JobAbilitiesBlock(enabledSkillNames: skillsSettings.enabledUsableSkills.map(\.name), connectorDisplayNames: connectorDisplayNames)
         } catch {

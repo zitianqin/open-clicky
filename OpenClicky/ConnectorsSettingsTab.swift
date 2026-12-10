@@ -301,7 +301,7 @@ private struct ConnectorEnvironmentRowEditor: View {
             .font(.system(size: 11))
             .foregroundColor(DS.Colors.textSecondary)
             .pointerCursor()
-            .accessibilityLabel("Secret, kept in the Keychain")
+            .accessibilityLabel("\(environmentRow.name.isEmpty ? "Variable" : environmentRow.name) is secret, kept in the Keychain")
 
             Button(action: remove) {
                 Image(systemName: "minus.circle")

@@ -78,10 +78,17 @@ struct SettingsView: View {
     /// window so the tour isn't hidden behind it.
     let replayOnboarding: () -> Void
 
-    /// Wide enough for the eight tab buttons and their spacing (476 pt, see
-    /// `SettingsTabButton`), and for the longest row (a voice name with its region) to sit
-    /// on one line beside its label.
-    private static let settingsContentWidth: CGFloat = 480
+    /// The narrowest the tab content gets, enough for the longest row (a voice
+    /// name with its region) to sit on one line beside its label. The window is
+    /// wider when the tab bar is: the bar is laid out at its own width and
+    /// measured, so a new or longer tab never overflows.
+    private static let minimumTabContentWidth: CGFloat = 420
+    /// Space around the tab content, and on either side of the tab bar so the
+    /// bar lines up with it.
+    private static let settingsContentPadding: CGFloat = 16
+
+    /// The tab bar's own width, as last laid out; nil until the first layout.
+    @State private var measuredTabBarWidth: CGFloat?
 
     /// Leaves room beside the slider for its Default button within the
     /// content width.
@@ -99,9 +106,9 @@ struct SettingsView: View {
                 .background(DS.Colors.borderSubtle)
 
             selectedSettingsTabContent
-                .padding(16)
+                .padding(Self.settingsContentPadding)
         }
-        .frame(width: Self.settingsContentWidth)
+        .frame(width: max(measuredTabBarWidth ?? 0, Self.minimumTabContentWidth) + 2 * Self.settingsContentPadding)
         // Report the content's own height, so the window re-fits when the
         // tab changes or a hint line appears.
         .fixedSize(horizontal: false, vertical: true)
@@ -121,7 +128,16 @@ struct SettingsView: View {
                 }
             }
         }
+        // Laid out at its own width whatever the window offers, and measured, so
+        // the window's width follows the tabs.
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { geometry in
+            geometry.size.width
+        } action: { tabBarWidth in
+            measuredTabBarWidth = tabBarWidth
+        }
         .frame(maxWidth: .infinity)
+        .padding(.horizontal, Self.settingsContentPadding)
         .padding(.vertical, 10)
     }
 
@@ -1195,10 +1211,8 @@ private struct SettingsTabButton: View {
 
     /// Room for most tab titles at the tab font size ("Routines" and "Shortcut",
     /// 47 pt at 11 pt medium, measured) with 4 pt either side. A longer title
-    /// widens only its own tab, the way the system's settings toolbars do:
-    /// "Connectors" measures 62.2 pt (`NSString.size(withAttributes:)`, 11 pt
-    /// medium), so its tab is 70 pt and all eight with their spacing take
-    /// 7 × 56 + 70 + 7 × 2 = 476 pt of the settings content width.
+    /// widens only its own tab, the way the system's settings toolbars do, and
+    /// the window widens with the bar (`SettingsView.settingsTabBar`).
     private static let minimumTabButtonWidth: CGFloat = 56
     private static let tabTitleHorizontalPadding: CGFloat = 4
     static let tabButtonSpacing: CGFloat = 2
