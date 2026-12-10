@@ -963,9 +963,10 @@ final class CompanionManager: ObservableObject {
 
     private func beginPushToTalkPress() {
         // Push to talk during hands-free dictation ends the dictation and
-        // types it; this press does nothing more (see
-        // `DictationController.endHandsFreeDictationForPushToTalk`).
-        if dictationController.endHandsFreeDictationForPushToTalk() { return }
+        // types it, and this press does nothing more; a dictation tap
+        // waiting for its second tap is thrown away so this press can talk
+        // (see `DictationController.yieldMicrophoneToPushToTalk`).
+        if dictationController.yieldMicrophoneToPushToTalk() { return }
         // A dictation may still be typing its text after its recording ended.
         guard !buddyDictationManager.isDictationInProgress, !dictationController.isDictating else { return }
         isPushToTalkPressInProgress = true

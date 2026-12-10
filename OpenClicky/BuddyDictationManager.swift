@@ -141,6 +141,11 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private var latestRecognizedText = ""
     private var shouldAutomaticallySubmitFinalDraft = false
     private var hasFinishedCurrentDictationSession = false
+    /// Set for hands-free dictation (`keepHeardTextIfRecordingStops`): if
+    /// the microphone stops or recognition fails mid-recording, what was
+    /// heard so far is submitted before the failure is reported, rather
+    /// than thrown away with up to five minutes of words.
+    private var isKeepingHeardTextIfRecordingStops = false
     private var finalizeFallbackWorkItem: DispatchWorkItem?
     private var pendingStartRequestIdentifier = UUID()
     private var activePermissionRequestTask: Task<Bool, Never>?
@@ -215,6 +220,29 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             deadline: .now() + Self.finalTranscriptFallbackDelaySeconds,
             execute: fallbackWorkItem
         )
+    }
+
+    /// From now until the recording ends, a microphone stopping or a
+    /// recognition error mid-recording submits what was heard so far (as the
+    /// final-transcript fallback does), then reports the failure. Hands-free
+    /// dictation asks for this once it is confirmed: a hold's failure waits
+    /// for the release and is short, but hands-free can run for minutes.
+    func keepHeardTextIfRecordingStops() {
+        isKeepingHeardTextIfRecordingStops = true
+    }
+
+    /// When `keepHeardTextIfRecordingStops` was asked for and something was
+    /// heard: submits it, then reports `dictationFailure`. Returns whether it
+    /// did, so the caller cancels and reports as usual otherwise.
+    private func submitHeardTextThenReportFailureIfKept(_ dictationFailure: DictationStartFailure) -> Bool {
+        guard isKeepingHeardTextIfRecordingStops,
+              !latestRecognizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        let reportDictationFailure = draftCallbacks?.reportDictationFailure
+        finishCurrentDictationSessionIfNeeded(shouldSubmitFinalDraft: true)
+        reportDictationFailure?(dictationFailure)
+        return true
     }
 
     func cancelCurrentDictation(preserveDraftText: Bool = true) {
@@ -461,6 +489,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         guard wasRecording else { return }
 
         print("❌ BuddyDictationManager: the microphone stopped mid-recording after an audio configuration change")
+        if submitHeardTextThenReportFailureIfKept(.audioCaptureFailed) { return }
         cancelCurrentDictation(preserveDraftText: false)
         reportDictationFailure?(.audioCaptureFailed)
     }
@@ -616,6 +645,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             // the user, so it's reported like a microphone that went away.
             // After the release with nothing heard there's nothing to say.
             let wasRecording = isRecordingFromKeyboardShortcut
+            if wasRecording && submitHeardTextThenReportFailureIfKept(.speechRecognitionFailed) { return }
             let currentDraftCallbacks = draftCallbacks
             cancelCurrentDictation(preserveDraftText: false)
             if wasRecording {
@@ -684,6 +714,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         latestRecognizedText = ""
         shouldAutomaticallySubmitFinalDraft = false
         hasFinishedCurrentDictationSession = false
+        isKeepingHeardTextIfRecordingStops = false
         isPreparingToRecord = false
         isRecordingFromKeyboardShortcut = false
         isFinalizingTranscript = false
