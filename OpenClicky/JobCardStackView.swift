@@ -374,7 +374,8 @@ struct JobCardView: View {
     // MARK: - Refusals
 
     /// What the latest turn was refused (outside the job folder, denied by
-    /// the user, or denied unasked under "Deny and carry on"), in any state:
+    /// the user, or a stray request denied unasked under "Deny and carry on",
+    /// whose jobs have no web tools at all), in any state:
     /// the count, then each action and its target, escaped by the package so
     /// a hidden character can't fake a host or path. Its own disclosure
     /// rather than inside Details, since a failed, stopped or running card
@@ -393,10 +394,6 @@ struct JobCardView: View {
             if isRefusalsExpanded {
                 JobCardCappedScrollView {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("The job wasn't allowed to do these, so they weren't done.")
-                            .font(.system(size: 11))
-                            .foregroundColor(DS.Colors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
                         ForEach(Array(refusals.refusedActionTexts.enumerated()), id: \.offset) { _, refusedActionText in
                             refusedActionRow(refusedActionText: refusedActionText)
                         }
