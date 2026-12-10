@@ -9,7 +9,7 @@ struct JobsAgentReplyParserTests {
     // Feeds the reply in `deltas` and returns everything spoken, plus how it ended.
     private func parse(_ deltas: [String]) -> (spokenSentences: [String], ending: AgentReplyEnding) {
         var replyParser = AgentReplyStreamParser(jobShortIDsInRecallBlock: [recalledJobShortID])
-        let streamedSentences = deltas.flatMap { replyParser.appendStreamedText($0) }
+        let streamedSentences = deltas.flatMap { replyParser.appendStreamedText($0).spokenSentences }
         let ending = replyParser.finishStream()
         return (streamedSentences + ending.remainingSentences, ending)
     }
@@ -56,7 +56,7 @@ struct JobsAgentReplyParserTests {
 
         let noBracketReply = parse(["Sure. It's on the left"])
         #expect(noBracketReply.spokenSentences == ["Sure.", "It's on the left"])
-        #expect(noBracketReply.ending == AgentReplyEnding(remainingSentences: ["It's on the left"], pointTarget: nil, jobDirective: nil))
+        #expect(noBracketReply.ending == AgentReplyEnding(remainingSentences: ["It's on the left"], displayableRemainder: "", pointTarget: nil, suggestedNextSteps: [], jobDirective: nil))
     }
 
     @Test func titlesEscapeClosingBracketsAndColons() {
@@ -118,7 +118,9 @@ struct JobsAgentReplyParserTests {
         #expect(pointingReply.spokenSentences == ["that's over on your other monitor."])
         #expect(pointingReply.ending == AgentReplyEnding(
             remainingSentences: [],
+            displayableRemainder: "",
             pointTarget: AgentPointTarget(pixelX: 400, pixelY: 300, elementLabel: "terminal", screenNumber: 2),
+            suggestedNextSteps: [],
             jobDirective: nil
         ))
 
