@@ -83,11 +83,7 @@ struct ContextSettingsTab: View {
     @ViewBuilder
     private var calendarAccessRows: some View {
         if let accessStatusLine {
-            Text(accessStatusLine)
-                .font(.system(size: 10))
-                .foregroundColor(calendarAccessState.isRequestingCalendarAccess ? DS.Colors.textTertiary : DS.Colors.warning)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, SettingsRowLayout.hintLeadingInset)
+            SettingsHintText(text: accessStatusLine, isFailure: !calendarAccessState.isRequestingCalendarAccess)
         }
         if let accessFixLink {
             PanelLinkButton(title: accessFixLink.title, color: DS.Colors.blue400, action: accessFixLink.action)

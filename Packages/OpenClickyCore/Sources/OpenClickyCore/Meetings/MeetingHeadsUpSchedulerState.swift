@@ -105,9 +105,10 @@ public struct MeetingHeadsUpSchedulerState: Hashable, Sendable {
         if case .accessNotGranted = fetchOutcome {
             effects = changeActivity { $0.hasFullAccess = false }
         }
-        // Inactive, no further pass may start, or the coalescer would be left with a plan
-        // in flight that nobody runs, and nothing would ever plan again.
-        if !isActive {
+        // Inactive or asleep, no further pass may start: asleep plans nothing (the wake
+        // plans), and while inactive the coalescer would be left with a plan in flight that
+        // nobody runs, so nothing would ever plan again.
+        if !isActive || isSystemAsleep {
             planPasses.dropWantedPass()
         }
         let startsAnotherPass = planPasses.planFinished()

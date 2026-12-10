@@ -30,7 +30,8 @@ struct PlanPassCoalescer: Hashable, Sendable {
         return requestPlan()
     }
 
-    // Forget a pass asked for while a plan runs: the scheduler stopped planning for good.
+    // Forget a pass asked for while a plan runs: the scheduler isn't planning now (stopped,
+    // or inactive or asleep until something starts it planning again).
     mutating func dropWantedPass() {
         isAnotherPassWanted = false
     }

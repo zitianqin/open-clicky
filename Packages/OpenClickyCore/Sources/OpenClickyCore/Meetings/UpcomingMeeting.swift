@@ -67,7 +67,8 @@ public struct UpcomingMeetingCandidate: Hashable, Sendable {
 
 // Which events get a heads-up (plan D3, without the join-link clause: Join is cut). Every
 // rule must hold, so a field the source can't read and reports as the safe value (no other
-// attendees, the user not taking part, free) means no heads-up rather than a wrong one. Tentative and unanswered
+// attendees, the user not taking part, free) means no heads-up rather than a wrong one.
+// Tentative and unanswered
 // invitations still qualify: the user may well go.
 enum MeetingHeadsUpEligibility {
     static func qualifies(_ candidate: UpcomingMeetingCandidate) -> Bool {

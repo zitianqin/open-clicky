@@ -189,7 +189,10 @@ public final class EventKitCalendarEventSource: CalendarEventSource, @unchecked 
                 endDate: eventKitEvent.endDate,
                 isAllDay: eventKitEvent.isAllDay,
                 location: eventKitEvent.location,
-                hasOtherAttendees: eventKitEvent.attendees?.contains { !$0.isCurrentUser } ?? false,
+                // The organiser counts too: a server may list a colleague's 1:1 invite with
+                // only the user in `attendees` and the colleague as `organizer`.
+                hasOtherAttendees: (eventKitEvent.attendees?.contains { !$0.isCurrentUser } ?? false)
+                    || (eventKitEvent.organizer.map { !$0.isCurrentUser } ?? false),
                 isUserTakingPart: (eventKitEvent.attendees?.contains { $0.isCurrentUser } ?? false)
                     || (eventKitEvent.organizer?.isCurrentUser ?? false),
                 isFree: eventKitEvent.availability == .free,

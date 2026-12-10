@@ -73,6 +73,16 @@ struct MeetingHeadsUpSchedulerStateTests {
         #expect(Self.heardHeadsUps(Self.fetched([Fixtures.meeting()], into: &schedulerState, at: wakeNow)) == [["Design review"]])
     }
 
+    // A change while a plan runs, then sleep before it finishes: no second pass starts
+    // asleep, and the wake plans.
+    @Test func aPassWantedBeforeSleepWaitsForTheWake() {
+        var schedulerState = Self.activeState()
+        #expect(schedulerState.handle(.calendarChanged).isEmpty)
+        #expect(schedulerState.handle(.systemWillSleep).isEmpty)
+        #expect(!Self.fetched([], into: &schedulerState, at: Self.headsUpMoment).contains(.plan))
+        #expect(schedulerState.handle(.systemDidWake) == [.plan])
+    }
+
     // A burst of `.EKEventStoreChanged` while a plan runs becomes one more pass.
     @Test func changesWhileAPlanRunsBecomeOneMorePass() {
         var schedulerState = Self.activeState()
