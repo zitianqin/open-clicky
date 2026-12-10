@@ -34,14 +34,18 @@ enum AgentSessionSystemPrompt {
         guard !recentExchanges.isEmpty else {
             return baseSystemPrompt
         }
-        // Key order as declared: the user's words, then the answer.
-        let exchangeEncoder = JSONEncoder()
+        // The object is written by hand so the user's words always come before the answer:
+        // JSONEncoder doesn't promise any key order on Apple platforms (it varied from run to
+        // run). Each value is still a JSON string from the encoder, so escaping is unchanged.
+        let stringEncoder = JSONEncoder()
+        func jsonStringLiteral(_ text: String) throws -> String {
+            String(decoding: try stringEncoder.encode(text), as: UTF8.self)
+        }
         let quotedExchangeLines = try recentExchanges.map { exchange in
-            let quotedExchange = QuotedExchange(
-                user: exchange.userText,
-                assistant: rememberedAnswerText(of: exchange.assistantText)
-            )
-            return UntrustedTextQuoting.neutralisingFenceAndLineBreaks(in: String(decoding: try exchangeEncoder.encode(quotedExchange), as: UTF8.self))
+            let userLiteral = try jsonStringLiteral(exchange.userText)
+            let assistantLiteral = try jsonStringLiteral(rememberedAnswerText(of: exchange.assistantText))
+            let quotedExchangeObject = "{\"user\":\(userLiteral),\"assistant\":\(assistantLiteral)}"
+            return UntrustedTextQuoting.neutralisingFenceAndLineBreaks(in: quotedExchangeObject)
         }
         return """
         \(baseSystemPrompt)
