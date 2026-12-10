@@ -284,12 +284,31 @@ public actor DocumentTextExtractionCache {
         return await Self.result(of: read, waitingAtMost: maximumWait)
     }
 
+    // Reads run here, never on Swift's cooperative pool: they block (an `open` waits for
+    // as long as a folder-consent dialog is up, spike R4; a damaged file can hang a
+    // parse), and the pool has one thread per core, so a few stuck reads there would stall
+    // every actor. Two at a time: one file stuck behind a dialog or a hung parse still
+    // leaves a lane for the document the user switches to, while more lanes would only let
+    // more stuck reads hold threads. Each file has at most one read (`readsInProgress`).
+    static let maximumConcurrentReadCount = 2
+    private static let readQueue: OperationQueue = {
+        let readQueue = OperationQueue()
+        readQueue.name = "OpenClicky document text extraction"
+        readQueue.maxConcurrentOperationCount = maximumConcurrentReadCount
+        readQueue.qualityOfService = .userInitiated
+        return readQueue
+    }()
+
     private func startRead(of documentReference: FocusedDocumentReference, cacheKey: CacheKey) -> Task<ExtractionResult, Never> {
         let extraction = self.extraction
-        // Detached: the parse is synchronous and may be slow, and belongs to no caller.
-        let read = Task.detached(priority: .userInitiated) { () -> ExtractionResult in
-            let result = Result { () throws(DocumentTextExtractionFailure) in try extraction(documentReference) }
-            await self.readFinished(cacheKey: cacheKey, result: result)
+        // Isolated to this actor, so it waits on the queue without holding a thread.
+        let read = Task { () -> ExtractionResult in
+            let result = await withCheckedContinuation { (continuation: CheckedContinuation<ExtractionResult, Never>) in
+                Self.readQueue.addOperation {
+                    continuation.resume(returning: Result { () throws(DocumentTextExtractionFailure) in try extraction(documentReference) })
+                }
+            }
+            self.readFinished(cacheKey: cacheKey, result: result)
             return result
         }
         readsInProgress[cacheKey] = read

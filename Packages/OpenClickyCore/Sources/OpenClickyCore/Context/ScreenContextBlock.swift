@@ -97,6 +97,9 @@ public struct ScreenContextBlock: Hashable, Sendable {
     static let maximumSelectedTextUnicodeScalarCount = 4_000
     // The labels and values of a circled chart or form; the crop image carries the rest.
     static let maximumCircledAreaTextUnicodeScalarCount = 3_000
+    // A circled chart or form holds tens of elements, one text each; past this many the
+    // rest are left out, so a huge list of empty texts can't make the loop run on.
+    static let maximumCircledAreaTextCount = 200
     // App names are short; window titles carry a page or file name, sometimes a path.
     static let maximumApplicationNameUnicodeScalarCount = 100
     static let maximumWindowTitleUnicodeScalarCount = 300
@@ -239,14 +242,19 @@ public struct ScreenContextBlock: Hashable, Sendable {
 
     // The texts in order until their total reaches the cap; the one that crosses it is cut,
     // the rest left out. Empty texts (or texts empty once tags are removed) are dropped; a
-    // text left out for hiding nested tags is dropped and the list marked truncated.
+    // text left out for hiding nested tags is dropped and the list marked truncated. The
+    // work is bounded too: at most `maximumCircledAreaTextCount` texts, and every text
+    // scanned counts against a scanning budget of the cap times the pre-cut multiple (what
+    // one text at the cap may cost), whether or not anything of it is kept.
     static func cappedTexts(_ untrustedTexts: [String], maximumTotalUnicodeScalarCount: Int) -> (texts: [String], isTruncated: Bool) {
         var keptTexts: [String] = []
-        var isTruncated = false
+        var isTruncated = untrustedTexts.count > maximumCircledAreaTextCount
         var remainingUnicodeScalarCount = maximumTotalUnicodeScalarCount
-        for untrustedText in untrustedTexts {
-            guard remainingUnicodeScalarCount > 0 else { return (keptTexts, true) }
-            let quotedPart = UntrustedTextQuoting.quotedPart(untrustedText, maximumUnicodeScalarCount: remainingUnicodeScalarCount)
+        var remainingScannedUnicodeScalarCount = maximumTotalUnicodeScalarCount * UntrustedTextQuoting.preCutMultipleOfCap
+        for untrustedText in untrustedTexts.prefix(maximumCircledAreaTextCount) {
+            guard remainingUnicodeScalarCount > 0, remainingScannedUnicodeScalarCount > 0 else { return (keptTexts, true) }
+            let quotedPart = UntrustedTextQuoting.quotedPart(untrustedText, maximumUnicodeScalarCount: min(remainingUnicodeScalarCount, remainingScannedUnicodeScalarCount))
+            remainingScannedUnicodeScalarCount -= max(quotedPart.scannedUnicodeScalarCount, 1)
             if quotedPart.isLeftOut {
                 isTruncated = true
                 continue

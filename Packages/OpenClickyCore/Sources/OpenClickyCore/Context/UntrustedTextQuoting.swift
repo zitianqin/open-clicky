@@ -44,14 +44,17 @@ enum UntrustedTextQuoting {
     }
 
     // A part capped at `maximumUnicodeScalarCount` (whole characters only, so a single
-    // character made of thousands of combining marks counts at its real size), with tags
-    // removed and invisible characters shown. Tags are removed before the final cap, so a
-    // tag cut by the cap can't survive in part; one cut by the pre-cut is still removed,
-    // since an unclosed tag is removed up to its line's end.
+    // character made of thousands of combining marks counts at its real size), with
+    // invisible characters shown and tags removed, in that order: escaping afterwards
+    // could turn a tag the removal didn't see into a plain one ("[NEXT:" then U+E0020
+    // becomes "[NEXT:\u{E0020}"). Tags are removed before the final cap, so a tag cut by
+    // the cap can't survive in part; one cut by the pre-cut is still removed, since an
+    // unclosed tag is removed up to its line's end.
     static func quotedPart(_ untrustedText: String, maximumUnicodeScalarCount: Int) -> QuotedPart {
         let preCut = wholeCharacterPrefix(of: untrustedText, maximumUnicodeScalarCount: maximumUnicodeScalarCount * preCutMultipleOfCap)
-        let scannedUnicodeScalarCount = preCut.text.unicodeScalars.count
-        let tagRemoval = JobRecallBlock.removingDirectiveTags(from: preCut.text, maximumPassCount: maximumDirectiveTagRemovalPassCount)
+        let shownText = JobApprovalCardText.showingInvisibleScalars(in: preCut.text, keeping: keptInvisibleScalars)
+        let scannedUnicodeScalarCount = shownText.unicodeScalars.count
+        let tagRemoval = JobRecallBlock.removingDirectiveTags(from: shownText, maximumPassCount: maximumDirectiveTagRemovalPassCount)
         guard let textWithoutTags = tagRemoval.remainingText else {
             return QuotedPart(
                 text: "",
@@ -61,8 +64,7 @@ enum UntrustedTextQuoting {
                 directiveTagRemovalPassCount: tagRemoval.removalPassCount
             )
         }
-        let shownText = JobApprovalCardText.showingInvisibleScalars(in: textWithoutTags, keeping: keptInvisibleScalars)
-        let finalCut = wholeCharacterPrefix(of: shownText, maximumUnicodeScalarCount: maximumUnicodeScalarCount)
+        let finalCut = wholeCharacterPrefix(of: textWithoutTags, maximumUnicodeScalarCount: maximumUnicodeScalarCount)
         return QuotedPart(
             text: finalCut.text,
             isTruncated: preCut.isTruncated || finalCut.isTruncated,

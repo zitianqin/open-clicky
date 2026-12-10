@@ -226,4 +226,21 @@ final class DocumentReadingTests {
         #expect(documentReference.readability == .notRead(.tooLarge))
         #expect(documentReference.byteCount == Int64(FocusedDocumentReference.maximumReadableDocumentByteCount + 1))
     }
+
+    // More stuck reads than the machine has cores (each blocked as an `open` waiting on a
+    // consent dialog would be) still leave Swift's concurrency running: every caller gets
+    // its deadline, because reads wait on their own queue, not the cooperative pool.
+    @Test func stuckReadsDontStallTheCooperativePool() async throws {
+        let parsesMayFinish = DispatchSemaphore(value: 0)
+        let extractionCache = DocumentTextExtractionCache(extraction: { _ throws(DocumentTextExtractionFailure) in
+            parsesMayFinish.wait()
+            return DocumentExcerpt(text: "late", isTruncated: false, pageCount: nil)
+        })
+        let stuckFileCount = ProcessInfo.processInfo.activeProcessorCount + 2
+        for fileNumber in 0..<stuckFileCount {
+            let documentReference = try reference(write("file \(fileNumber)", named: "stuck-\(fileNumber).txt"))
+            #expect(await extractionCache.excerpt(of: documentReference, waitingAtMost: .milliseconds(20)) == nil)
+        }
+        for _ in 0..<stuckFileCount { parsesMayFinish.signal() }
+    }
 }
