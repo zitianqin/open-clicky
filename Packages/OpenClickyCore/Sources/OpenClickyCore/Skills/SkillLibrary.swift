@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 
@@ -37,6 +38,10 @@ public enum SkillLibraryProblemReason: Error, Hashable, Sendable, CustomStringCo
     case nameConflict(name: String)
     case unreadableProvider(detail: String)
     case unreadableLibraryFolder(detail: String)
+    // The user's skills folder (or a folder OpenClicky would create on the way to it) is
+    // a link: reading through it would take skills from wherever it points, so it is
+    // refused rather than followed.
+    case userSkillsFolderIsLink
 
     public var description: String {
         switch self {
@@ -52,6 +57,8 @@ public enum SkillLibraryProblemReason: Error, Hashable, Sendable, CustomStringCo
             return "Couldn't read the bundled skills' \(SkillLibrary.providerSourceFileName): \(detail)"
         case .unreadableLibraryFolder(let detail):
             return "Couldn't read the skills folder: \(detail)"
+        case .userSkillsFolderIsLink:
+            return "The skills folder is a link; OpenClicky only uses a real folder"
         }
     }
 }
@@ -93,8 +100,14 @@ public struct SkillLibrary: Hashable, Sendable {
     // The user's own skills, beside the job records in Application Support and, like them,
     // outside every folder a job may write. The one place this path is spelled: the app
     // and the Settings tab read it here. Not created until something needs it.
-    public static let userSkillsFolderURL = URL.applicationSupportDirectory
-        .appending(path: "OpenClicky/Skills", directoryHint: .isDirectory)
+    public static let userSkillsFolderURL = userSkillsFolderRelativePathComponents.reduce(userSkillsFolderBaseURL) { partialURL, pathComponent in
+        partialURL.appending(path: pathComponent, directoryHint: .isDirectory)
+    }
+    // The system's folder the user's skills folder is made in, which OpenClicky doesn't
+    // own, and the folders OpenClicky makes inside it, which `createUserSkillsFolder`
+    // creates without following links.
+    static let userSkillsFolderBaseURL = URL.applicationSupportDirectory
+    static let userSkillsFolderRelativePathComponents = ["OpenClicky", "Skills"]
 
     // The folders no job folder may hold (`JobCenter`'s `skillsFolderURLs`), or a job
     // could rewrite the skills later jobs copy.
@@ -155,10 +168,17 @@ public struct SkillLibrary: Hashable, Sendable {
                 }
             }
         }
-        if FileManager.default.fileExists(atPath: userSkillsFolderURL.path) {
-            for skillFolderURL in subfolders(of: userSkillsFolderURL, problems: &problems) {
-                readSkill(in: skillFolderURL, source: .user, into: &candidateSkills, problems: &problems)
+        var userSkillsFolderStatus = stat()
+        if lstat(userSkillsFolderURL.path, &userSkillsFolderStatus) == 0 {
+            if userSkillsFolderStatus.st_mode & S_IFMT == S_IFLNK {
+                problems.append(SkillLibraryProblem(folderURL: userSkillsFolderURL, reason: .userSkillsFolderIsLink))
+            } else {
+                for skillFolderURL in subfolders(of: userSkillsFolderURL, problems: &problems) {
+                    readSkill(in: skillFolderURL, source: .user, into: &candidateSkills, problems: &problems)
+                }
             }
+        } else if errno != ENOENT {
+            problems.append(SkillLibraryProblem(folderURL: userSkillsFolderURL, reason: .unreadableLibraryFolder(detail: String(cString: strerror(errno)))))
         }
 
         let skillCountsByName = Dictionary(candidateSkills.map { ($0.name, 1) }, uniquingKeysWith: +)
@@ -174,6 +194,43 @@ public struct SkillLibrary: Hashable, Sendable {
             skills: skills.sorted { $0.name < $1.name },
             problems: problems.sorted { $0.folderURL.path < $1.folderURL.path }
         )
+    }
+
+    // Settings › Skills › Open: makes the user's skills folder if it isn't there, one
+    // folder at a time from `baseFolderURL` (followed normally: it's the system's), each
+    // made with `mkdirat` and opened with `O_NOFOLLOW`, so a link anywhere on the way
+    // (`userSkillsFolderIsLink`) stops it with nothing made through the link. A folder
+    // already there is used as it is.
+    public static func createUserSkillsFolder() throws(SkillLibraryProblemReason) {
+        try createFolder(at: userSkillsFolderRelativePathComponents, in: userSkillsFolderBaseURL)
+    }
+
+    static func createFolder(at relativePathComponents: [String], in baseFolderURL: URL) throws(SkillLibraryProblemReason) {
+        // The permissions `mkdir` gives a user's folder (before the umask).
+        let newFolderPermissions: mode_t = 0o755
+        var currentFolderDescriptor = open(baseFolderURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard currentFolderDescriptor >= 0 else {
+            throw .unreadableLibraryFolder(detail: String(cString: strerror(errno)))
+        }
+        defer { close(currentFolderDescriptor) }
+        for pathComponent in relativePathComponents {
+            if mkdirat(currentFolderDescriptor, pathComponent, newFolderPermissions) != 0 && errno != EEXIST {
+                throw .unreadableLibraryFolder(detail: String(cString: strerror(errno)))
+            }
+            let childFolderDescriptor = openat(currentFolderDescriptor, pathComponent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard childFolderDescriptor >= 0 else {
+                // With O_DIRECTORY, O_NOFOLLOW on a link fails with ENOTDIR on macOS
+                // (measured), not ELOOP, so the item is looked at to say which it was.
+                let openFailureDetail = String(cString: strerror(errno))
+                var childStatus = stat()
+                if fstatat(currentFolderDescriptor, pathComponent, &childStatus, AT_SYMLINK_NOFOLLOW) == 0, childStatus.st_mode & S_IFMT == S_IFLNK {
+                    throw .userSkillsFolderIsLink
+                }
+                throw .unreadableLibraryFolder(detail: openFailureDetail)
+            }
+            close(currentFolderDescriptor)
+            currentFolderDescriptor = childFolderDescriptor
+        }
     }
 
     // The usable skills whose names are in `enabledSkillNames`, sorted by name. A name

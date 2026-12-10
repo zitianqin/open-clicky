@@ -103,15 +103,18 @@ final class SkillsSettings: ObservableObject {
     }
 
     /// Settings › Skills › Open skills folder: creates the user's skills
-    /// folder if it isn't there yet, then shows it in Finder.
+    /// folder if it isn't there yet, without following links
+    /// (`SkillLibrary.createUserSkillsFolder`), then shows it in Finder. A
+    /// linked folder shows the same reason as its row in the list and
+    /// nothing is created.
     func openUserSkillsFolder() {
         openSkillsFolderFailureDescription = nil
         let userSkillsFolderURL = SkillLibrary.userSkillsFolderURL
-        do {
-            try FileManager.default.createDirectory(at: userSkillsFolderURL, withIntermediateDirectories: true)
+        do throws(SkillLibraryProblemReason) {
+            try SkillLibrary.createUserSkillsFolder()
         } catch {
-            Self.logger.error("Couldn't create the skills folder: \(error.localizedDescription, privacy: .private)")
-            openSkillsFolderFailureDescription = "Couldn't create the skills folder: \(error.localizedDescription)"
+            Self.logger.error("Couldn't open the skills folder: \(error.description, privacy: .private)")
+            openSkillsFolderFailureDescription = error.description
             return
         }
         if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: userSkillsFolderURL.path) {
