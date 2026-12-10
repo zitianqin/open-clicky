@@ -165,8 +165,9 @@ enum ClaudeJobLaunchArguments {
     // `--max-budget-usd` for a routine run that has a spend limit, else nothing. The CLI
     // checks it after each request to the model, so a turn can go over by one request,
     // and ends the turn with `ClaudeJobTurnResult.spendLimitReachedSubtype` (FINDINGS §29).
-    // Passed on every turn of the run's job, so a Resume or follow-up runs under the same
-    // limit (each turn is its own process).
+    // Passed on every turn of the run's job, and each turn is its own process with a
+    // fresh budget (measured: a `--resume` isn't charged for the session's earlier turns,
+    // FINDINGS §29), so the limit is per turn.
     static func spendLimitArguments(for jobRecord: JobRecord) -> [String] {
         guard let spendLimit = jobRecord.routineRun?.spendLimit else { return [] }
         return ["--max-budget-usd", spendLimit.commandLineValue]

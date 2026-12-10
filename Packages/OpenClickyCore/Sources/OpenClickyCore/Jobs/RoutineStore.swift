@@ -250,12 +250,12 @@ public actor RoutineStore {
     @discardableResult
     public func apply(_ routineChange: RoutineChange, at changeDate: Date) throws(RoutineStoreError) -> RoutineRecord? {
         switch routineChange {
-        case .create(let title, let brief, let schedule, let autonomyLevel, let spendLimitPerRunUSD, let activation):
-            let newRoutineRecord = RoutineRecord(id: makeNewRoutineID(), title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, spendLimitPerRunUSD: spendLimitPerRunUSD, activation: activation, createdAt: changeDate)
+        case .create(let title, let brief, let schedule, let autonomyLevel, let spendLimitPerTurnUSD, let activation):
+            let newRoutineRecord = RoutineRecord(id: makeNewRoutineID(), title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, spendLimitPerTurnUSD: spendLimitPerTurnUSD, activation: activation, createdAt: changeDate)
             try create(newRoutineRecord)
             return newRoutineRecord
-        case .edit(let routineID, let title, let brief, let schedule, let autonomyLevel, let spendLimitPerRunUSD):
-            return try update(routineID, at: changeDate) { $0.edit(title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, spendLimitPerRunUSD: spendLimitPerRunUSD, at: changeDate) }
+        case .edit(let routineID, let title, let brief, let schedule, let autonomyLevel, let spendLimitPerTurnUSD):
+            return try update(routineID, at: changeDate) { $0.edit(title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, spendLimitPerTurnUSD: spendLimitPerTurnUSD, at: changeDate) }
         case .turnOn(let routineID):
             return try update(routineID, at: changeDate) { $0.turnOn(at: changeDate) }
         case .pauseByUser(let routineID):

@@ -150,6 +150,12 @@ struct JobStoreTests {
         routineRunObject["spendLimit"] = 0
         recordObject["routineRun"] = routineRunObject
         #expect(throws: (any Error).self) { try JobStore.decodeRecord(from: try JSONSerialization.data(withJSONObject: recordObject)) }
+
+        // A routine-only level on a job that isn't a routine's run.
+        recordObject.removeValue(forKey: "routineRun")
+        #expect(throws: DecodingError.self) { try JobStore.decodeRecord(from: try JSONSerialization.data(withJSONObject: recordObject)) }
+        recordObject["autonomyLevel"] = JobAutonomyLevel.denyAndCarryOn.rawValue
+        #expect(try JobStore.decodeRecord(from: try JSONSerialization.data(withJSONObject: recordObject)).routineRun == nil)
     }
 
     // The refusals are the latest turn's: a new turn starting clears the last one's.

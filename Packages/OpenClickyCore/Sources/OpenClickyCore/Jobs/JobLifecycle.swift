@@ -81,8 +81,10 @@ public enum JobFailureReason: Codable, Hashable, Sendable, CustomStringConvertib
     // The agent no longer has the job's conversation (Claude Code removes old sessions).
     // The runner forgets it, so a follow-up starts a new conversation from the brief.
     case agentConversationNotFound
-    // The turn reached its routine run's spend limit (`JobSpendLimit`) and Claude Code
-    // stopped it. Resumable: Resume or a follow-up runs another turn under the same limit.
+    // The turn reached its routine run's per-turn spend limit (`JobSpendLimit`) and Claude
+    // Code stopped it. Resumable from the card: each Resume is a new process with a fresh
+    // limit (FINDINGS §29), so it spends up to the limit again. Chat follow-ups are
+    // refused (`JobDirectiveRouting`): only the user, from the card, may spend more.
     // Counts toward a routine's failure streak like any failure, so a routine whose
     // limit is too low for its work pauses instead of failing every run.
     case reachedSpendLimit
@@ -114,7 +116,7 @@ public enum JobFailureReason: Codable, Hashable, Sendable, CustomStringConvertib
             return "The agent no longer has this job's conversation. A follow-up starts a new one from the brief."
         case .reachedSpendLimit:
             // Claude Code checks the limit after each request (FINDINGS §29).
-            return "It reached its spending limit. The limit is checked after each request, so it can go slightly over."
+            return "It reached its spending limit for one turn. The limit is checked after each request, so it can go slightly over. Each Resume gets a fresh limit."
         case .recordSaveFailed(let detail):
             return "OpenClicky couldn't save this job: \(detail)"
         case .workspaceFolderMissing(let path):

@@ -423,6 +423,12 @@ extension JobRecord {
         routineRun = try container.decodeIfPresent(JobRoutineRun.self, forKey: .routineRun)
         // Added with skills. Records from before them had none.
         attachedSkills = try container.decodeIfPresent([JobAttachedSkill].self, forKey: .attachedSkills) ?? []
+        // Only a routine's run may hold a routine-only level (`JobCenter.startNewJob`
+        // refuses any other). A record that does anyway was edited or written wrongly, so
+        // it is unreadable rather than run with a grant nobody set up.
+        if autonomyLevel.isRoutineOnly, routineRun == nil {
+            throw DecodingError.dataCorruptedError(forKey: .autonomyLevel, in: container, debugDescription: "Autonomy level \(autonomyLevel.rawValue) is only for routine runs, and this job isn't one")
+        }
         lifecycleState = try container.decode(JobLifecycleState.self, forKey: .lifecycleState)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)

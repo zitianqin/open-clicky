@@ -752,7 +752,7 @@ public actor JobCenter {
         guard currentRoutineRecord.runsTheSameWork(as: routineRecord) else {
             return .refused(.routineChangedWhileStarting)
         }
-        let routineRun = JobRoutineRun(routineID: routineID, occurrence: occurrence, spendLimit: routineRecord.spendLimitPerRunUSD)
+        let routineRun = JobRoutineRun(routineID: routineID, occurrence: occurrence, spendLimit: routineRecord.spendLimitPerTurnUSD)
         switch await startNewJob(jobID: jobID, title: routineRecord.title, brief: routineRecord.brief, modelIdentifier: modelIdentifier, autonomyLevel: routineRecord.autonomyLevel, skills: skills, routineRun: routineRun) {
         case .started:
             return .started(jobID)

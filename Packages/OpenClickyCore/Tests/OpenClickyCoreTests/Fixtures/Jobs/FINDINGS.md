@@ -577,12 +577,24 @@ No fixture (the spike ran with the probe argv); `ClaudeJobSessionTests` replays 
 - **Checked after each request:** that turn cost $0.00036 (one request), over the cap, so a turn can go over by one
   request. The last request's tool calls still ran (a TaskCreate was made).
 - **Resumable:** `--resume` of the same session with `--max-budget-usd 1` carried on and finished normally.
+- **A resume at the SAME cap gets a fresh budget** (measured after review, with the shipped deny-and-carry-on argv plus
+  `--max-budget-usd 0.001`; scratch transcripts, no fixture). First turn (a new session, asked to make 12 tasks one per
+  message): one request, one TaskCreate, then result `error_max_budget_usd`, `errors` `["Reached maximum budget
+  ($0.001)"]`, `model_usage_since_last_result` costUSD 0.0020665, exit 1. `--resume` with the same `0.001`: 6 requests
+  (TaskList, four TaskCreates, StructuredOutput) before the same error, its own `model_usage_since_last_result` costUSD
+  0.00135696, `total_cost_usd` 0.00342346 (the session's two turns together), `num_turns` 6, exit 1. Had the earlier
+  turn's cost counted, the session was already over the cap and the resume would have stopped after one request. So the
+  cap is per process: per turn, never per run or session. `total_cost_usd` is the session's running total; jobs read
+  `model_usage_since_last_result`.
 
-**Design:** `RoutineRecord.spendLimitPerRunUSD` (a `JobSpendLimit`, more than zero), snapshotted onto each run
+**Design:** `RoutineRecord.spendLimitPerTurnUSD` (a `JobSpendLimit`, more than zero), snapshotted onto each run
 (`JobRoutineRun.spendLimit`) and passed as `--max-budget-usd` on every turn of that run's job; nothing else gets the
-flag. A result with that subtype fails the turn as `reachedSpendLimit`: resumable, counted toward the routine's failure
-streak, and its card and spoken line say it can go slightly over.
+flag. A run is normally one turn (its brief); only the user's Resume adds another. A result with that subtype fails the
+turn as `reachedSpendLimit`: resumable from the card (each Resume gets a fresh limit), refused for chat follow-ups,
+counted toward the routine's failure streak, and its card line says it can go slightly over and that each Resume gets a
+fresh limit.
 
 ## Safety notes from the M6 recordings
 - The fixture run created one session file under `~/.claude/projects/<slug of the scratch job folder>/`; it was deleted.
   The R1 and R2 spikes ran earlier in the scratch folder; their session files are not covered here.
+- The same-cap resume measurement (§29) created one session file under its own scratch slug; it was deleted.
