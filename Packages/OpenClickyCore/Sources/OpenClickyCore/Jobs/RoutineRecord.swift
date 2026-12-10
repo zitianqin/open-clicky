@@ -83,10 +83,67 @@ public struct JobRoutineRun: Codable, Hashable, Sendable {
     // brief interrupted before its answer and resumed is sent again, and that later try
     // replaces the interruption. Nil until a brief turn has finished.
     public internal(set) var briefTurnOutcome: JobOutcome?
+    // When that turn ended, set with `briefTurnOutcome`. With the job's `createdAt` it
+    // bounds the time the brief was being worked on, so the planner can tell a failure
+    // that spanned a system sleep (not counted, see `RoutineRunHistory`). Nil until a
+    // brief turn has finished, and in records saved before it existed.
+    public internal(set) var briefTurnFinishedAt: Date?
 
     public init(routineID: RoutineID, occurrence: Date?) {
         self.routineID = routineID
         self.occurrence = occurrence
         briefTurnOutcome = nil
+        briefTurnFinishedAt = nil
+    }
+}
+
+// A change the user makes to the routines (Settings; S6 adds voice), carried out by
+// `RoutineStore.apply(_:at:)` through `JobCenter.changeRoutines`.
+public enum RoutineChange: Hashable, Sendable {
+    case create(title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, activation: RoutineActivation)
+    case edit(RoutineID, title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel)
+    // Turn on: a routine awaiting confirmation, or a paused one.
+    case turnOn(RoutineID)
+    case pauseByUser(RoutineID)
+    // Its runs are ordinary jobs and are left alone: one still working finishes as it would.
+    case delete(RoutineID)
+}
+
+extension RoutineRecord {
+    // Editing and turning on spend every occurrence up to `changeDate`
+    // (`consumedThrough`), as creating does (`init`), so none of them starts a surprise
+    // catch-up run for a time the user wasn't expecting one. Turning on also restarts the
+    // failure streak, so the failures that paused the routine can't pause it again at once.
+    mutating func edit(title newTitle: String, brief newBrief: String, schedule newSchedule: RoutineSchedule, autonomyLevel newAutonomyLevel: JobAutonomyLevel, at changeDate: Date) {
+        title = newTitle
+        brief = newBrief
+        schedule = newSchedule
+        autonomyLevel = newAutonomyLevel
+        consumedThrough = changeDate
+    }
+
+    mutating func turnOn(at changeDate: Date) {
+        activation = .enabled
+        consumedThrough = changeDate
+        failureStreakResetAt = changeDate
+    }
+
+    // Carries out a planner decision that spends occurrences, on the record as it is when
+    // saved (the plan was made a moment earlier, and the user may have edited or turned
+    // the routine on since, spending more): it only moves `consumedThrough` forward,
+    // except to correct a clock that was put back, which only moves it back.
+    mutating func spendOccurrences(through consumedOccurrence: Date, because consumption: RoutineOccurrenceConsumption) {
+        switch consumption {
+        case .missed, .skippedWhileRunUnfinished:
+            consumedThrough = max(consumedThrough, consumedOccurrence)
+        case .clockMovedBack:
+            consumedThrough = min(consumedThrough, consumedOccurrence)
+        }
+    }
+
+    // Carries out a planner pause, unless the user paused or turned it off meanwhile.
+    mutating func pauseAfterConsecutiveFailedRuns(count consecutiveFailedRunCount: Int) {
+        guard activation == .enabled else { return }
+        activation = .paused(reason: .afterConsecutiveFailedRuns(count: consecutiveFailedRunCount))
     }
 }

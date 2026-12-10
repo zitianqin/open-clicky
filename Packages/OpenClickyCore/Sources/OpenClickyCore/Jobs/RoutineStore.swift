@@ -11,6 +11,17 @@ public enum RoutineStoreError: Error, Hashable, Sendable, CustomStringConvertibl
     case routineAlreadyExists(RoutineID)
     case unknownRoutine(RoutineID)
 
+    // routines.json couldn't be read or written, rather than a change naming the wrong
+    // routine: `JobCenter` turns routines off for these.
+    public var isFailureOfTheRoutinesFile: Bool {
+        switch self {
+        case .couldNotReadRoutinesFile, .routinesNotLoaded, .saveFailed:
+            return true
+        case .routineAlreadyExists, .unknownRoutine:
+            return false
+        }
+    }
+
     public var description: String {
         switch self {
         case .couldNotReadRoutinesFile(let path, let detail):
@@ -206,6 +217,27 @@ public actor RoutineStore {
         changedRoutinesByRoutineID[routineID] = nil
         try saveAndKeep(changedRoutinesByRoutineID)
         publishChange(.routineRemoved(routineID))
+    }
+
+    // Carries out a change the user made. Returns the routine as saved, or nil once
+    // deleted.
+    @discardableResult
+    public func apply(_ routineChange: RoutineChange, at changeDate: Date) throws(RoutineStoreError) -> RoutineRecord? {
+        switch routineChange {
+        case .create(let title, let brief, let schedule, let autonomyLevel, let activation):
+            let newRoutineRecord = RoutineRecord(id: makeNewRoutineID(), title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, activation: activation, createdAt: changeDate)
+            try create(newRoutineRecord)
+            return newRoutineRecord
+        case .edit(let routineID, let title, let brief, let schedule, let autonomyLevel):
+            return try update(routineID, at: changeDate) { $0.edit(title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, at: changeDate) }
+        case .turnOn(let routineID):
+            return try update(routineID, at: changeDate) { $0.turnOn(at: changeDate) }
+        case .pauseByUser(let routineID):
+            return try update(routineID, at: changeDate) { $0.activation = .paused(reason: .byUser) }
+        case .delete(let routineID):
+            try delete(routineID)
+            return nil
+        }
     }
 
     // MARK: Disk

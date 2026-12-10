@@ -16,6 +16,10 @@ public enum JobCenterEvent: Hashable, Sendable {
     // Stream-only notes from a running job (see `JobSessionUpdate`).
     case activityChanged(JobID, activityLine: String)
     case requestedToolsUnavailable(JobID, toolNames: [String])
+    // The routines' changes, in the order they were made (see `RoutineStore.publishChange`).
+    case routineStoreChanged(RoutineStoreChange)
+    // routines.json couldn't be read or saved: routines are off until the next launch.
+    case routinesTurnedOff(RoutineStoreError)
 }
 
 // What became of a JOB directive.
@@ -43,6 +47,7 @@ public enum JobCenterError: Error, Hashable, Sendable, CustomStringConvertible {
     case jobNotRunning(JobID)
     case store(JobStoreError)
     case session(ClaudeJobSessionError)
+    case routines(RoutineStoreError)
 
     public var description: String {
         switch self {
@@ -54,6 +59,8 @@ public enum JobCenterError: Error, Hashable, Sendable, CustomStringConvertible {
             return storeError.description
         case .session(let sessionError):
             return sessionError.description
+        case .routines(let routineStoreError):
+            return routineStoreError.description
         }
     }
 }
@@ -93,6 +100,7 @@ public actor JobCenter {
     private let eventsContinuation: AsyncStream<JobCenterEvent>.Continuation
 
     let store: JobStore
+    let routineStore: RoutineStore
     private let storeRootDirectoryURL: URL
     private let agentFolderURL: URL
     private let resolveClaudeJobConfiguration: ClaudeJobConfigurationResolver
@@ -110,6 +118,13 @@ public actor JobCenter {
     // The run of each job holding a slot.
     private var activeJobRunsByJobID: [JobID: ActiveJobRun] = [:]
     private var lastReportedIsAnyJobRunning = false
+    // Set once routines.json can't be read or saved. Routines then stay off until the next
+    // launch and no deadline is returned again: a save that failed left `consumedThrough`
+    // where it was, so the same past deadline would fire again at once, in a loop.
+    private var routineStoreFailure: RoutineStoreError?
+    // Routines whose run is being started, claimed before the first suspension, so a call
+    // made meanwhile can't pass the same re-check and start the occurrence twice.
+    private var routineIDsWithRunBeingStarted: Set<RoutineID> = []
 
     private struct ActiveJobRun {
         enum Phase {
@@ -165,6 +180,9 @@ public actor JobCenter {
         // `events` before anything the center sends after it.
         store = JobStore(rootDirectoryURL: storeRootDirectoryURL, agentFolderURL: agentFolderURL) { storeChange in
             eventsContinuation.yield(.storeChanged(storeChange))
+        }
+        routineStore = RoutineStore(rootDirectoryURL: storeRootDirectoryURL) { routineStoreChange in
+            eventsContinuation.yield(.routineStoreChanged(routineStoreChange))
         }
     }
 
@@ -223,6 +241,14 @@ public actor JobCenter {
         // published it); the next launch recovers it again from what is on disk.
         for saveFailure in await store.finishLaunchRecovery(at: .now) {
             Self.logger.error("Recovering a job record failed: \(saveFailure.description, privacy: .private)")
+        }
+
+        // Under the jobs folder lock, like the records. Unreadable: routines are off and the
+        // file is never written over; jobs carry on.
+        do {
+            try await routineStore.loadRoutinesFromDisk()
+        } catch {
+            _ = routineStoreFailed(error)
         }
 
         guard !isQuitting else { return }
@@ -332,7 +358,7 @@ public actor JobCenter {
         return outcome
     }
 
-    private func startNewJob(title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel) async -> JobDirectiveOutcome {
+    private func startNewJob(title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
         let jobID = await store.makeNewJobID()
         let workspace: JobWorkspace
         do {
@@ -340,7 +366,7 @@ public actor JobCenter {
         } catch {
             return .refused(.couldNotStartJob(detail: error.description))
         }
-        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now)
+        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now, routineRun: routineRun)
         do {
             try await store.create(newJobRecord)
         } catch {
@@ -512,6 +538,7 @@ public actor JobCenter {
         guard case .resolvingAgent(isCancelled: false)? = activeJobRunsByJobID[jobID]?.phase else {
             // Cancelled (the store has it): nothing to run.
             finishJobRun(jobID)
+            await pruneRoutineRunsIfRoutineRun(jobID)
             return
         }
         switch configurationResolution {
@@ -551,6 +578,7 @@ public actor JobCenter {
             }
         }
         finishJobRun(jobID)
+        await pruneRoutineRunsIfRoutineRun(jobID)
     }
 
     // The queued job takes its slot and fails at once, with the reason and Resume.
@@ -587,6 +615,153 @@ public actor JobCenter {
         guard isAnyJobRunning != lastReportedIsAnyJobRunning else { return }
         lastReportedIsAnyJobRunning = isAnyJobRunning
         anyJobRunningChanged(isAnyJobRunning)
+    }
+
+    // MARK: Routines
+
+    // Plans every routine at `now` (`RoutineRunPlanner`) and carries the plan out:
+    // starts due runs (each re-checked by `startRoutineRunIfDue`), saves spent
+    // occurrences and pauses broken routines. Returns the plan; the app arms one timer at
+    // its `nextDeadline` and plans again then or when a condition changes. Once a routine
+    // save fails, routines are off and nothing is armed again.
+    public func runDueRoutines(at now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String) async -> RoutineRunPlan {
+        let areJobsAvailable = await availabilityAfterLaunchRecovery() == .available
+        guard routineStoreFailure == nil else { return .nothingArmed }
+        let plan = RoutineRunPlanner.plan(
+            routines: await routineStore.routinesOldestFirst(),
+            jobRecords: await store.recordsMostRecentFirst(),
+            now: now,
+            calendar: calendar,
+            conditions: conditions,
+            areJobsAvailable: areJobsAvailable
+        )
+        for decision in plan.decisions {
+            let routineID = decision.routineID
+            switch decision.action {
+            case .none, .waitForSystemWake, .waitForNetwork:
+                break
+            case .start(let occurrence):
+                let startOutcome = await startRoutineRunIfDue(routineID: routineID, occurrence: occurrence, now: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier)
+                guard case .refused(let refusal) = startOutcome else { break }
+                Self.logger.error("Routine \(routineID.shortID.rawValue, privacy: .public)'s run wasn't started: \(refusal.description, privacy: .private)")
+                // Spent, so a job that can't be created isn't retried at once, in a loop.
+                if case .couldNotCreateJob = refusal {
+                    await saveRoutineChange(routineID, at: now) { $0.spendOccurrences(through: occurrence, because: .missed) }
+                }
+            case .consume(let consumedThrough, let consumption):
+                Self.logger.notice("Routine \(routineID.shortID.rawValue, privacy: .public) spent its occurrences: \(String(describing: consumption), privacy: .public)")
+                await saveRoutineChange(routineID, at: now) { $0.spendOccurrences(through: consumedThrough, because: consumption) }
+            case .pause(let consecutiveFailedRunCount):
+                await saveRoutineChange(routineID, at: now) { $0.pauseAfterConsecutiveFailedRuns(count: consecutiveFailedRunCount) }
+            }
+            guard routineStoreFailure == nil else { return .nothingArmed }
+        }
+        return plan
+    }
+
+    // Starts the run for `occurrence` only if the planner, re-run here on the records as
+    // they are now, still starts exactly it. The routine is claimed before the first
+    // suspension and the run's job record (which spends the occurrence) is saved before
+    // the claim is let go, so each occurrence runs at most once.
+    func startRoutineRunIfDue(routineID: RoutineID, occurrence: Date, now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String) async -> RoutineRunStartOutcome {
+        await startRoutineRun(routineID, occurrence: occurrence, modelIdentifier: modelIdentifier) { routineRecord, jobRecords in
+            let decision = RoutineRunPlanner.decision(for: routineRecord, jobRecords: jobRecords, now: now, calendar: calendar, conditions: conditions)
+            return decision.action == .start(occurrence: occurrence) ? nil : .occurrenceNotDue(occurrence)
+        }
+    }
+
+    // Run now from Settings: spends no occurrence, and runs a paused routine too, but
+    // never one awaiting Turn on or one whose earlier run hasn't finished.
+    public func runRoutineNow(_ routineID: RoutineID, modelIdentifier: String) async -> RoutineRunStartOutcome {
+        await startRoutineRun(routineID, occurrence: nil, modelIdentifier: modelIdentifier) { routineRecord, jobRecords in
+            if routineRecord.activation == .awaitingConfirmation {
+                return .awaitingTurnOn
+            }
+            return RoutineRunHistory.hasUnfinishedRun(ofRoutine: routineID, in: jobRecords) ? .runStillUnfinished : nil
+        }
+    }
+
+    // A new ordinary job with the routine's title, brief and autonomy level, carrying the
+    // routine and occurrence, unless `refusal` (given the routine and every job) says no.
+    private func startRoutineRun(
+        _ routineID: RoutineID,
+        occurrence: Date?,
+        modelIdentifier: String,
+        refusal: (RoutineRecord, [JobRecord]) -> RoutineRunRefusal?
+    ) async -> RoutineRunStartOutcome {
+        guard routineIDsWithRunBeingStarted.insert(routineID).inserted else {
+            return .refused(.runAlreadyBeingStarted)
+        }
+        defer { routineIDsWithRunBeingStarted.remove(routineID) }
+        if case .unavailable(let unavailableReason) = await availabilityAfterLaunchRecovery() {
+            return .refused(.jobsUnavailable(unavailableReason))
+        }
+        if let routineStoreFailure {
+            return .refused(.routinesOff(routineStoreFailure))
+        }
+        guard let routineRecord = await routineStore.routine(for: routineID) else {
+            return .refused(.unknownRoutine(routineID))
+        }
+        if let refusal = refusal(routineRecord, await store.recordsMostRecentFirst()) {
+            return .refused(refusal)
+        }
+        let routineRun = JobRoutineRun(routineID: routineID, occurrence: occurrence)
+        switch await startNewJob(title: routineRecord.title, brief: routineRecord.brief, modelIdentifier: modelIdentifier, autonomyLevel: routineRecord.autonomyLevel, routineRun: routineRun) {
+        case .started(let jobID):
+            return .started(jobID)
+        case let otherOutcome:
+            return .refused(.couldNotCreateJob(detail: String(describing: otherOutcome)))
+        }
+    }
+
+    // Every change the user makes to the routines. Returns the routine as saved, or nil
+    // once deleted.
+    @discardableResult
+    public func changeRoutines(_ routineChange: RoutineChange) async throws(JobCenterError) -> RoutineRecord? {
+        try await requireJobsAvailable()
+        if let routineStoreFailure {
+            throw .routines(routineStoreFailure)
+        }
+        do {
+            return try await routineStore.apply(routineChange, at: .now)
+        } catch {
+            throw routineStoreFailed(error)
+        }
+    }
+
+    private func saveRoutineChange(_ routineID: RoutineID, at changeDate: Date, change: @Sendable (inout RoutineRecord) -> Void) async {
+        do {
+            try await routineStore.update(routineID, at: changeDate, change: change)
+        } catch {
+            _ = routineStoreFailed(error)
+        }
+    }
+
+    // A failure of routines.json itself turns routines off, with its reason, once; a
+    // change naming a routine that doesn't exist (deleted meanwhile) is only refused.
+    private func routineStoreFailed(_ routineStoreError: RoutineStoreError) -> JobCenterError {
+        Self.logger.error("Routine change failed: \(routineStoreError.description, privacy: .private)")
+        if routineStoreError.isFailureOfTheRoutinesFile, routineStoreFailure == nil {
+            routineStoreFailure = routineStoreError
+            eventsContinuation.yield(.routinesTurnedOff(routineStoreError))
+        }
+        return .routines(routineStoreError)
+    }
+
+    // The run-finished hook: once a routine's run has finished its turn, deletes the old
+    // runs `RoutineRunHistory.runsToPrune` picks. The store re-checks each one right
+    // before deleting it, since a Resume or follow-up may have queued it again meanwhile.
+    private func pruneRoutineRunsIfRoutineRun(_ jobID: JobID) async {
+        guard !isQuitting, await store.record(for: jobID)?.routineRun != nil else { return }
+        for prunedJobID in RoutineRunHistory.runsToPrune(from: await store.recordsMostRecentFirst()) {
+            do {
+                if try await !store.deleteRoutineRunIfStillFinished(prunedJobID) {
+                    Self.logger.notice("Routine run \(prunedJobID.shortID.rawValue, privacy: .public) is working again, so it's kept")
+                }
+            } catch {
+                Self.logger.error("Pruning routine run \(prunedJobID.shortID.rawValue, privacy: .public) failed: \(error.description, privacy: .private)")
+            }
+        }
     }
 
     // MARK: Quit

@@ -1,0 +1,285 @@
+import Foundation
+import Testing
+@testable import OpenClickyCore
+
+// `JobCenter` carrying routine runs out. Claude Code is never launched: the resolver
+// either holds a run in the queue until the center shuts down, or fails it at once.
+// Tests wait on the center's events, never on timers.
+struct RoutineRunsJobCenterTests {
+    private let awakeAndOnline = RoutineRunConditions(isSystemAwake: true, isNetworkAvailable: true, systemSleepPeriods: [])
+
+    // Collects the center's job records and whether routines were turned off.
+    private actor EventWatcher {
+        private(set) var recordsByJobID: [JobID: JobRecord] = [:]
+        private(set) var routinesTurnedOffReason: RoutineStoreError?
+        private var waiters: [(isSatisfied: @Sendable ([JobID: JobRecord], RoutineStoreError?) -> Bool, continuation: CheckedContinuation<Void, Never>)] = []
+
+        func collect(from events: AsyncStream<JobCenterEvent>) async {
+            for await event in events {
+                switch event {
+                case .storeChanged(.recordsLoaded(let jobRecords)):
+                    recordsByJobID = Dictionary(uniqueKeysWithValues: jobRecords.map { ($0.id, $0) })
+                case .storeChanged(.recordChanged(let jobRecord)):
+                    recordsByJobID[jobRecord.id] = jobRecord
+                case .storeChanged(.recordRemoved(let jobID)):
+                    recordsByJobID[jobID] = nil
+                case .routinesTurnedOff(let reason):
+                    routinesTurnedOffReason = reason
+                case .availabilityChanged, .recordsFailedToLoad, .activityChanged, .requestedToolsUnavailable, .routineStoreChanged:
+                    break
+                }
+                let satisfiedWaiters = waiters.filter { $0.isSatisfied(recordsByJobID, routinesTurnedOffReason) }
+                waiters.removeAll { $0.isSatisfied(recordsByJobID, routinesTurnedOffReason) }
+                satisfiedWaiters.forEach { $0.continuation.resume() }
+            }
+        }
+
+        func waitUntil(_ isSatisfied: @escaping @Sendable ([JobID: JobRecord], RoutineStoreError?) -> Bool) async {
+            if isSatisfied(recordsByJobID, routinesTurnedOffReason) { return }
+            await withCheckedContinuation { waiters.append((isSatisfied, $0)) }
+        }
+    }
+
+    private struct Harness {
+        let scratchFolderURL: URL
+        let jobCenter: JobCenter
+        let watcher: EventWatcher
+
+        // `failsEveryRunAtOnce`: Claude Code is "signed out", so each run fails as it
+        // starts. Otherwise each run waits, queued, until the center shuts down.
+        static func make(scratchFolderURL: URL? = nil, failsEveryRunAtOnce: Bool = false) -> Harness {
+            let scratchFolderURL = scratchFolderURL ?? FileManager.default.temporaryDirectory
+                .appending(path: "openclicky-routine-runs-\(UUID().uuidString)", directoryHint: .isDirectory)
+            let jobCenter = JobCenter(
+                storeRootDirectoryURL: scratchFolderURL.appending(path: "store", directoryHint: .isDirectory),
+                agentFolderURL: scratchFolderURL.appending(path: "agent", directoryHint: .isDirectory),
+                maximumRunningJobCount: JobRunQueue.maximumConcurrentlyRunningJobCount,
+                leftoverProcessTerminator: JobLeftoverProcessTerminator(),
+                resolveClaudeJobConfiguration: {
+                    if !failsEveryRunAtOnce {
+                        // Ended by the task's cancellation at shutdown.
+                        try? await Task.sleep(for: .seconds(3600))
+                    }
+                    return .failure(JobAgentUnavailableError(detail: "Claude Code is signed out"))
+                },
+                anyJobRunningChanged: { _ in }
+            )
+            let watcher = EventWatcher()
+            let events = jobCenter.events
+            Task { await watcher.collect(from: events) }
+            return Harness(scratchFolderURL: scratchFolderURL, jobCenter: jobCenter, watcher: watcher)
+        }
+
+        var storeFolderURL: URL {
+            scratchFolderURL.appending(path: "store", directoryHint: .isDirectory)
+        }
+
+        func routineRuns(of routineID: RoutineID) async -> [JobRecord] {
+            RoutineRunHistory.runsNewestFirst(ofRoutine: routineID, in: await jobCenter.store.recordsMostRecentFirst())
+        }
+
+        func remove() {
+            try? FileManager.default.removeItem(at: scratchFolderURL)
+        }
+    }
+
+    // An enabled routine every hour, created now; its third occurrence is due at the
+    // returned date (planning passes its own `now`, so real time doesn't matter).
+    private func makeHourlyRoutine(on jobCenter: JobCenter, activation: RoutineActivation = .enabled) async throws -> (RoutineRecord, thirdOccurrence: Date) {
+        let hourInterval = try #require(RoutineHourInterval(hours: 1))
+        let createdRoutineRecord = try await jobCenter.changeRoutines(.create(
+            title: "Inbox sweep",
+            brief: "Sort the inbox folder.",
+            schedule: .everyHours(hourInterval),
+            autonomyLevel: .denyAndCarryOn,
+            activation: activation
+        ))
+        let routineRecord = try #require(createdRoutineRecord)
+        return (routineRecord, routineRecord.consumedThrough.addingTimeInterval(3 * 3600))
+    }
+
+    // Eight calls racing for one occurrence start one run; once it exists, it is spent.
+    @Test(.timeLimit(.minutes(1)))
+    func anOccurrenceIsStartedOnlyOnceUnderConcurrentCalls() async throws {
+        let harness = Harness.make()
+        defer { harness.remove() }
+        await harness.jobCenter.start()
+        let (routineRecord, occurrence) = try await makeHourlyRoutine(on: harness.jobCenter)
+        let jobCenter = harness.jobCenter
+        let awakeAndOnline = awakeAndOnline
+
+        let startOutcomes = await withTaskGroup(of: RoutineRunStartOutcome.self) { racingStarts in
+            for _ in 0..<8 {
+                racingStarts.addTask {
+                    await jobCenter.startRoutineRunIfDue(routineID: routineRecord.id, occurrence: occurrence, now: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "")
+                }
+            }
+            return await racingStarts.reduce(into: []) { $0.append($1) }
+        }
+        #expect(startOutcomes.filter { if case .started = $0 { true } else { false } }.count == 1)
+        let runs = await harness.routineRuns(of: routineRecord.id)
+        #expect(runs.count == 1)
+        #expect(runs.first?.routineRun?.occurrence == occurrence)
+        #expect(await jobCenter.startRoutineRunIfDue(routineID: routineRecord.id, occurrence: occurrence, now: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "") == .refused(.occurrenceNotDue(occurrence)))
+        await jobCenter.shutDown()
+    }
+
+    // A scheduled run is an ordinary job carrying the routine, its occurrence, title,
+    // brief and web access; the plan's deadline is the next occurrence.
+    @Test(.timeLimit(.minutes(1)))
+    func aDueRoutineStartsAJobWithItsOwnSettings() async throws {
+        let harness = Harness.make()
+        defer { harness.remove() }
+        await harness.jobCenter.start()
+        let (routineRecord, occurrence) = try await makeHourlyRoutine(on: harness.jobCenter)
+
+        let plan = await harness.jobCenter.runDueRoutines(at: occurrence.addingTimeInterval(60), calendar: .current, conditions: awakeAndOnline, modelIdentifier: "haiku")
+        #expect(plan.decisions.map(\.action) == [.start(occurrence: occurrence)])
+        #expect(plan.nextDeadline == occurrence.addingTimeInterval(3600))
+        let run = try #require(await harness.routineRuns(of: routineRecord.id).first)
+        #expect(run.title == routineRecord.title)
+        #expect(run.brief == routineRecord.brief)
+        #expect(run.autonomyLevel == .denyAndCarryOn)
+        #expect(run.modelIdentifier == "haiku")
+        #expect(run.routineRun == JobRoutineRun(routineID: routineRecord.id, occurrence: occurrence))
+        await harness.jobCenter.shutDown()
+    }
+
+    // A relaunch reads the run back from disk and never runs its occurrence again. The
+    // first center keeps the jobs folder lock for the test's life, so the relaunch reads
+    // the folder with fresh stores and plans on what they load, as the next launch would.
+    @Test(.timeLimit(.minutes(1)))
+    func aRelaunchNeverRerunsAnOccurrence() async throws {
+        let firstLaunch = Harness.make(failsEveryRunAtOnce: true)
+        defer { firstLaunch.remove() }
+        await firstLaunch.jobCenter.start()
+        let (routineRecord, occurrence) = try await makeHourlyRoutine(on: firstLaunch.jobCenter)
+        #expect(await firstLaunch.jobCenter.runDueRoutines(at: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "").decisions.map(\.action) == [.start(occurrence: occurrence)])
+        await firstLaunch.watcher.waitUntil { records, _ in
+            records.values.contains { $0.routineRun?.briefTurnOutcome != nil }
+        }
+        await firstLaunch.jobCenter.shutDown()
+
+        let relaunchedJobStore = JobStore(rootDirectoryURL: firstLaunch.storeFolderURL, agentFolderURL: firstLaunch.scratchFolderURL.appending(path: "agent", directoryHint: .isDirectory))
+        #expect(try await relaunchedJobStore.loadRecordsFromDisk().isEmpty)
+        let relaunchedRoutineStore = RoutineStore(rootDirectoryURL: firstLaunch.storeFolderURL)
+        try await relaunchedRoutineStore.loadRoutinesFromDisk()
+        let plan = RoutineRunPlanner.plan(
+            routines: await relaunchedRoutineStore.routinesOldestFirst(),
+            jobRecords: await relaunchedJobStore.recordsMostRecentFirst(),
+            now: occurrence.addingTimeInterval(60),
+            calendar: .current,
+            conditions: awakeAndOnline,
+            areJobsAvailable: true
+        )
+        #expect(plan.decisions == [RoutineRunDecision(routineID: routineRecord.id, action: .none, deadline: occurrence.addingTimeInterval(3600))])
+    }
+
+    // Run now waits for Turn on and for the last run to finish; it spends no occurrence.
+    @Test(.timeLimit(.minutes(1)))
+    func runNowIsRefusedBeforeTurnOnAndWhileARunIsUnfinished() async throws {
+        let harness = Harness.make()
+        defer { harness.remove() }
+        await harness.jobCenter.start()
+        let (routineRecord, _) = try await makeHourlyRoutine(on: harness.jobCenter, activation: .awaitingConfirmation)
+
+        #expect(await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") == .refused(.awaitingTurnOn))
+        try await harness.jobCenter.changeRoutines(.turnOn(routineRecord.id))
+        guard case .started(let jobID) = await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") else {
+            Issue.record("Run now should start a run once the routine is on")
+            return
+        }
+        #expect(await harness.jobCenter.store.record(for: jobID)?.routineRun == JobRoutineRun(routineID: routineRecord.id, occurrence: nil))
+        // Still queued: the resolver holds it.
+        #expect(await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") == .refused(.runStillUnfinished))
+        let deletedRoutineID = RoutineID(uuid: UUID())
+        #expect(await harness.jobCenter.runRoutineNow(deletedRoutineID, modelIdentifier: "") == .refused(.unknownRoutine(deletedRoutineID)))
+        await harness.jobCenter.shutDown()
+    }
+
+    // Three runs whose briefs failed pause the routine at the next plan.
+    @Test(.timeLimit(.minutes(1)))
+    func threeFailedRunsPauseTheRoutine() async throws {
+        let harness = Harness.make(failsEveryRunAtOnce: true)
+        defer { harness.remove() }
+        await harness.jobCenter.start()
+        let (routineRecord, occurrence) = try await makeHourlyRoutine(on: harness.jobCenter)
+        for failedRunCount in 1...3 {
+            #expect(await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") != .refused(.runStillUnfinished))
+            await harness.watcher.waitUntil { records, _ in
+                records.values.filter { $0.routineRun?.briefTurnOutcome != nil }.count == failedRunCount
+            }
+        }
+        let plan = await harness.jobCenter.runDueRoutines(at: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "")
+        #expect(plan.decisions.map(\.action) == [.pause(consecutiveFailedRunCount: 3)])
+        #expect(plan.nextDeadline == nil)
+        #expect(await harness.jobCenter.routineStore.routine(for: routineRecord.id)?.activation == .paused(reason: .afterConsecutiveFailedRuns(count: 3)))
+        await harness.jobCenter.shutDown()
+    }
+
+    // A save that fails turns routines off with the reason, and no deadline is ever
+    // returned again: a missed occurrence left unspent would fire again at once.
+    @Test(.timeLimit(.minutes(1)))
+    func aRoutineSaveFailureTurnsRoutinesOffForGood() async throws {
+        let harness = Harness.make()
+        defer { harness.remove() }
+        await harness.jobCenter.start()
+        let (routineRecord, occurrence) = try await makeHourlyRoutine(on: harness.jobCenter)
+        let readAndListOnlyPermissions: Int16 = 0o500
+        let fullOwnerPermissions: Int16 = 0o700
+        try FileManager.default.setAttributes([.posixPermissions: readAndListOnlyPermissions], ofItemAtPath: harness.storeFolderURL.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: fullOwnerPermissions], ofItemAtPath: harness.storeFolderURL.path) }
+
+        // Past the half-hour window, so the occurrence is missed and must be saved as spent.
+        let missedLater = occurrence.addingTimeInterval(45 * 60)
+        #expect(await harness.jobCenter.runDueRoutines(at: missedLater, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "") == .nothingArmed)
+        await harness.watcher.waitUntil { _, routinesTurnedOffReason in routinesTurnedOffReason != nil }
+        guard case .saveFailed? = await harness.watcher.routinesTurnedOffReason else {
+            Issue.record("Routines should be off because of the failed save")
+            return
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: fullOwnerPermissions], ofItemAtPath: harness.storeFolderURL.path)
+        #expect(await harness.jobCenter.runDueRoutines(at: missedLater, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "") == .nothingArmed)
+        guard case .refused(.routinesOff) = await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") else {
+            Issue.record("Run now should be refused while routines are off")
+            return
+        }
+        await #expect(throws: JobCenterError.self) {
+            try await harness.jobCenter.changeRoutines(.pauseByUser(routineRecord.id))
+        }
+        await harness.jobCenter.shutDown()
+    }
+
+    // The prune re-check: a run picked for pruning is deleted only if, right then, it is
+    // still a finished routine run with no session.
+    @Test func pruningDeletesOnlyARunThatIsStillFinished() async throws {
+        let scratchFolderURL = FileManager.default.temporaryDirectory
+            .appending(path: "openclicky-routine-prune-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: scratchFolderURL) }
+        let store = JobStore(
+            rootDirectoryURL: scratchFolderURL.appending(path: "store", directoryHint: .isDirectory),
+            agentFolderURL: scratchFolderURL.appending(path: "agent", directoryHint: .isDirectory)
+        )
+        _ = try await store.loadRecordsFromDisk()
+        func finishedJob(routineRun: JobRoutineRun?) async throws -> JobID {
+            var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Run", brief: "brief", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .denyAndCarryOn, createdAt: .now, routineRun: routineRun)
+            try jobRecord.applyLifecycleEvent(.cancelRequested, at: .now)
+            try await store.create(jobRecord)
+            return jobRecord.id
+        }
+        let routineRun = JobRoutineRun(routineID: RoutineID(uuid: UUID()), occurrence: nil)
+        let finishedRunID = try await finishedJob(routineRun: routineRun)
+        let resumedRunID = try await finishedJob(routineRun: routineRun)
+        let usersOwnJobID = try await finishedJob(routineRun: nil)
+        // A Resume queued it again after the records were read.
+        try await store.applyLifecycleEvent(.resumeRequested, to: resumedRunID, at: .now)
+
+        #expect(try await store.deleteRoutineRunIfStillFinished(finishedRunID))
+        #expect(await store.record(for: finishedRunID) == nil)
+        #expect(try await !store.deleteRoutineRunIfStillFinished(resumedRunID))
+        #expect(await store.record(for: resumedRunID)?.lifecycleState == .queued)
+        #expect(try await !store.deleteRoutineRunIfStillFinished(usersOwnJobID))
+        #expect(await store.record(for: usersOwnJobID) != nil)
+    }
+}

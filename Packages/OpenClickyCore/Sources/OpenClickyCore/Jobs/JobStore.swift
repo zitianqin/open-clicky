@@ -267,6 +267,21 @@ public actor JobStore {
         publishChange(.recordRemoved(jobID))
     }
 
+    // Deletes a run `RoutineRunHistory.runsToPrune` picked, but only if it is still a
+    // finished routine run with no session process: checked here, on the store actor right
+    // before the delete, since a Resume or follow-up may have queued it again after the
+    // caller read the records. Returns false, deleting nothing, when it isn't (or is gone).
+    public func deleteRoutineRunIfStillFinished(_ jobID: JobID) throws(JobStoreError) -> Bool {
+        guard let jobRecord = recordsByJobID[jobID],
+              jobRecord.routineRun != nil,
+              jobRecord.sessionProcess == nil,
+              case .finished = jobRecord.lifecycleState else {
+            return false
+        }
+        try deleteJob(jobID)
+        return true
+    }
+
     // MARK: One process per session
 
     // Call once the job is starting (after applying `slotGranted`) and before spawning

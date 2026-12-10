@@ -352,6 +352,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
             // and that second try is the one that counts.
             if routineRun != nil, turnInProgress == .initialBrief {
                 routineRun?.briefTurnOutcome = outcome
+                routineRun?.briefTurnFinishedAt = changeDate
             }
             turnInProgress = nil
         }

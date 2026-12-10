@@ -54,7 +54,7 @@ struct JobCenterTests {
                     if availability == .available {
                         hadLoadedRecordsWhenAvailable = hasLoadedRecords
                     }
-                case .recordsFailedToLoad, .activityChanged, .requestedToolsUnavailable:
+                case .recordsFailedToLoad, .activityChanged, .requestedToolsUnavailable, .routineStoreChanged, .routinesTurnedOff:
                     break
                 }
                 let currentSnapshot = snapshot

@@ -48,14 +48,23 @@ public enum RoutineRunHistory {
     // How many of the routine's latest runs, created since `failureStreakResetAt`,
     // failed their brief turn without a success in between. Only the brief turn counts
     // (`JobRoutineRun.briefTurnOutcome`); a run whose brief turn is still going, was
-    // cancelled or was interrupted neither adds to the streak nor ends it.
-    public static func consecutiveFailedRunCount(of routineRecord: RoutineRecord, in jobRecords: [JobRecord]) -> Int {
+    // cancelled or was interrupted neither adds to the streak nor ends it. Nor does a
+    // failure whose brief turn spanned one of `systemSleepPeriods`: the Mac sleeping under
+    // a working run (the network gone, the process stopped) isn't the routine's fault,
+    // so it counts as an interruption.
+    public static func consecutiveFailedRunCount(
+        of routineRecord: RoutineRecord,
+        in jobRecords: [JobRecord],
+        systemSleepPeriods: [DateInterval] = []
+    ) -> Int {
         var consecutiveFailedRunCount = 0
         for runRecord in runsNewestFirst(ofRoutine: routineRecord.id, in: jobRecords) {
             guard runRecord.createdAt >= routineRecord.failureStreakResetAt else {
                 break
             }
             switch runRecord.routineRun?.briefTurnOutcome {
+            case .failed? where briefTurnSpannedASleep(runRecord, systemSleepPeriods: systemSleepPeriods):
+                continue
             case .failed?:
                 consecutiveFailedRunCount += 1
             case .completed?:
@@ -65,6 +74,16 @@ public enum RoutineRunHistory {
             }
         }
         return consecutiveFailedRunCount
+    }
+
+    // Whether the run's brief turn, taken from the run's creation to the turn's end,
+    // overlapped a system sleep.
+    private static func briefTurnSpannedASleep(_ runRecord: JobRecord, systemSleepPeriods: [DateInterval]) -> Bool {
+        let briefTurnStart = runRecord.createdAt
+        let briefTurnEnd = runRecord.routineRun?.briefTurnFinishedAt ?? runRecord.createdAt
+        return systemSleepPeriods.contains { sleepPeriod in
+            sleepPeriod.start < briefTurnEnd && sleepPeriod.end > briefTurnStart
+        }
     }
 
     // MARK: Lists
