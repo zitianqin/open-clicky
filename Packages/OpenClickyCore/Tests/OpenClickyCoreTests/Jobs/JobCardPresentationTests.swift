@@ -176,24 +176,24 @@ struct JobCardPresentationTests {
     // The host line names a host only when Foundation and the WHATWG parser the CLI's
     // fetch follows would read the same one (regression: `\\@` read as apple.com).
     @Test func approvalHostIsOnlyNamedWhenUnambiguous() {
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://example.com/page?q=1") == "example.com")
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://evil.com\\@apple.com/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https:evil.com") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https:/evil.com") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://apple.com@evil.com/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://user:secret@evil.com/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://example.com/caf\u{E9}") == "example.com")
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://ex\u{E4}mple.com/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://paypaI.com/") == "paypai.com")
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://127.0.0.1:8080/") == "127.0.0.1")
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://0x7f.1/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://2130706433/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://0177.0.0.1/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://cafe.be/") == "cafe.be")
+        #expect(WebAddressHost.unambiguousHost(of: "https://example.com/page?q=1") == "example.com")
+        #expect(WebAddressHost.unambiguousHost(of: "https://evil.com\\@apple.com/") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https:evil.com") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https:/evil.com") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https://apple.com@evil.com/") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https://user:secret@evil.com/") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https://example.com/caf\u{E9}") == "example.com")
+        #expect(WebAddressHost.unambiguousHost(of: "https://ex\u{E4}mple.com/") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https://paypaI.com/") == "paypai.com")
+        #expect(WebAddressHost.unambiguousHost(of: "https://127.0.0.1:8080/") == "127.0.0.1")
+        #expect(WebAddressHost.unambiguousHost(of: "https://0x7f.1/") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https://2130706433/") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https://0177.0.0.1/") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https://cafe.be/") == "cafe.be")
         // Fullwidth `0x7f.1`, percent-encoded: WHATWG folds it to ASCII and reaches 127.0.0.1.
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://%EF%BC%90%EF%BD%98%EF%BC%97%EF%BD%86.%EF%BC%91/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://pay%C2%ADpal.com/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://en.wikipedia.org/wiki/Caf%C3%A9") == "en.wikipedia.org")
+        #expect(WebAddressHost.unambiguousHost(of: "https://%EF%BC%90%EF%BD%98%EF%BC%97%EF%BD%86.%EF%BC%91/") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https://pay%C2%ADpal.com/") == nil)
+        #expect(WebAddressHost.unambiguousHost(of: "https://en.wikipedia.org/wiki/Caf%C3%A9") == "en.wikipedia.org")
     }
 
     // A dismissed card comes back when the job needs the user again: an approval, the

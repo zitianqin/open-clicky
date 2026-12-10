@@ -1,15 +1,5 @@
 import Foundation
 
-// Why a tool call's arguments were refused, before any framework was called. The text is
-// the tool's error result, written for the model so it can correct the call.
-public struct MacToolInputError: Error, Hashable, Sendable, CustomStringConvertible {
-    public let description: String
-
-    init(_ description: String) {
-        self.description = description
-    }
-}
-
 // One tool call's arguments, checked and turned into the request its framework gets.
 public enum MacToolRequest: Hashable, Sendable {
     case calendarListEvents(CalendarEventListRequest)
@@ -59,16 +49,16 @@ public struct MacToolInput: Sendable {
         self.timeZone = timeZone
     }
 
-    public func request(for toolName: MacToolName, arguments: [String: JobJSONValue]) throws(MacToolInputError) -> MacToolRequest {
-        let reader = ArgumentReader(arguments: arguments)
+    public func request(for toolName: MacToolName, arguments: [String: JobJSONValue]) throws(MCPToolInputError) -> MacToolRequest {
+        let reader = MCPToolArgumentReader(arguments: arguments)
         let request: MacToolRequest
         switch toolName {
         case .calendarListEvents:
             let startDate = try startOfRange(try reader.requiredString("from"), field: "from")
             let endDate = try startOfRange(try reader.requiredString("to"), field: "to")
-            guard endDate > startDate else { throw MacToolInputError("to must be after from") }
+            guard endDate > startDate else { throw MCPToolInputError("to must be after from") }
             guard endDate.timeIntervalSince(startDate) <= Double(Self.maximumDaySpan) * Self.secondsPerDay else {
-                throw MacToolInputError("from and to can be at most \(Self.maximumDaySpan) days apart")
+                throw MCPToolInputError("from and to can be at most \(Self.maximumDaySpan) days apart")
             }
             let matchingText = try reader.optionalText("query", maximumCharacterCount: Self.maximumSearchTextCharacterCount)
             request = .calendarListEvents(CalendarEventListRequest(startDate: startDate, endDate: endDate, matchingText: matchingText, maximumEventCount: Self.maximumCalendarEventCount))
@@ -82,7 +72,7 @@ public struct MacToolInput: Sendable {
                 location: try reader.optionalText("location", maximumCharacterCount: Self.maximumLocationCharacterCount),
                 notes: try reader.optionalText("notes", maximumCharacterCount: Self.maximumNotesCharacterCount)))
         case .remindersList:
-            let dueBefore = try reader.optionalString("dueBefore").map { dueBeforeText throws(MacToolInputError) in
+            let dueBefore = try reader.optionalString("dueBefore").map { dueBeforeText throws(MCPToolInputError) in
                 try startOfRange(dueBeforeText, field: "dueBefore")
             }
             request = .remindersList(RemindersListRequest(
@@ -92,7 +82,7 @@ public struct MacToolInput: Sendable {
                 maximumReminderCount: Self.maximumReminderCount))
         case .remindersCreate:
             let title = try reader.requiredText("title", maximumCharacterCount: Self.maximumTitleCharacterCount)
-            let due = try reader.optionalString("due").map { dueText throws(MacToolInputError) in
+            let due = try reader.optionalString("due").map { dueText throws(MCPToolInputError) in
                 try date(dueText, field: "due")
             }
             request = .remindersCreate(ReminderCreationRequest(
@@ -105,27 +95,27 @@ public struct MacToolInput: Sendable {
         case .contactsSearch:
             let name = try reader.requiredText("name", maximumCharacterCount: Self.maximumSearchTextCharacterCount)
             guard SpotlightQueryText.containsLetterOrDigit(name) else {
-                throw MacToolInputError("name needs at least one letter or digit")
+                throw MCPToolInputError("name needs at least one letter or digit")
             }
             request = .contactsSearch(name: name)
         case .spotlightSearch:
             let words = try reader.requiredString("query")
-            let kind = try reader.optionalString("kind").map { kindText throws(MacToolInputError) in
+            let kind = try reader.optionalString("kind").map { kindText throws(MCPToolInputError) in
                 guard let kind = SpotlightFileKind(rawValue: kindText) else {
-                    throw MacToolInputError("kind must be one of \(SpotlightFileKind.allCases.map(\.rawValue).joined(separator: ", "))")
+                    throw MCPToolInputError("kind must be one of \(SpotlightFileKind.allCases.map(\.rawValue).joined(separator: ", "))")
                 }
                 return kind
             }
             do {
                 request = .spotlightSearch(try SpotlightQueryText.query(words: words, kind: kind))
             } catch {
-                throw MacToolInputError(error.description)
+                throw MCPToolInputError(error.description)
             }
         case .copyFileIntoJob:
             // Not trimmed: a path is matched exactly against the ones Spotlight returned.
             let path = try reader.requiredString("path")
             guard !path.isEmpty, path.utf8.count <= Self.maximumPathUTF8ByteCount else {
-                throw MacToolInputError("path must be a file path of at most \(Self.maximumPathUTF8ByteCount) bytes")
+                throw MCPToolInputError("path must be a file path of at most \(Self.maximumPathUTF8ByteCount) bytes")
             }
             request = .copyFileIntoJob(path: path)
         }
@@ -139,8 +129,8 @@ public struct MacToolInput: Sendable {
 
     // `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM[:SS[.fraction]]` with an optional `Z` or `±HH:MM`
     // (the user's time zone without one). Each part must exist: no 30 February, no 24:00.
-    func date(_ text: String, field: String) throws(MacToolInputError) -> MacToolDate {
-        let invalid = MacToolInputError("\(field) must be a date (YYYY-MM-DD) or a date-time (YYYY-MM-DDTHH:MM[:SS], optionally ending in Z or ±HH:MM)")
+    func date(_ text: String, field: String) throws(MCPToolInputError) -> MacToolDate {
+        let invalid = MCPToolInputError("\(field) must be a date (YYYY-MM-DD) or a date-time (YYYY-MM-DDTHH:MM[:SS], optionally ending in Z or ±HH:MM)")
         let pattern = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?)?$/
         guard let match = text.wholeMatch(of: pattern),
               let year = Int(match.1), let month = Int(match.2), let day = Int(match.3),
@@ -167,24 +157,24 @@ public struct MacToolInput: Sendable {
     }
 
     // A day counts from its first moment, so a day-only `to` or `dueBefore` excludes that day.
-    func startOfRange(_ text: String, field: String) throws(MacToolInputError) -> Date {
+    func startOfRange(_ text: String, field: String) throws(MCPToolInputError) -> Date {
         switch try date(text, field: field) {
         case .moment(let momentDate):
             return momentDate
         case .day(let calendarDay):
             guard let dayStartDate = Self.gregorianCalendar(in: timeZone).date(from: calendarDay.dateComponents) else {
-                throw MacToolInputError("\(field) isn't a day that exists")
+                throw MCPToolInputError("\(field) isn't a day that exists")
             }
             return dayStartDate
         }
     }
 
-    private func eventTiming(start: MacToolDate, end: MacToolDate) throws(MacToolInputError) -> CalendarEventCreationRequest.Timing {
+    private func eventTiming(start: MacToolDate, end: MacToolDate) throws(MCPToolInputError) -> CalendarEventCreationRequest.Timing {
         switch (start, end) {
         case (.moment(let startDate), .moment(let endDate)):
-            guard endDate > startDate else { throw MacToolInputError("end must be after start") }
+            guard endDate > startDate else { throw MCPToolInputError("end must be after start") }
             guard endDate.timeIntervalSince(startDate) <= Double(Self.maximumDaySpan) * Self.secondsPerDay else {
-                throw MacToolInputError("an event can last at most \(Self.maximumDaySpan) days")
+                throw MCPToolInputError("an event can last at most \(Self.maximumDaySpan) days")
             }
             return .timed(startDate: startDate, endDate: endDate)
         case (.day(let firstDay), .day(let lastDay)):
@@ -192,15 +182,15 @@ public struct MacToolInput: Sendable {
             guard let firstDate = calendar.date(from: firstDay.dateComponents),
                   let lastDate = calendar.date(from: lastDay.dateComponents),
                   let dayCount = calendar.dateComponents([.day], from: firstDate, to: lastDate).day else {
-                throw MacToolInputError("start and end must be days that exist")
+                throw MCPToolInputError("start and end must be days that exist")
             }
-            guard dayCount >= 0 else { throw MacToolInputError("end must be on or after start") }
+            guard dayCount >= 0 else { throw MCPToolInputError("end must be on or after start") }
             guard dayCount < Self.maximumDaySpan else {
-                throw MacToolInputError("an event can last at most \(Self.maximumDaySpan) days")
+                throw MCPToolInputError("an event can last at most \(Self.maximumDaySpan) days")
             }
             return .allDay(firstDay: firstDay, lastDay: lastDay)
         default:
-            throw MacToolInputError("start and end must both be dates (an all-day event) or both be date-times")
+            throw MCPToolInputError("start and end must both be dates (an all-day event) or both be date-times")
         }
     }
 
@@ -239,76 +229,5 @@ public struct MacToolInput: Sendable {
             return nil
         }
         return TimeZone(secondsFromGMT: sign * (offsetHours * 3600 + offsetMinutes * 60))
-    }
-}
-
-// Reads one call's arguments by name, remembering which it read, so any argument the
-// tool doesn't take can be refused afterwards.
-private final class ArgumentReader {
-    private let arguments: [String: JobJSONValue]
-    private var readArgumentNames: Set<String> = []
-
-    init(arguments: [String: JobJSONValue]) {
-        self.arguments = arguments
-    }
-
-    func optionalString(_ argumentName: String) throws(MacToolInputError) -> String? {
-        readArgumentNames.insert(argumentName)
-        switch arguments[argumentName] {
-        case nil, .null:
-            return nil
-        case .string(let stringValue):
-            return stringValue
-        default:
-            throw MacToolInputError("\(argumentName) must be a string")
-        }
-    }
-
-    func requiredString(_ argumentName: String) throws(MacToolInputError) -> String {
-        guard let stringValue = try optionalString(argumentName) else {
-            throw MacToolInputError("\(argumentName) is required")
-        }
-        return stringValue
-    }
-
-    // Trimmed; nil when absent, refused when present but empty or longer than the cap.
-    func optionalText(_ argumentName: String, maximumCharacterCount: Int) throws(MacToolInputError) -> String? {
-        guard let stringValue = try optionalString(argumentName) else { return nil }
-        let trimmedText = stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedText.isEmpty else { throw MacToolInputError("\(argumentName) is empty") }
-        guard trimmedText.count <= maximumCharacterCount else {
-            throw MacToolInputError("\(argumentName) is longer than \(maximumCharacterCount) characters")
-        }
-        // NUL can't be stored by the frameworks' C layers and has no use in any field here.
-        guard !trimmedText.unicodeScalars.contains("\u{0}") else {
-            throw MacToolInputError("\(argumentName) contains a NUL character")
-        }
-        return trimmedText
-    }
-
-    func requiredText(_ argumentName: String, maximumCharacterCount: Int) throws(MacToolInputError) -> String {
-        guard let text = try optionalText(argumentName, maximumCharacterCount: maximumCharacterCount) else {
-            throw MacToolInputError("\(argumentName) is required")
-        }
-        return text
-    }
-
-    func optionalBool(_ argumentName: String) throws(MacToolInputError) -> Bool? {
-        readArgumentNames.insert(argumentName)
-        switch arguments[argumentName] {
-        case nil, .null:
-            return nil
-        case .bool(let boolValue):
-            return boolValue
-        default:
-            throw MacToolInputError("\(argumentName) must be true or false")
-        }
-    }
-
-    func refuseUnreadArguments() throws(MacToolInputError) {
-        let unknownArgumentNames = Set(arguments.keys).subtracting(readArgumentNames).sorted()
-        guard unknownArgumentNames.isEmpty else {
-            throw MacToolInputError("unknown argument\(unknownArgumentNames.count == 1 ? "" : "s"): \(unknownArgumentNames.joined(separator: ", "))")
-        }
     }
 }

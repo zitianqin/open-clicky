@@ -684,3 +684,43 @@ stdin (no model call); run 2 was one haiku turn calling two probe tools, with th
 
 **Design:** `MCPStdioServer` answers `server/discover` "method not found", echoes the protocol version the
 client asks for when it supports it (2025-11-25, 2025-06-18 or 2025-03-26) and answers 2025-11-25 to any other, declares tools only, ignores `_meta`, and handles requests one at a time.
+
+# M7: browser
+
+## 33. Extensions, native messaging and peer checks (M7 S0) — measured in part
+Recorded 2026-12-11 on macOS 27.2 (arm64) with Brave 159 (everything measured) and Chrome 156 (the flag check only).
+Every browser ran with a scratch `--user-data-dir`, deleted afterwards. Pages were three static files from a local
+test server, opened at its loopback address and at `localhost` (a second site). Nothing is kept as a fixture.
+- **Native-messaging manifests are read only from the browser's default user data folder.** With the manifest in
+  `<scratch user data dir>/NativeMessagingHosts`, Brave logged "Can't find manifest for native messaging host" and
+  `connectNative` failed "Specified native messaging host not found"; a fake `HOME` or `CFFIXED_USER_HOME` changed
+  nothing. So OpenClicky writes the manifest into each browser's real folder (`BrowserFamily`), and automated host
+  tests need a real folder no user profile reads (Chrome for Testing's). Host lifetime, an idle port keeping the
+  service worker alive and a 1 MiB + 1 message from the host weren't measured for this reason (moved to M7 S3).
+- **Branded Chrome 156 ignores `--load-extension`:** nothing loaded and nothing reached the profile's preferences.
+  Development uses Brave or Chrome for Testing; users load the extension unpacked in Developer mode.
+- **Extension id from `key`:** a throwaway RSA-2048 key (private half deleted at once, never kept) in
+  `manifest.json`'s `key` gave `chrome.runtime.id` `kfdeclbmfkaeleegmcjnedngclaccfog`, equal to the first 16 bytes of
+  SHA-256 of the DER SubjectPublicKeyInfo written with each nibble as a–p, and to the profile's preferences. The
+  public key is `BrowserExtensionIdentity.publicKeyBase64`; `NativeMessagingTests` holds the id to it.
+- **`activeTab`** (no host permissions): before any click, tab url and title read null and `executeScript` and
+  `captureVisibleTab` were refused. **Opening the extension's popup grants `activeTab` for that tab**; a Share button
+  in it adds nothing, so sharing must be OpenClicky's own record. The grant is per tab, survives the tab losing focus,
+  a reload and a same-site navigation, and ends on a navigation to another site, without coming back when the tab
+  returns. `chrome.action.openPopup()` without a click failed "Failed to open popup". A same-site cross-origin
+  navigation wasn't measured.
+- **`documentIds`:** the current document works (each result carries `documentId`, `frameId: 0`); a made-up id gives
+  "Invalid document id", and one from before a reload "No document with id … in tab with id …", so it pins the exact
+  document. Injected functions run in the isolated world (a page's `window` globals are undefined there); a global
+  set there persists across `executeScript` calls into one document and resets on a reload or navigation.
+- **`captureVisibleTab` returns a stale frame without an error** when the window is occluded by another window or
+  minimised (the frame's hash didn't change after the page did); fresh when visible, focused or not. A tab that isn't
+  its window's active tab is refused. So tab screenshots are out of v1.
+- **Peer checks over a Unix socket:** `getsockopt(SOL_LOCAL, LOCAL_PEERTOKEN)` gave a 32-byte audit token, and
+  `SecCodeCopyGuestWithAttributes` with it then `SecCodeCopySigningInformation` gave the peer's cdhash, equal to
+  `codesign -dvvv`'s, both ways between an ad-hoc-signed and a linker-signed program; `SecCodeCheckValidity`
+  succeeded; neither had a team, and a linker-signed program's identifier is its file name, so only the cdhash
+  identifies an ad-hoc peer.
+- **Socket path:** `sun_path` holds 104 bytes with the NUL. `$HOME/Library/Application Support/OpenClicky/Browser/`
+  costs `len($HOME) + 51` bytes, so a short fixed socket name fits a typical home folder; the code must check the
+  length and refuse rather than truncate.

@@ -7,7 +7,7 @@ struct MacToolInputTests {
     private let timeZone = TimeZone(identifier: "Europe/Berlin")!
     private var input: MacToolInput { MacToolInput(timeZone: timeZone) }
 
-    private func request(_ toolName: MacToolName, _ arguments: [String: JobJSONValue]) throws(MacToolInputError) -> MacToolRequest {
+    private func request(_ toolName: MacToolName, _ arguments: [String: JobJSONValue]) throws(MCPToolInputError) -> MacToolRequest {
         try input.request(for: toolName, arguments: arguments)
     }
 
@@ -45,7 +45,7 @@ struct MacToolInputTests {
         let dayParts = dayText.split(separator: "-").compactMap { Int($0) }
         #expect(try midnightInput.date(dayText, field: "x") == .day(MacToolDay(year: dayParts[0], month: dayParts[1], day: dayParts[2])))
         // The skipped midnight itself doesn't exist.
-        #expect(throws: MacToolInputError.self) { try midnightInput.date("\(dayText)T00:30", field: "x") }
+        #expect(throws: MCPToolInputError.self) { try midnightInput.date("\(dayText)T00:30", field: "x") }
         #expect(try midnightInput.startOfRange(dayText, field: "x") < midnightInput.startOfRange("\(dayText)T12:00", field: "x"))
     }
 
@@ -57,7 +57,7 @@ struct MacToolInputTests {
         "2026-03-29T02:30",
     ])
     func refusesDatesThatDontExistOrArentInTheForm(text: String) {
-        #expect(throws: MacToolInputError.self) { try input.date(text, field: "from") }
+        #expect(throws: MCPToolInputError.self) { try input.date(text, field: "from") }
     }
 
     // MARK: calendar_list_events
