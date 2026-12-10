@@ -18,10 +18,8 @@ import os
 
 /// Created once by `CompanionManager`, started before `JobsModel`, so it
 /// hears the routines being loaded. Nothing polls:
-/// - one `DispatchSourceTimer` on a wall-clock deadline, re-armed to the
-///   plan's `nextDeadline` after every plan (or set never to fire). Wall
-///   time, because a `.now()` deadline runs on a clock that stops while the
-///   Mac sleeps, so a daily 8:00 would drift by every sleep;
+/// - one `WallClockDeadlineTimer`, re-armed to the plan's `nextDeadline`
+///   after every plan (or set never to fire);
 /// - one `NWPathMonitor`: a due run waits for a satisfied path;
 /// - `NSWorkspace` `willSleep` and `didWake` (no run starts in between; the
 ///   wake is reported to `JobCenter.noteSystemSlept` before planning),
@@ -41,7 +39,8 @@ final class RoutineScheduler {
     private let modelIdentifierForNewJobs: () -> String
 
     private var schedulerState = RoutineSchedulerState()
-    private let deadlineTimer: DispatchSourceTimer
+    /// Made in `start()`, which gives it its handler; armed only by a plan.
+    private var deadlineTimer: WallClockDeadlineTimer?
     private let networkPathMonitor = NWPathMonitor()
     /// Path updates arrive here, then hop to the main actor.
     private let networkPathMonitorQueue = DispatchQueue(label: "com.openclicky.OpenClicky.RoutineScheduler.networkPath")
@@ -59,7 +58,6 @@ final class RoutineScheduler {
     init(jobsModel: JobsModel, modelIdentifierForNewJobs: @escaping () -> String) {
         self.jobsModel = jobsModel
         self.modelIdentifierForNewJobs = modelIdentifierForNewJobs
-        deadlineTimer = DispatchSource.makeTimerSource(queue: .main)
     }
 
     /// Starts listening; the first plan comes with the routines being
@@ -68,14 +66,9 @@ final class RoutineScheduler {
         guard !hasStarted else { return }
         hasStarted = true
 
-        deadlineTimer.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
-                self?.handle(.deadlineReached)
-            }
+        deadlineTimer = WallClockDeadlineTimer { [weak self] in
+            self?.handle(.deadlineReached)
         }
-        // Armed only by a plan; until then it never fires.
-        deadlineTimer.schedule(wallDeadline: .distantFuture)
-        deadlineTimer.activate()
 
         schedulerEventsCancellable = jobsModel.routineSchedulerEvents
             .sink { [weak self] schedulerEvent in
@@ -128,7 +121,6 @@ final class RoutineScheduler {
         }
         networkPathMonitor.cancel()
         networkAvailabilityConsumptionTask?.cancel()
-        deadlineTimer.cancel()
     }
 
     // MARK: - Events and effects
@@ -176,9 +168,9 @@ final class RoutineScheduler {
             // plan's own arm or disarm and any further pass come after it.
             carryOut(schedulerState.planFinished(plan))
         case .armTimer(let deadline):
-            deadlineTimer.schedule(wallDeadline: Self.wallTime(of: deadline))
+            deadlineTimer?.arm(at: deadline)
         case .disarmTimer:
-            deadlineTimer.schedule(wallDeadline: .distantFuture)
+            deadlineTimer?.disarm()
         }
     }
 
@@ -189,14 +181,5 @@ final class RoutineScheduler {
         }
         let nextDeadlineDescription = plan.nextDeadline.map { String(describing: $0) } ?? "none"
         Self.logger.notice("Planned \(plan.decisions.count, privacy: .public) routines (awake \(conditions.isSystemAwake, privacy: .public), online \(conditions.isNetworkAvailable, privacy: .public)); next deadline \(nextDeadlineDescription, privacy: .public)")
-    }
-
-    /// A `Date` as a wall-clock deadline: seconds since 1970 as a `timespec`,
-    /// which `DispatchWallTime` reads as wall time.
-    private static func wallTime(of deadline: Date) -> DispatchWallTime {
-        let secondsSince1970 = deadline.timeIntervalSince1970
-        let wholeSeconds = secondsSince1970.rounded(.down)
-        let nanoseconds = (secondsSince1970 - wholeSeconds) * 1_000_000_000
-        return DispatchWallTime(timespec: timespec(tv_sec: Int(wholeSeconds), tv_nsec: Int(nanoseconds)))
     }
 }

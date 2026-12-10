@@ -149,7 +149,9 @@ public enum EventKitCalendarAccess {
 // The real event source. The store is made on the first fetch with full access, so it is
 // never one made before access was granted (such a store can keep seeing no calendars).
 // The lock covers making it and fetching, since an `EKEventStore` isn't documented as
-// safe to use from several threads at once.
+// safe to use from several threads at once. Each user (the chat's reader, the meeting
+// heads-up scheduler, the Mac apps helper) makes its own instance, so one stuck fetch holds
+// only its own lock.
 public final class EventKitCalendarEventSource: CalendarEventSource, @unchecked Sendable {
     private let eventStoreLock = NSLock()
     private var eventStore: EKEventStore?
@@ -157,7 +159,52 @@ public final class EventKitCalendarEventSource: CalendarEventSource, @unchecked 
     public init() {}
 
     public func events(from start: Date, to end: Date) throws(CalendarEventFetchFailure) -> [CalendarEvent] {
-        // Checked before every fetch, so a revoke stops the next turn's read.
+        try eventKitEvents(from: start, to: end).map { eventKitEvent in
+            CalendarEvent(
+                title: eventKitEvent.title,
+                startDate: eventKitEvent.startDate,
+                endDate: eventKitEvent.endDate,
+                isAllDay: eventKitEvent.isAllDay,
+                location: eventKitEvent.location,
+                isCancelled: eventKitEvent.status == .canceled,
+                isDeclinedByUser: Self.isDeclinedByCurrentUser(eventKitEvent)
+            )
+        }
+    }
+
+    // Every event overlapping `fetchWindow` as the meeting heads-up planner reads it
+    // (`MeetingHeadsUpPlanner.fetchWindow(at:)`). Blocking, and never asks for access, like
+    // `events(from:to:)`: call it off the main actor. The planner, not this, decides which
+    // qualify, so every event is passed on with the fields its rules read.
+    public func upcomingMeetingCandidates(in fetchWindow: DateInterval) throws(CalendarEventFetchFailure) -> [UpcomingMeetingCandidate] {
+        try eventKitEvents(from: fetchWindow.start, to: fetchWindow.end).map { eventKitEvent in
+            UpcomingMeetingCandidate(
+                // The external identifier is the same for one invitation seen through two
+                // accounts; an event that has none (or an empty one) falls back to this
+                // Mac's own identifier.
+                eventIdentifier: eventKitEvent.calendarItemExternalIdentifier.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? eventKitEvent.calendarItemIdentifier,
+                title: eventKitEvent.title,
+                startDate: eventKitEvent.startDate,
+                endDate: eventKitEvent.endDate,
+                isAllDay: eventKitEvent.isAllDay,
+                location: eventKitEvent.location,
+                hasOtherAttendees: eventKitEvent.attendees?.contains { !$0.isCurrentUser } ?? false,
+                isFree: eventKitEvent.availability == .free,
+                isCancelled: eventKitEvent.status == .canceled,
+                isDeclinedByUser: Self.isDeclinedByCurrentUser(eventKitEvent)
+            )
+        }
+    }
+
+    // The attendee EventKit marks as this Mac's user; an event they're not invited to (their
+    // own, with no attendees) has none and isn't declined.
+    private static func isDeclinedByCurrentUser(_ eventKitEvent: EKEvent) -> Bool {
+        eventKitEvent.attendees?.contains { $0.isCurrentUser && $0.participantStatus == .declined } ?? false
+    }
+
+    private func eventKitEvents(from start: Date, to end: Date) throws(CalendarEventFetchFailure) -> [EKEvent] {
+        // Checked before every fetch, so a revoke stops the next read.
         let accessStatus = EventKitCalendarAccess.currentStatus()
         eventStoreLock.lock()
         defer { eventStoreLock.unlock() }
@@ -171,18 +218,6 @@ public final class EventKitCalendarEventSource: CalendarEventSource, @unchecked 
         self.eventStore = eventStore
         // Nil calendars means every calendar EventKit lists.
         let eventsPredicate = eventStore.predicateForEvents(withStart: start, end: end, calendars: nil)
-        return eventStore.events(matching: eventsPredicate).map { eventKitEvent in
-            CalendarEvent(
-                title: eventKitEvent.title,
-                startDate: eventKitEvent.startDate,
-                endDate: eventKitEvent.endDate,
-                isAllDay: eventKitEvent.isAllDay,
-                location: eventKitEvent.location,
-                isCancelled: eventKitEvent.status == .canceled,
-                // The attendee EventKit marks as this Mac's user; an event they're not
-                // invited to (their own, with no attendees) has none and isn't declined.
-                isDeclinedByUser: eventKitEvent.attendees?.contains { $0.isCurrentUser && $0.participantStatus == .declined } ?? false
-            )
-        }
+        return eventStore.events(matching: eventsPredicate)
     }
 }

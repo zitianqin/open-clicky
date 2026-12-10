@@ -56,11 +56,12 @@ public enum ShelfPillSide: Hashable, Sendable {
 }
 
 extension ShelfStatusGlyph {
-    // What the companion is doing sits left of the notch; the jobs sit right of it.
+    // What the companion is doing sits left of the notch; the cards (jobs and meetings)
+    // sit right of it.
     public var pillSide: ShelfPillSide {
         switch self {
         case .listening, .thinking, .speaking: return .leftOfNotch
-        case .jobAwaitingApproval, .jobsWorking: return .rightOfNotch
+        case .jobAwaitingApproval, .meetingStartingSoon, .jobsWorking: return .rightOfNotch
         }
     }
 }

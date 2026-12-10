@@ -77,12 +77,17 @@ enum MeetingHeadsUpEligibility {
 // The qualifying meetings that start in the same minute: one heads-up and one card, since
 // two cards and two lines for 10:30 would say the same thing twice. Members are ordered by
 // start, then title, then identifier, so the same meetings always give the same text.
-public struct MeetingHeadsUpGroup: Hashable, Sendable {
+public struct MeetingHeadsUpGroup: Hashable, Sendable, Identifiable {
     // Never empty.
     public let meetings: [UpcomingMeetingCandidate]
 
     // The earliest member's start: when the card goes and what the line says.
     public var startDate: Date { meetings[0].startDate }
+
+    // The start minute the group is made of: the same for every plan's copy of the group,
+    // even when a meeting starting earlier in that minute joins it, so the shelf tells a
+    // new group from one it already shows, and Dismiss names the card it was clicked on.
+    public var id: Date { Self.startMinute(of: startDate) }
 
     fileprivate init(sortedMeetings: [UpcomingMeetingCandidate]) {
         meetings = sortedMeetings
@@ -100,11 +105,15 @@ public struct MeetingHeadsUpGroup: Hashable, Sendable {
             .sorted(by: isOrderedBefore)
             .filter { seenOccurrences.insert($0.occurrence).inserted }
         let meetingsByStartMinute = Dictionary(grouping: uniqueSortedMeetings) { meeting in
-            (meeting.startDate.timeIntervalSince1970 / secondsInMinute).rounded(.down)
+            startMinute(of: meeting.startDate)
         }
         return meetingsByStartMinute.keys.sorted().compactMap { startMinute in
             meetingsByStartMinute[startMinute].map { MeetingHeadsUpGroup(sortedMeetings: $0.sorted(by: isOrderedBefore)) }
         }
+    }
+
+    private static func startMinute(of date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 / secondsInMinute).rounded(.down) * secondsInMinute)
     }
 
     // The same group with only some of its members (those not yet announced), or nil when

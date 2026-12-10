@@ -173,9 +173,21 @@ final class CompanionManager: ObservableObject {
     /// Settings › Connectors › Mac apps: which groups of the built-in
     /// connector new jobs get, and their permissions.
     let macAppsConnectorSettings = MacAppsConnectorSettings()
+    /// Whether OpenClicky may read the calendars: the one status Calendar in
+    /// chat and Meeting heads-up share, and the one request.
+    let calendarAccessState = CalendarAccessState()
     /// Settings › Context › Calendar in chat: when it's on and access is
-    /// granted, each chat turn carries the user's next calendar events.
-    let calendarInChatSettings = CalendarInChatSettings()
+    /// granted, each chat turn carries the user's next calendar events. Lazy
+    /// so it can be given `calendarAccessState`.
+    private(set) lazy var calendarInChatSettings = CalendarInChatSettings(calendarAccessState: calendarAccessState)
+    /// Settings › Context › Meeting heads-up: the switch and the lead time.
+    private(set) lazy var meetingHeadsUpSettings = MeetingHeadsUpSettings(calendarAccessState: calendarAccessState)
+    /// Shows a card on the shelf shortly before each meeting while Meeting
+    /// heads-up is on and calendar access is full.
+    private(set) lazy var meetingHeadsUpScheduler = MeetingHeadsUpScheduler(
+        meetingHeadsUpSettings: meetingHeadsUpSettings,
+        calendarAccessState: calendarAccessState
+    )
     /// Background jobs the chat agent starts, continues and cancels with a
     /// JOB tag; their cards and the panel's Jobs list read it. Lazy so it can
     /// be given `skillsSettings` and `connectorsSettings`, which a stored
@@ -406,6 +418,7 @@ final class CompanionManager: ObservableObject {
             .sink { [weak self] jobAnnouncementFeedEvent in
                 self?.jobAnnouncer.apply(jobAnnouncementFeedEvent)
             }
+        meetingHeadsUpScheduler.start()
         // Before the jobs start, so it hears the routines being loaded.
         routineScheduler.start()
         // Recovers jobs an earlier launch left (ending leftover processes)

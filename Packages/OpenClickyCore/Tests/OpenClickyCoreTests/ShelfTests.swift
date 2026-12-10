@@ -316,14 +316,71 @@ struct ShelfPresentationTests {
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
     }
 
-    @Test func thePillShowsTheVoiceFirstThenANeedThenTheWorkingCount() throws {
+    @Test func thePillShowsTheVoiceFirstThenANeedThenAMeetingThenTheWorkingCount() throws {
         let workingCards = [try card(afterEvents: Self.running), try card(afterEvents: Self.running)]
-        #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: []) == nil)
-        #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: workingCards) == .jobsWorking(count: 2))
+        #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: [], isMeetingStartingSoon: false) == nil)
+        #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: workingCards, isMeetingStartingSoon: false) == .jobsWorking(count: 2))
+        #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: workingCards, isMeetingStartingSoon: true) == .meetingStartingSoon)
         let withNeed = workingCards + [try card(afterEvents: Self.needingYou)]
-        #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: withNeed) == .jobAwaitingApproval)
-        #expect(ShelfPresentation.statusGlyph(voiceActivity: .listening, stackedJobCards: withNeed) == .listening)
-        #expect(ShelfPresentation.statusGlyph(voiceActivity: .thinking, stackedJobCards: []) == .thinking)
-        #expect(ShelfPresentation.statusGlyph(voiceActivity: .speaking, stackedJobCards: []) == .speaking)
+        #expect(ShelfPresentation.statusGlyph(voiceActivity: .idle, stackedJobCards: withNeed, isMeetingStartingSoon: true) == .jobAwaitingApproval)
+        #expect(ShelfPresentation.statusGlyph(voiceActivity: .listening, stackedJobCards: withNeed, isMeetingStartingSoon: true) == .listening)
+        #expect(ShelfPresentation.statusGlyph(voiceActivity: .thinking, stackedJobCards: [], isMeetingStartingSoon: false) == .thinking)
+        #expect(ShelfPresentation.statusGlyph(voiceActivity: .speaking, stackedJobCards: [], isMeetingStartingSoon: false) == .speaking)
+        // The meeting glyph sits with the cards, right of the notch.
+        #expect(ShelfStatusGlyph.meetingStartingSoon.pillSide == .rightOfNotch)
+    }
+
+    // MARK: - Meeting heads-up cards
+
+    private static let designReviewCardID = Date(timeIntervalSince1970: 1_799_749_800)
+    private static let budgetSyncCardID = Date(timeIntervalSince1970: 1_799_753_400)
+
+    // A new card drops the shelf down on its own, once; the same cards again don't
+    // reopen it after the user closed it, and a further card does.
+    @Test func aNewMeetingCardExpandsTheShelfOnce() {
+        var shelfPresentation = ShelfPresentation()
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(cardIDs: [Self.designReviewCardID], isKeepingQuiet: false))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
+
+        shelfPresentation.handle(.dismissRequested(isUnspokenAnswerStreaming: false))
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(cardIDs: [Self.designReviewCardID], isKeepingQuiet: false))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
+
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(cardIDs: [Self.designReviewCardID, Self.budgetSyncCardID], isKeepingQuiet: false))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
+    }
+
+    // During a call the card doesn't drop the shelf down, then or when the call ends; the
+    // pill's glyph and the edge's cards still show it.
+    @Test func aMeetingCardDuringACallDoesntExpandTheShelf() {
+        var shelfPresentation = ShelfPresentation()
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(cardIDs: [Self.designReviewCardID], isKeepingQuiet: true))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
+        #expect(shelfPresentation.mode(anchor: .screenEdge) == .collapsed)
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(cardIDs: [Self.designReviewCardID], isKeepingQuiet: false))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
+    }
+
+    // A shelf a meeting opened closes when its card goes (dismissed or started), unless a
+    // job card or the conversation is still there; at the edge nothing shows then.
+    @Test func aShelfAMeetingOpenedClosesWhenItHasNothingLeftToShow() throws {
+        var shelfPresentation = ShelfPresentation()
+        shelfPresentation.handle(.jobCardsChanged([try card(afterEvents: Self.running)]))
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(cardIDs: [Self.designReviewCardID], isKeepingQuiet: false))
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(cardIDs: [], isKeepingQuiet: false))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
+
+        shelfPresentation.handle(.jobCardsChanged([]))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
+        #expect(shelfPresentation.mode(anchor: .screenEdge) == .hidden)
+    }
+
+    // A shelf the user opened stays open on its composer when a meeting card arrives and goes.
+    @Test func aMeetingCardLeavesAShelfTheUserOpened() {
+        var shelfPresentation = ShelfPresentation()
+        shelfPresentation.handle(.pillClicked)
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(cardIDs: [Self.designReviewCardID], isKeepingQuiet: false))
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(cardIDs: [], isKeepingQuiet: false))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
     }
 }

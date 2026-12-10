@@ -156,7 +156,11 @@ struct SettingsView: View {
         case .cursor:
             cursorSettingsTab
         case .context:
-            ContextSettingsTab(calendarInChatSettings: companionManager.calendarInChatSettings)
+            ContextSettingsTab(
+                calendarAccessState: companionManager.calendarAccessState,
+                calendarInChatSettings: companionManager.calendarInChatSettings,
+                meetingHeadsUpSettings: companionManager.meetingHeadsUpSettings
+            )
         case .jobs:
             jobsSettingsTab
         case .routines:

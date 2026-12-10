@@ -120,7 +120,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // becomes key on the first click.
         if !settingsWindow.isVisible {
             launchAtLoginManager.refreshRegistrationStatusWhenSettingsWindowOpens()
-            companionManager.calendarInChatSettings.refreshCalendarAccessStatus()
+            companionManager.calendarAccessState.refreshCalendarAccessStatus()
             companionManager.macAppsConnectorSettings.refreshAccessStates()
         }
 
@@ -156,7 +156,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// to it.
     func windowDidBecomeKey(_ notification: Notification) {
         launchAtLoginManager.refreshRegistrationStatus()
-        companionManager.calendarInChatSettings.refreshCalendarAccessStatus()
+        companionManager.calendarAccessState.refreshCalendarAccessStatus()
         companionManager.macAppsConnectorSettings.refreshAccessStates()
         companionManager.speechRecognitionSettings.refreshOnDeviceListeningLanguages()
         companionManager.skillsSettings.refreshSkillLibrary()
