@@ -342,6 +342,36 @@ struct RoutineRunsJobCenterTests {
         #expect(RoutineRunHistory.consecutiveFailedRunCount(of: routineRecord, in: await relaunchedJobStore.recordsMostRecentFirst()) == 0)
     }
 
+    // A brief that failed during the sleep (a dark wake let the CLI fail before the full
+    // wake) is marked too; one that failed before the sleep isn't.
+    @Test func aBriefThatFailedDuringTheSleepIsMarked() async throws {
+        let scratchFolderURL = FileManager.default.temporaryDirectory
+            .appending(path: "openclicky-routine-sleep-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: scratchFolderURL) }
+        let store = JobStore(
+            rootDirectoryURL: scratchFolderURL.appending(path: "store", directoryHint: .isDirectory),
+            agentFolderURL: scratchFolderURL.appending(path: "agent", directoryHint: .isDirectory)
+        )
+        _ = try await store.loadRecordsFromDisk()
+        let sleepStart = Date(timeIntervalSince1970: 1_800_000_000)
+        let sleepEnd = sleepStart.addingTimeInterval(3600)
+        func runWhoseBriefFailed(at failureDate: Date) async throws -> JobID {
+            let createdAt = sleepStart.addingTimeInterval(-600)
+            var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Run", brief: "brief", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .denyAndCarryOn, createdAt: createdAt, routineRun: JobRoutineRun(routineID: RoutineID(uuid: UUID()), occurrence: nil))
+            try jobRecord.applyLifecycleEvent(.slotGranted, at: createdAt)
+            try jobRecord.applyLifecycleEvent(.sessionStarted, at: createdAt)
+            try jobRecord.applyLifecycleEvent(.turnFinished(.failed(reason: .processExitedUnexpectedly(detail: "offline"))), at: failureDate)
+            try await store.create(jobRecord)
+            return jobRecord.id
+        }
+        let failedDuringSleepID = try await runWhoseBriefFailed(at: sleepStart.addingTimeInterval(1200))
+        let failedBeforeSleepID = try await runWhoseBriefFailed(at: sleepStart.addingTimeInterval(-60))
+
+        #expect(await store.markRoutineBriefTurnsAsSpanningSleep(from: sleepStart, to: sleepEnd).isEmpty)
+        #expect(await store.record(for: failedDuringSleepID)?.routineRun?.briefTurnSpannedSleep == true)
+        #expect(await store.record(for: failedBeforeSleepID)?.routineRun?.briefTurnSpannedSleep == false)
+    }
+
     // A pause planned before the user turned the routine back on is dropped.
     @Test(.timeLimit(.minutes(1)))
     func aStalePauseIsNotSaved() async throws {

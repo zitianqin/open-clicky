@@ -709,10 +709,17 @@ public actor JobCenter {
             return .refused(refusal)
         }
         let jobID = await store.makeNewJobID()
-        // The last suspension before the job is created: abandon the start if the routine
-        // was paused, deleted or given other work meanwhile.
+        // Re-read at the last suspension before the job is created (`store.create` still
+        // awaits one actor hop; that small gap is accepted): abandon the start if the
+        // routine was paused, deleted or given other work meanwhile, or routines went off.
         await suspendBeforeSavingRoutineRun?()
-        guard let currentRoutineRecord = try? await routineStore.routineToRun(routineID), currentRoutineRecord.runsTheSameWork(as: routineRecord) else {
+        let currentRoutineRecord: RoutineRecord
+        do {
+            currentRoutineRecord = try await routineStore.routineToRun(routineID)
+        } catch {
+            return .refused(error.isFailureOfTheRoutinesFile ? .routinesOff(error) : .routineChangedWhileStarting)
+        }
+        guard currentRoutineRecord.runsTheSameWork(as: routineRecord) else {
             return .refused(.routineChangedWhileStarting)
         }
         let routineRun = JobRoutineRun(routineID: routineID, occurrence: occurrence)
@@ -725,11 +732,12 @@ public actor JobCenter {
     }
 
     // Called by the app as the Mac wakes: the routine runs working on their brief through
-    // the sleep are marked (`JobStore.markRoutineBriefTurnsAsSpanningSleep`), so a failure
-    // it caused doesn't count toward pausing, now or after a relaunch.
+    // the sleep, or whose brief failed during it, are marked
+    // (`JobStore.markRoutineBriefTurnsAsSpanningSleep`), so a failure it caused doesn't
+    // count toward pausing, now or after a relaunch.
     public func noteSystemSlept(from sleepStart: Date, to sleepEnd: Date) async {
         Self.logger.notice("The Mac slept for \(Int(sleepEnd.timeIntervalSince(sleepStart)), privacy: .public) s")
-        for saveFailure in await store.markRoutineBriefTurnsAsSpanningSleep(endingAt: sleepEnd) {
+        for saveFailure in await store.markRoutineBriefTurnsAsSpanningSleep(from: sleepStart, to: sleepEnd) {
             Self.logger.error("Marking a routine run as spanning a sleep failed: \(saveFailure.description, privacy: .private)")
         }
     }

@@ -280,14 +280,16 @@ public actor JobStore {
         return true
     }
 
-    // Marks every routine run whose brief turn is being worked on (starting, running or
-    // waiting on the user, with the brief as its turn in progress) and that was created
-    // before `sleepEnd` as having spanned a system sleep. Called as the Mac wakes, so those
-    // runs were working through the sleep; a run still queued hadn't started. A save that
-    // fails is reported and the mark kept in memory, like any change (see `update`).
-    public func markRoutineBriefTurnsAsSpanningSleep(endingAt sleepEnd: Date) -> [JobStoreError] {
+    // Marks as having spanned a system sleep every routine run, created before `sleepEnd`,
+    // whose brief turn is being worked on (starting, running or waiting on the user, with
+    // the brief as its turn in progress; a run still queued hadn't started), or whose
+    // brief failed during the sleep (`updatedAt` within it: a dark wake can let the CLI
+    // fail before the full wake). Called as the Mac wakes. A save that fails is reported
+    // and the mark kept in memory, like any change (see `update`).
+    public func markRoutineBriefTurnsAsSpanningSleep(from sleepStart: Date, to sleepEnd: Date) -> [JobStoreError] {
         var saveFailures: [JobStoreError] = []
-        for jobRecord in recordsByJobID.values where jobRecord.createdAt < sleepEnd && Self.isWorkingOnRoutineBrief(jobRecord) {
+        for jobRecord in recordsByJobID.values where jobRecord.createdAt < sleepEnd
+            && (Self.isWorkingOnRoutineBrief(jobRecord) || Self.routineBriefFailed(jobRecord, from: sleepStart, to: sleepEnd)) {
             do {
                 try update(jobRecord.id) { $0.markBriefTurnAsSpanningSleep() }
             } catch {
@@ -305,6 +307,15 @@ public actor JobStore {
         case .queued, .cancelling, .finished:
             return false
         }
+    }
+
+    // A finished run whose brief failed, last changed (so finished: `updatedAt` is the
+    // last state change) within the sleep.
+    private static func routineBriefFailed(_ jobRecord: JobRecord, from sleepStart: Date, to sleepEnd: Date) -> Bool {
+        guard case .failed? = jobRecord.routineRun?.briefTurnOutcome, case .finished = jobRecord.lifecycleState else {
+            return false
+        }
+        return jobRecord.updatedAt >= sleepStart && jobRecord.updatedAt <= sleepEnd
     }
 
     // MARK: One process per session
