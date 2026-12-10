@@ -1,0 +1,57 @@
+[
+  {
+    "name": "openclicky-x",
+    "enabled": true,
+    "disabled_reason": null,
+    "transport": {
+      "type": "stdio",
+      "command": "/usr/bin/true",
+      "args": [],
+      "env": null,
+      "env_vars": [],
+      "cwd": null
+    },
+    "startup_timeout_sec": null,
+    "tool_timeout_sec": null,
+    "auth_status": "unsupported"
+  },
+  {
+    "name": "openclicky-r",
+    "enabled": true,
+    "disabled_reason": null,
+    "transport": {
+      "type": "streamable_http",
+      "url": "https://127.0.0.1:9/mcp",
+      "bearer_token_env_var": "OC_TOKEN",
+      "http_headers": {
+        "X-A": "1"
+      },
+      "env_http_headers": null,
+      "http_headers_helper": null
+    },
+    "startup_timeout_sec": null,
+    "tool_timeout_sec": null,
+    "auth_status": "bearer_token"
+  },
+  {
+    "name": "openclicky-y",
+    "enabled": true,
+    "disabled_reason": null,
+    "transport": {
+      "type": "stdio",
+      "command": "/usr/bin/true",
+      "args": [
+        "a",
+        "b"
+      ],
+      "env": {
+        "TOKEN": "x"
+      },
+      "env_vars": [],
+      "cwd": null
+    },
+    "startup_timeout_sec": 5.0,
+    "tool_timeout_sec": 30.0,
+    "auth_status": "unsupported"
+  }
+]
