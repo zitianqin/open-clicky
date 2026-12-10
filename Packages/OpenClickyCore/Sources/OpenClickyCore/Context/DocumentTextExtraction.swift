@@ -289,7 +289,9 @@ public actor DocumentTextExtractionCache {
     // parse), and the pool has one thread per core, so a few stuck reads there would stall
     // every actor. Two at a time: one file stuck behind a dialog or a hung parse still
     // leaves a lane for the document the user switches to, while more lanes would only let
-    // more stuck reads hold threads. Each file has at most one read (`readsInProgress`).
+    // more stuck reads hold threads. Two stuck reads hold up every later read until one
+    // finishes; those callers get nil at their deadline, and the reads wait in the queue.
+    // Each file has at most one read (`readsInProgress`).
     static let maximumConcurrentReadCount = 2
     private static let readQueue: OperationQueue = {
         let readQueue = OperationQueue()
