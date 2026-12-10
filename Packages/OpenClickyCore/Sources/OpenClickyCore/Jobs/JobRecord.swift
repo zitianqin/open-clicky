@@ -102,6 +102,15 @@ public enum JobAutonomyLevel: String, Codable, Hashable, Sendable, CaseIterable 
 
     // The levels Settings › Jobs › Autonomy offers for the user's own jobs, in menu order.
     public static let levelsForChatJobs: [JobAutonomyLevel] = allCases.filter { !$0.isRoutineOnly }
+
+    // The levels the routine editor offers, in menu order: every level, from no web to
+    // searching without asking, then asking, which suits only a routine the user runs
+    // while at the Mac (an unattended run would wait in needs-you).
+    public static let levelsForRoutines: [JobAutonomyLevel] = [.denyAndCarryOn, .searchWithoutAsking, .askEachTime]
+
+    // A new routine's level until the user picks one: it runs unattended, so it neither
+    // waits on the user nor uses the web unless they chose that.
+    public static let defaultLevelForRoutines: JobAutonomyLevel = .denyAndCarryOn
 }
 
 // A tool call the job's CLI refused during a turn: outside the job folder

@@ -3,8 +3,7 @@
 //  OpenClicky
 //
 //  The settings window's content: a tab bar (General, Shortcut, Voice,
-//  Cursor) and
-//  the selected tab's rows. Each setting lives only here; the menu bar
+//  Cursor, Jobs, Routines, Skills) and the selected tab's rows. Each setting lives only here; the menu bar
 //  panel keeps status, the agent and model, permissions, and the way in.
 //
 
@@ -18,6 +17,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     case voice
     case cursor
     case jobs
+    case routines
     case skills
 
     var id: Self { self }
@@ -29,6 +29,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .voice: return "Voice"
         case .cursor: return "Cursor"
         case .jobs: return "Jobs"
+        case .routines: return "Routines"
         case .skills: return "Skills"
         }
     }
@@ -40,6 +41,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .voice: return "speaker.wave.2"
         case .cursor: return "cursorarrow"
         case .jobs: return "briefcase"
+        case .routines: return "clock.arrow.circlepath"
         case .skills: return "puzzlepiece.extension"
         }
     }
@@ -103,7 +105,7 @@ struct SettingsView: View {
     // MARK: - Tabs
 
     private var settingsTabBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: SettingsTabButton.tabButtonSpacing) {
             ForEach(SettingsTab.allCases) { settingsTab in
                 SettingsTabButton(
                     settingsTab: settingsTab,
@@ -130,6 +132,12 @@ struct SettingsView: View {
             cursorSettingsTab
         case .jobs:
             jobsSettingsTab
+        case .routines:
+            RoutinesSettingsTab(
+                jobsModel: companionManager.jobsModel,
+                settingsWindowState: settingsWindowState,
+                runRoutineNow: { routineID in companionManager.runRoutineNow(routineID) }
+            )
         case .skills:
             SkillsSettingsTab(skillsSettings: skillsSettings)
         }
@@ -474,31 +482,21 @@ private struct JobAutonomySettingsRow: View {
             title: "Autonomy",
             hintText: Self.hintText(for: selectedAutonomyLevel)
         ) {
-            PanelMenu(selectedOptionDisplayName: Self.displayName(for: selectedAutonomyLevel)) {
+            PanelMenu(selectedOptionDisplayName: selectedAutonomyLevel.settingsDisplayName) {
                 Picker("Autonomy", selection: Binding(
                     get: { jobsModel.autonomyLevelForNewJobs },
                     set: { jobsModel.setAutonomyLevelForNewJobs($0) }
                 )) {
                     ForEach(JobAutonomyLevel.levelsForChatJobs, id: \.self) { autonomyLevel in
-                        Text(Self.displayName(for: autonomyLevel)).tag(autonomyLevel)
+                        Text(autonomyLevel.settingsDisplayName).tag(autonomyLevel)
                     }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
             }
             .accessibilityLabel("Autonomy")
-            .accessibilityValue(Self.displayName(for: selectedAutonomyLevel))
+            .accessibilityValue(selectedAutonomyLevel.settingsDisplayName)
             .accessibilityHint(Self.hintText(for: selectedAutonomyLevel))
-        }
-    }
-
-    private static func displayName(for autonomyLevel: JobAutonomyLevel) -> String {
-        switch autonomyLevel {
-        case .askEachTime: return "Ask me each time"
-        case .denyAndCarryOn: return "Deny and carry on"
-        // Routines only: never offered here (`levelsForChatJobs`), nor read back as the
-        // saved setting (`JobsModel`). Named for completeness.
-        case .searchWithoutAsking: return "Search without asking"
         }
     }
 
@@ -509,6 +507,19 @@ private struct JobAutonomySettingsRow: View {
         case .askEachTime: return "New jobs ask you before each web search or fetch."
         case .denyAndCarryOn: return "New jobs can't search or fetch the web, and carry on without it."
         case .searchWithoutAsking: return "Searches the web without asking, and can't fetch pages."
+        }
+    }
+}
+
+extension JobAutonomyLevel {
+    /// The level's name in Settings › Jobs › Autonomy and in Settings ›
+    /// Routines (row and editor), one name per level wherever it's shown.
+    var settingsDisplayName: String {
+        switch self {
+        case .askEachTime: return "Ask me each time"
+        case .denyAndCarryOn: return "Deny and carry on"
+        // Routines only: never offered in the Jobs tab (`levelsForChatJobs`).
+        case .searchWithoutAsking: return "Search without asking"
         }
     }
 }
@@ -1165,16 +1176,19 @@ private struct MicrophoneLevelMeter: View {
 
 /// One tab in the settings window's tab bar: icon over title. The selected
 /// tab has a filled background; others brighten under the pointer.
-private struct SettingsTabButton: View {
+struct SettingsTabButton: View {
     let settingsTab: SettingsTab
     let isSelected: Bool
     let selectSettingsTab: () -> Void
 
     @State private var isHovering = false
 
-    /// Room for the longest tab title at the tab font size, with all six
-    /// tabs and their spacing inside the settings content width.
-    private static let tabButtonWidth: CGFloat = 64
+    /// Room for the longest tab title at the tab font size ("Routines" and
+    /// "Shortcut", 47 pt at 11 pt medium, measured) with 4 pt either side, so
+    /// all seven tabs and their spacing (7 × 56 + 6 × 2 = 404 pt) fit the
+    /// settings content width, as six did at 64 pt with 4 pt spacing.
+    private static let tabButtonWidth: CGFloat = 56
+    static let tabButtonSpacing: CGFloat = 2
     private static let tabButtonHeight: CGFloat = 46
 
     var body: some View {
@@ -1303,7 +1317,7 @@ private enum SettingsRowLayout {
 /// and an optional one-line hint under it. The icon and title are hidden
 /// from VoiceOver because each control carries its own accessibility label,
 /// so the row is read once, as the control.
-private struct SettingsRow<Control: View>: View {
+struct SettingsRow<Control: View>: View {
     let systemImageName: String
     let title: String
     var hintText: String? = nil
@@ -1371,7 +1385,7 @@ private struct SettingsToggleRow: View {
 /// An outlined capsule button for an action inside a row. The outline
 /// brightens under the pointer; when disabled it dims and keeps the arrow
 /// cursor, so it doesn't promise a click it won't take.
-private struct SettingsSecondaryButton: View {
+struct SettingsSecondaryButton: View {
     let title: String
     let isEnabled: Bool
     let action: () -> Void
