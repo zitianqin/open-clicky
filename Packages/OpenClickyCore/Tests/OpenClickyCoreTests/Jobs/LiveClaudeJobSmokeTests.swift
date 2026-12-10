@@ -22,7 +22,10 @@ struct LiveClaudeJobSmokeTests {
         }
 
         // `brief` is given the outside folder, with links resolved as the CLI sees it.
-        static func make(brief: (_ outsideFolderURL: URL) -> String) async throws -> LiveJob {
+        static func make(
+            autonomyLevel: JobAutonomyLevel = .askEachTime,
+            brief: (_ outsideFolderURL: URL) -> String
+        ) async throws -> LiveJob {
             let resolution = await AgentExecutableLocator().resolve(.claudeCode)
             guard case .found(let executableURL, let environment) = resolution else {
                 throw LiveJobSetupError.claudeCodeNotInstalled
@@ -39,7 +42,7 @@ struct LiveClaudeJobSmokeTests {
             let outsideFolderURL = scratchFolderURL.appending(path: "outside", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: outsideFolderURL, withIntermediateDirectories: true)
             let jobBrief = brief(outsideFolderURL.resolvingSymlinksInPath())
-            try await store.create(JobRecord(id: jobID, title: "Live smoke", brief: jobBrief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .askEachTime, createdAt: .now))
+            try await store.create(JobRecord(id: jobID, title: "Live smoke", brief: jobBrief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: autonomyLevel, createdAt: .now))
             return LiveJob(
                 scratchFolderURL: scratchFolderURL,
                 store: store,
@@ -97,6 +100,23 @@ struct LiveClaudeJobSmokeTests {
         #expect(finalRecord.establishedClaudeSessionID != nil)
         #expect(finalRecord.latestFinalMessage?.spokenSummary.isEmpty == false)
         #expect(finalRecord.usage?.estimatedCostUSD != nil)
+        let writtenText = try String(contentsOf: liveJob.workspace.outputFolderURL.appending(path: "hello.txt"), encoding: .utf8)
+        #expect(writtenText.trimmingCharacters(in: .whitespacesAndNewlines) == "hello")
+        #expect(!collectedUpdates.contains { if case .requestedToolsUnavailable = $0 { true } else { false } })
+    }
+
+    // The shipped "Deny and carry on" command line (no web tools, approvals refused)
+    // against the real CLI: its init passes the per-level lockdown check, and an
+    // in-folder write still runs, so the level never fails every job.
+    @Test(.timeLimit(.minutes(3)))
+    func denyAndCarryOnPassesTheLockdownCheckAndWritesItsOutput() async throws {
+        let liveJob = try await LiveJob.make(autonomyLevel: .denyAndCarryOn, brief: { _ in "Write a file output/hello.txt containing exactly the word hello. Don't plan, don't update memory.md, just write it and finish." })
+        defer { liveJob.remove() }
+
+        let collectedUpdates = try await liveJob.runTurn()
+
+        let finalRecord = try await liveJob.record()
+        #expect(finalRecord.lifecycleState == .finished(outcome: .completed), "Updates: \(collectedUpdates)")
         let writtenText = try String(contentsOf: liveJob.workspace.outputFolderURL.appending(path: "hello.txt"), encoding: .utf8)
         #expect(writtenText.trimmingCharacters(in: .whitespacesAndNewlines) == "hello")
         #expect(!collectedUpdates.contains { if case .requestedToolsUnavailable = $0 { true } else { false } })
