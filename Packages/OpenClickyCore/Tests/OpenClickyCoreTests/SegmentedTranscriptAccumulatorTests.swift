@@ -178,4 +178,25 @@ struct SegmentedTranscriptAccumulatorTests {
         #expect(accumulator.transcript(afterReceiving: "Okay, so then", audioSecondsFed: 51) == "Okay, so then")
         #expect(accumulator.committedSegments.isEmpty)
     }
+
+    // A revision of an early word in a long segment breaks the shared start but keeps the
+    // length, so it isn't a reset, whether the text stays as long or grows.
+    @Test func anEarlyWordRevisionPastTheGateIsNotAReset() {
+        let rest = " so loud that the whole street heard me and the neighbours came out to look"
+        var accumulator = SegmentedTranscriptAccumulator()
+        _ = accumulator.transcript(afterReceiving: "I scream" + rest, audioSecondsFed: 50)
+        #expect(accumulator.transcript(afterReceiving: "Ice cream" + rest, audioSecondsFed: 51) == "Ice cream" + rest)
+        #expect(accumulator.transcript(afterReceiving: "Ice cream" + rest + " again", audioSecondsFed: 52) == "Ice cream" + rest + " again")
+        #expect(accumulator.committedSegments.isEmpty)
+    }
+
+    // The final is re-decoded in full and may change early words; it still replaces the
+    // last partial rather than being added after it.
+    @Test func aFinalThatRevisesEarlyWordsIsNotAReset() {
+        let rest = " three is where the cable goes in, and the next one is a little further along"
+        var accumulator = SegmentedTranscriptAccumulator()
+        _ = accumulator.transcript(afterReceiving: "Marker" + rest, audioSecondsFed: 55)
+        #expect(accumulator.transcript(afterReceiving: "Mark her" + rest + ".", audioSecondsFed: 55) == "Mark her" + rest + ".")
+        #expect(accumulator.committedSegments.isEmpty)
+    }
 }

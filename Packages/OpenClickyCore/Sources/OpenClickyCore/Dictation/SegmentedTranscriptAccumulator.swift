@@ -34,6 +34,20 @@ public struct SegmentedTranscriptAccumulator: Equatable, Sendable {
     // than words, because Chinese, Japanese and Thai put no spaces between words.
     static let minimumShareOfTextKeptByRevision = 0.5
 
+    // A reset of a long segment leaves almost nothing: the measured ones went from about
+    // 800-1000 letters and digits to 1-6. A revision keeps roughly the same length, even
+    // one that changes an early word ("I scream so loud…" to "Ice cream so loud…", or the
+    // final, re-decoded in full), which breaks the shared start. So a long segment only
+    // resets when the new text has at most this share of the old one's length, far above
+    // the measured 6 of 800 and far below any revision.
+    static let maximumShareOfLengthLeftByReset = 0.25
+
+    // Below this many letters and digits the old text is a short segment ("Okay.", "Let
+    // me see"), and the first partial after a reset can be as long as it or longer, so
+    // the length test can't apply. Wrongly calling a revision of such a text a reset types
+    // at most these few words twice; missing a reset loses them.
+    static let minimumLengthOfSegmentThatMustShrinkToReset = 40
+
     // Segments the recognizer finished before a reset, oldest first.
     public private(set) var committedSegments: [String] = []
     // The latest text of the segment being recognized now.
@@ -80,11 +94,12 @@ public struct SegmentedTranscriptAccumulator: Equatable, Sendable {
 
     // Whether going from `previousText` to `newText` is the recognizer starting over
     // rather than revising its guess. Before `minimumAudioSecondsBetweenResets` of the
-    // segment it never is. After it, any text that doesn't continue the old one is,
-    // whatever its length: shorter ("Let me see", then silence, then "Okay") or longer
-    // ("Okay.", then "Alright"), so a short segment is kept too. Continuing means the two
-    // start with the same letters and digits, at least `minimumShareOfTextKeptByRevision`
-    // of the old ones; a partial that grows the old text keeps all of them. An empty text
+    // segment it never is. After it, a text that doesn't continue the old one is, if it
+    // also shrank to at most `maximumShareOfLengthLeftByReset` of the old length, or the
+    // old text was shorter than `minimumLengthOfSegmentThatMustShrinkToReset` ("Okay.",
+    // then "Alright"), so a short segment is kept too. Continuing means the two start
+    // with the same letters and digits, at least `minimumShareOfTextKeptByRevision` of
+    // the old ones; a partial that grows the old text keeps all of them. An empty text
     // doesn't continue anything: losing a segment is worse than keeping a word the
     // recognizer meant to drop. An old text with no letters or digits has nothing to lose.
     static func isReset(from previousText: String, to newText: String, audioSecondsInCurrentSegment: TimeInterval) -> Bool {
@@ -97,7 +112,10 @@ public struct SegmentedTranscriptAccumulator: Equatable, Sendable {
             .count
         let continuesPreviousText = sharedLeadingCharacterCount > 0
             && Double(sharedLeadingCharacterCount) >= Double(previousCharacters.count) * minimumShareOfTextKeptByRevision
-        return !continuesPreviousText
+        if continuesPreviousText { return false }
+        let isShortSegment = previousCharacters.count < minimumLengthOfSegmentThatMustShrinkToReset
+        let shrankLikeAReset = Double(newCharacters.count) <= Double(previousCharacters.count) * maximumShareOfLengthLeftByReset
+        return isShortSegment || shrankLikeAReset
     }
 
     // The text's letters and digits, lowercased, with spaces and punctuation dropped, so
