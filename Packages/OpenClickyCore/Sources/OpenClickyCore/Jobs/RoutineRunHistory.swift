@@ -48,7 +48,9 @@ public enum RoutineRunHistory {
     // How many of the routine's latest runs, created since `failureStreakResetAt`,
     // failed their brief turn without a success in between. Only the brief turn counts
     // (`JobRoutineRun.briefTurnOutcome`); a run whose brief turn is still going, was
-    // cancelled or was interrupted neither adds to the streak nor ends it.
+    // cancelled or was interrupted neither adds to the streak nor ends it. Nor does a
+    // failure whose brief turn spanned a system sleep (`briefTurnSpannedSleep`): it
+    // counts as an interruption.
     public static func consecutiveFailedRunCount(of routineRecord: RoutineRecord, in jobRecords: [JobRecord]) -> Int {
         var consecutiveFailedRunCount = 0
         for runRecord in runsNewestFirst(ofRoutine: routineRecord.id, in: jobRecords) {
@@ -56,6 +58,8 @@ public enum RoutineRunHistory {
                 break
             }
             switch runRecord.routineRun?.briefTurnOutcome {
+            case .failed? where runRecord.routineRun?.briefTurnSpannedSleep == true:
+                continue
             case .failed?:
                 consecutiveFailedRunCount += 1
             case .completed?:
@@ -99,9 +103,9 @@ public enum RoutineRunHistory {
     //   the occurrence is spent (see `latestRunOccurrence`).
     // The user's own jobs are never pruned. A deleted routine's runs are pruned the same way.
     //
-    // The caller (S2) deletes some time after reading the records, so right before each
-    // delete it must re-check, on the store actor, that the record is still finished and
-    // has no session process: a Resume or follow-up may have queued it again meanwhile.
+    // `JobCenter` deletes some time after reading the records, so the store re-checks
+    // `isPrunable` right before each delete (`JobStore.deleteRoutineRunIfStillPrunable`):
+    // a Resume or follow-up may have queued it again meanwhile.
     public static func runsToPrune(from jobRecords: [JobRecord]) -> [JobID] {
         let routineIDs = Set(jobRecords.compactMap(\.routineRun?.routineID))
         var prunedRuns: [JobRecord] = []
@@ -117,7 +121,9 @@ public enum RoutineRunHistory {
     }
 
     // Finished, with no session process, and not showing a card that offers Resume.
-    private static func isPrunable(_ runRecord: JobRecord) -> Bool {
+    // The one definition, also re-checked by `JobStore.deleteRoutineRunIfStillPrunable`
+    // right before each delete.
+    static func isPrunable(_ runRecord: JobRecord) -> Bool {
         guard runRecord.sessionProcess == nil, case .finished(let outcome) = runRecord.lifecycleState else {
             return false
         }

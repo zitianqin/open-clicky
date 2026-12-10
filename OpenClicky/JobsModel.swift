@@ -469,6 +469,10 @@ final class JobsModel: ObservableObject {
             activityLineByJobID[jobID] = activityLine
         case .requestedToolsUnavailable(let jobID, let toolNames):
             turnNotesByJobID[jobID, default: JobTurnNotes()].unavailableToolNames = toolNames
+        case .routineStoreChanged:
+            // Nothing schedules or shows routines yet (the scheduler and the Routines tab
+            // come next); a routines failure arrives here as `.routinesTurnedOff`.
+            break
         }
     }
 

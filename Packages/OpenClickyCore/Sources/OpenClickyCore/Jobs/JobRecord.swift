@@ -296,6 +296,11 @@ public struct JobRecord: Codable, Hashable, Sendable {
         setLifecycleState(try lifecycleState.applying(event), at: eventDate)
     }
 
+    // See `JobRoutineRun.briefTurnSpannedSleep`; nothing for the user's own jobs.
+    mutating func markBriefTurnAsSpanningSleep() {
+        routineRun?.briefTurnSpannedSleep = true
+    }
+
     // Used by launch recovery; see `JobLifecycleState.recoveredAfterAppLaunch`.
     mutating func recoverLifecycleStateAfterAppLaunch(agentProcessMayBeUntracked: Bool, at recoveryDate: Date) {
         let recoveredLifecycleState = lifecycleState.recoveredAfterAppLaunch(agentProcessMayBeUntracked: agentProcessMayBeUntracked)
@@ -345,6 +350,10 @@ public struct JobRecord: Codable, Hashable, Sendable {
         if previousLifecycleState == .queued, newLifecycleState != .queued, let leavingTurn = pendingTurn {
             unansweredTurn = leavingTurn
             turnInProgress = leavingTurn
+            // The brief is sent again: only a sleep under this try counts for it.
+            if leavingTurn == .initialBrief {
+                routineRun?.briefTurnSpannedSleep = false
+            }
         }
         if case .finished(let outcome) = newLifecycleState {
             // Every turn that sends the routine's brief records how it ended, the latest

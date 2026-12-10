@@ -11,6 +11,17 @@ public enum RoutineStoreError: Error, Hashable, Sendable, CustomStringConvertibl
     case routineAlreadyExists(RoutineID)
     case unknownRoutine(RoutineID)
 
+    // routines.json couldn't be read or written, rather than a change naming the wrong
+    // routine: `JobCenter` turns routines off for these.
+    public var isFailureOfTheRoutinesFile: Bool {
+        switch self {
+        case .couldNotReadRoutinesFile, .routinesNotLoaded, .saveFailed:
+            return true
+        case .routineAlreadyExists, .unknownRoutine:
+            return false
+        }
+    }
+
     public var description: String {
         switch self {
         case .couldNotReadRoutinesFile(let path, let detail):
@@ -34,6 +45,8 @@ public enum RoutineStoreChange: Hashable, Sendable {
     case routinesLoaded([RoutineRecord])
     case routineChanged(RoutineRecord)
     case routineRemoved(RoutineID)
+    // routines.json couldn't be read or saved; nothing changes or runs until the next launch.
+    case routinesTurnedOff(RoutineStoreError)
 }
 
 // Owns every routine and keeps them in one file in the jobs store folder:
@@ -47,9 +60,10 @@ public enum RoutineStoreChange: Hashable, Sendable {
 //
 // A change is saved before it is kept: one that can't be written throws and changes
 // nothing, so memory never holds a routine (or a spent occurrence) the file doesn't.
-// A failed save leaves `consumedThrough` where it was, so the planner must treat a throw
-// as "routines off, with the reason" and never re-arm on it: the same past deadline would
-// fire again at once, in a loop.
+// A failed save, like a file that can't be read, turns routines off: the store refuses
+// every later change and every plan (`routinesToPlan`) with the reason until the next
+// launch, and publishes `.routinesTurnedOff` once. A failed save leaves `consumedThrough`
+// where it was, so planning on would re-arm the same past deadline, firing in a loop.
 // `publishChange` is called on this actor with each change kept, before the changing
 // method returns, so whoever shows the routines gets them in order.
 public actor RoutineStore {
@@ -71,8 +85,9 @@ public actor RoutineStore {
     private enum LoadState {
         case notLoaded
         case loaded
-        // Kept so later changes are refused with the reason, not written over the file.
-        case unreadable(RoutineStoreError)
+        // The file couldn't be read or saved. Kept so later changes and plans are refused
+        // with the reason, and an unreadable file is never written over.
+        case off(RoutineStoreError)
     }
 
     private let routinesFileURL: URL
@@ -128,8 +143,14 @@ public actor RoutineStore {
     private func markUnreadable(detail: String) -> RoutineStoreError {
         let readError = RoutineStoreError.couldNotReadRoutinesFile(path: routinesFileURL.path, detail: detail)
         routinesByRoutineID = [:]
-        loadState = .unreadable(readError)
+        turnOff(readError)
         return readError
+    }
+
+    private func turnOff(_ fileError: RoutineStoreError) {
+        if case .off = loadState { return }
+        loadState = .off(fileError)
+        publishChange(.routinesTurnedOff(fileError))
     }
 
     // MARK: Reading
@@ -147,6 +168,22 @@ public actor RoutineStore {
             }
             return firstRoutine.id.uuid.uuidString < secondRoutine.id.uuid.uuidString
         }
+    }
+
+    // Every routine, for the planner; refused while routines are off or not loaded yet, so
+    // nothing is planned (or armed) on routines that can't be saved.
+    public func routinesToPlan() throws(RoutineStoreError) -> [RoutineRecord] {
+        try requireLoaded()
+        return routinesOldestFirst()
+    }
+
+    // The routine a run is being started for; refused like `routinesToPlan`.
+    public func routineToRun(_ routineID: RoutineID) throws(RoutineStoreError) -> RoutineRecord {
+        try requireLoaded()
+        guard let routineRecord = routinesByRoutineID[routineID] else {
+            throw .unknownRoutine(routineID)
+        }
+        return routineRecord
     }
 
     // A new id whose short id no stored routine uses, so a routine's short id names
@@ -208,6 +245,48 @@ public actor RoutineStore {
         publishChange(.routineRemoved(routineID))
     }
 
+    // Carries out a change the user made. Returns the routine as saved, or nil once
+    // deleted.
+    @discardableResult
+    public func apply(_ routineChange: RoutineChange, at changeDate: Date) throws(RoutineStoreError) -> RoutineRecord? {
+        switch routineChange {
+        case .create(let title, let brief, let schedule, let autonomyLevel, let activation):
+            let newRoutineRecord = RoutineRecord(id: makeNewRoutineID(), title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, activation: activation, createdAt: changeDate)
+            try create(newRoutineRecord)
+            return newRoutineRecord
+        case .edit(let routineID, let title, let brief, let schedule, let autonomyLevel):
+            return try update(routineID, at: changeDate) { $0.edit(title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, at: changeDate) }
+        case .turnOn(let routineID):
+            return try update(routineID, at: changeDate) { $0.turnOn(at: changeDate) }
+        case .pauseByUser(let routineID):
+            return try update(routineID, at: changeDate) { $0.activation = .paused(reason: .byUser) }
+        case .delete(let routineID):
+            try delete(routineID)
+            return nil
+        }
+    }
+
+    // Saves what a planner decision spends or pauses, onto the routine as it is now (the
+    // plan was made a moment earlier; see `RoutineRecord.spendOccurrences` and
+    // `pauseAfterConsecutiveFailedRuns`). `.start` spends its occurrence, forward only:
+    // carry it out only once the run's job record is saved, as a second record of the
+    // spent occurrence beside the job's own (so an unreadable job.json on the next launch
+    // can't rerun it). Waits and `.none` save nothing.
+    public func carryOut(_ decision: RoutineRunDecision, at changeDate: Date) throws(RoutineStoreError) {
+        switch decision.action {
+        case .none, .waitForSystemWake, .waitForNetwork:
+            return
+        case .start(let occurrence):
+            try update(decision.routineID, at: changeDate) { $0.consumedThrough = max($0.consumedThrough, occurrence) }
+        case .consume(let consumedOccurrence, let consumption):
+            try update(decision.routineID, at: changeDate) { $0.spendOccurrences(through: consumedOccurrence, because: consumption) }
+        case .pause(let consecutiveFailedRunCount, let failureStreakResetAtWhenPlanned):
+            try update(decision.routineID, at: changeDate) {
+                $0.pauseAfterConsecutiveFailedRuns(count: consecutiveFailedRunCount, failureStreakResetAtWhenPlanned: failureStreakResetAtWhenPlanned)
+            }
+        }
+    }
+
     // MARK: Disk
 
     // Reads the file in the current format; any other version is refused rather than
@@ -240,8 +319,8 @@ public actor RoutineStore {
             return
         case .notLoaded:
             throw .routinesNotLoaded
-        case .unreadable(let readError):
-            throw readError
+        case .off(let fileError):
+            throw fileError
         }
     }
 
@@ -256,7 +335,9 @@ public actor RoutineStore {
             try FileManager.default.createDirectory(at: routinesFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try routinesFileData.write(to: routinesFileURL, options: .atomic)
         } catch {
-            throw .saveFailed(detail: error.localizedDescription)
+            let saveError = RoutineStoreError.saveFailed(detail: error.localizedDescription)
+            turnOff(saveError)
+            throw saveError
         }
         routinesByRoutineID = changedRoutinesByRoutineID
     }
