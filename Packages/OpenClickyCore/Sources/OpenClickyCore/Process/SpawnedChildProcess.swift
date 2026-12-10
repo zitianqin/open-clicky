@@ -75,9 +75,12 @@ final class SpawnedChildProcess: Sendable {
 
     private let reapState = OSAllocatedUnfairLock(initialState: ReapState())
 
-    // One serial queue for every child's exit source; the handlers only reap and
-    // resume continuations, so they never contend meaningfully.
+    // One serial queue for every child's exit source; the handlers only reap (waiting
+    // out the brief gap after an exit event) and resume continuations, so they never
+    // contend meaningfully.
     private static let exitMonitoringQueue = DispatchQueue(label: "com.openclicky.core.child-exit-monitoring")
+
+    private static let logger = Logger(subsystem: "com.openclicky.core", category: "SpawnedChildProcess")
 
     private init(
         processIdentifier: pid_t,
@@ -214,7 +217,7 @@ final class SpawnedChildProcess: Sendable {
             queue: Self.exitMonitoringQueue
         )
         exitEventSource.setEventHandler { [weak self] in
-            self?.reapIfExited()
+            self?.reapAfterExitEvent()
         }
         // A child that exits before the source is registered with the kernel never
         // delivers an exit event, so check once registration is complete.
@@ -223,6 +226,27 @@ final class SpawnedChildProcess: Sendable {
         }
         reapState.withLock { $0.exitEventSource = exitEventSource }
         exitEventSource.activate()
+    }
+
+    // The kernel posts the exit event before it makes the child waitable, so a `WNOHANG`
+    // reap straight after the event can find nothing (measured on macOS 27: up to 42 of
+    // 4,000 exits with several processes spawning in parallel), and no second event
+    // follows: the child stayed a zombie and every `waitForExit()` hung. Waiting with
+    // `WNOWAIT` blocks this serial queue (never the cooperative pool) only for that gap,
+    // since the child has already exited, and leaves the child unreaped, so the reap
+    // itself still happens under the lock.
+    private func reapAfterExitEvent() {
+        // Already reaped by the registration check: the pid may belong to someone else now.
+        guard !hasExited else { return }
+        var exitInformation = siginfo_t()
+        while waitid(P_PID, id_t(processIdentifier), &exitInformation, WEXITED | WNOWAIT) == -1 {
+            let waitErrorNumber = errno
+            guard waitErrorNumber == EINTR else {
+                Self.logger.error("Waiting for child \(self.processIdentifier) after its exit event failed: \(String(cString: strerror(waitErrorNumber)), privacy: .public)")
+                break
+            }
+        }
+        reapIfExited()
     }
 
     private func reapIfExited() {
