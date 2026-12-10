@@ -17,6 +17,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     case shortcut
     case voice
     case cursor
+    case jobs
 
     var id: Self { self }
 
@@ -26,6 +27,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .shortcut: return "Shortcut"
         case .voice: return "Voice"
         case .cursor: return "Cursor"
+        case .jobs: return "Jobs"
         }
     }
 
@@ -35,6 +37,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .shortcut: return "keyboard"
         case .voice: return "speaker.wave.2"
         case .cursor: return "cursorarrow"
+        case .jobs: return "briefcase"
         }
     }
 }
@@ -120,6 +123,8 @@ struct SettingsView: View {
             voiceSettingsTab
         case .cursor:
             cursorSettingsTab
+        case .jobs:
+            jobsSettingsTab
         }
     }
 
@@ -313,8 +318,6 @@ struct SettingsView: View {
                 answerSpeechRouter: companionManager.answerSpeechRouter,
                 microphoneUseMonitor: companionManager.microphoneUseMonitor
             )
-
-            JobAnnouncementSettingsRows(jobAnnouncer: companionManager.jobAnnouncer)
         }
     }
 
@@ -433,6 +436,68 @@ struct SettingsView: View {
                     set: { companionManager.setShownInScreenRecordings($0) }
                 )
             )
+        }
+    }
+
+    // MARK: - Jobs
+
+    /// Background jobs: what a new job may do without asking, and what
+    /// OpenClicky plays and says as jobs change.
+    private var jobsSettingsTab: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            JobAutonomySettingsRow(jobsModel: companionManager.jobsModel)
+
+            JobAnnouncementSettingsRows(jobAnnouncer: companionManager.jobAnnouncer)
+        }
+    }
+}
+
+/// The Autonomy row: how a new job treats what its agent must ask the user
+/// for (web searches and fetches). A job keeps the level it started with, so
+/// the hint says it's about new jobs. Its own view so it re-renders when the
+/// jobs model changes (SettingsView observes CompanionManager, which doesn't
+/// republish it).
+private struct JobAutonomySettingsRow: View {
+    @ObservedObject var jobsModel: JobsModel
+
+    var body: some View {
+        let selectedAutonomyLevel = jobsModel.autonomyLevelForNewJobs
+        SettingsRow(
+            systemImageName: "hand.raised",
+            title: "Autonomy",
+            hintText: Self.hintText(for: selectedAutonomyLevel)
+        ) {
+            PanelMenu(selectedOptionDisplayName: Self.displayName(for: selectedAutonomyLevel)) {
+                Picker("Autonomy", selection: Binding(
+                    get: { jobsModel.autonomyLevelForNewJobs },
+                    set: { jobsModel.setAutonomyLevelForNewJobs($0) }
+                )) {
+                    ForEach(JobAutonomyLevel.allCases, id: \.self) { autonomyLevel in
+                        Text(Self.displayName(for: autonomyLevel)).tag(autonomyLevel)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            .accessibilityLabel("Autonomy")
+            .accessibilityValue(Self.displayName(for: selectedAutonomyLevel))
+            .accessibilityHint(Self.hintText(for: selectedAutonomyLevel))
+        }
+    }
+
+    private static func displayName(for autonomyLevel: JobAutonomyLevel) -> String {
+        switch autonomyLevel {
+        case .askEachTime: return "Ask me each time"
+        case .denyAndCarryOn: return "Deny and carry on"
+        }
+    }
+
+    /// What the level means for the next job: the menu's labels don't say
+    /// which requests they cover, or that running jobs keep their own level.
+    private static func hintText(for autonomyLevel: JobAutonomyLevel) -> String {
+        switch autonomyLevel {
+        case .askEachTime: return "New jobs ask you before each web search or fetch."
+        case .denyAndCarryOn: return "New jobs can't search or fetch the web, and carry on without it."
         }
     }
 }
