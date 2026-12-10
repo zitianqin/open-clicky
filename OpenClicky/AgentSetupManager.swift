@@ -64,6 +64,9 @@ final class AgentSetupManager: ObservableObject {
     private var agentHarness: (any AgentHarness)?
     private var harnessStatusObservationTask: Task<Void, Never>?
     private var setupCheckTask: Task<Void, Never>?
+    /// The latest New chat, chained on the ones before it; `respond` waits
+    /// for it, so a turn never reaches the harness before it has forgotten.
+    private var pendingNewConversationTask: Task<Void, Never>?
     /// Finishes when every harness replaced so far has shut down (they shut
     /// down in the background, all at once), so quitting can wait for them.
     private var replacedHarnessesShutdownTask: Task<Void, Never>?
@@ -154,6 +157,20 @@ final class AgentSetupManager: ObservableObject {
         applySelectedModel(value: isDefaultPicked ? nil : modelValue)
     }
 
+    /// New chat: the agent forgets the conversation. Its session is replaced
+    /// once idle (see `AgentHarness.startNewConversation`). With no harness
+    /// running there's nothing remembered to forget: the next one starts
+    /// with no earlier exchanges.
+    func startNewConversation() {
+        guard let agentHarness else { return }
+        // Chained, so New chats clicked in a row reach the harness in order.
+        let previousNewConversationTask = pendingNewConversationTask
+        pendingNewConversationTask = Task {
+            await previousNewConversationTask?.value
+            await agentHarness.startNewConversation()
+        }
+    }
+
     /// Sends one turn to the agent, streaming its text through `onTextDelta`.
     /// Waits for a setup check that is still running, including one started
     /// by switching agents while waiting. Cancelling the calling task
@@ -167,6 +184,9 @@ final class AgentSetupManager: ObservableObject {
             await awaitedSetupCheckTask.value
             setupCheckTaskToAwait = setupCheckTask == awaitedSetupCheckTask ? nil : setupCheckTask
         }
+        // A message sent right after New chat must reach a harness that has
+        // already forgotten the old conversation.
+        await pendingNewConversationTask?.value
         guard let agentHarness else {
             throw AgentSetupError.agentNotReady(setupStatus)
         }

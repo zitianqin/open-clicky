@@ -176,6 +176,19 @@ final class CompanionManager: ObservableObject {
         .eraseToAnyPublisher()
     )
 
+    /// The chat as the shelf shows it: each message and its answer as it
+    /// streams, with the answer's suggestions. Fed only from the reply
+    /// parser's results; memory only (the app stores no history), and
+    /// emptied on New chat and on a switch to another agent, whose session
+    /// doesn't share the old one's memory.
+    @Published private(set) var conversationTranscript = ConversationTranscript()
+    /// The transcript entry the running turn answers, so a cancel can mark it stopped.
+    private var currentConversationEntryID: ConversationEntry.ID?
+    /// What the shelf reacts to that isn't a published state: an answer
+    /// starting, a press confirmed, the conversation cleared.
+    let shelfEvents = PassthroughSubject<ShelfEvent, Never>()
+    private var selectedAgentKindCancellable: AnyCancellable?
+
     /// The currently running agent response task, if any. Cancelled when the
     /// user speaks again (which interrupts the agent) so a new response can
     /// begin immediately; nil once a response has finished.
@@ -323,6 +336,17 @@ final class CompanionManager: ObservableObject {
         // Checks the agent CLI and starts its session now, so the first
         // question (or the onboarding demo) doesn't wait for it.
         agentSetupManager.start()
+        // Another agent's session doesn't remember this conversation (D3),
+        // so the shelf mustn't show it as if it did.
+        selectedAgentKindCancellable = agentSetupManager.$selectedAgentKind
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                // The turn in flight belongs to the agent being left, as
+                // New chat ends the one belonging to the chat being left.
+                self?.endInFlightVoiceInteraction()
+                self?.clearConversationTranscript()
+            }
         jobAnnouncementFeedCancellable = jobsModel.jobAnnouncementFeed
             .sink { [weak self] jobAnnouncementFeedEvent in
                 self?.jobAnnouncer.apply(jobAnnouncementFeedEvent)
@@ -394,11 +418,43 @@ final class CompanionManager: ObservableObject {
     /// new welcome overlay ignores, leaving the cursor hidden while it waits
     /// for that target.
     private func endInFlightVoiceInteraction() {
-        currentResponseTask?.cancel()
-        currentResponseTask = nil
+        cancelCurrentResponseTask()
         answerSpeechRouter.stopSaying()
         voiceState = .idle
         clearDetectedElementLocation()
+    }
+
+    /// Cancels the running turn (the agent is interrupted) and marks its
+    /// transcript entry stopped, keeping what had streamed so far. An entry
+    /// that already finished is left as it is.
+    private func cancelCurrentResponseTask() {
+        currentResponseTask?.cancel()
+        currentResponseTask = nil
+        if let currentConversationEntryID {
+            conversationTranscript.stopped(currentConversationEntryID)
+            self.currentConversationEntryID = nil
+        }
+    }
+
+    /// The shelf's Stop: ends the answer in flight, its speech, or the
+    /// silent answer on screen, as the next push-to-talk press would.
+    func stopAnswer() {
+        endInFlightVoiceInteraction()
+    }
+
+    /// New chat in the shelf: the agent forgets the conversation (the
+    /// session is replaced once idle) and the shelf empties. The answer in
+    /// flight ends first, since it belongs to the conversation being left.
+    func startNewChat() {
+        endInFlightVoiceInteraction()
+        agentSetupManager.startNewConversation()
+        clearConversationTranscript()
+    }
+
+    private func clearConversationTranscript() {
+        conversationTranscript.startedNewConversation()
+        currentConversationEntryID = nil
+        shelfEvents.send(.conversationCleared)
     }
 
     /// Called by MenuBarPanelManager each time the panel opens. The user may
@@ -732,6 +788,12 @@ final class CompanionManager: ObservableObject {
                     scheduleTransientHideIfNeeded()
                     return
                 }
+                // The caption shows the answer, so a peek of it would show
+                // the same words twice. Job announcements shown silently
+                // aren't the peeked answer.
+                if answerSpeechRouter.isShowingSilentChatAnswer {
+                    shelfEvents.send(.answerShownSilently)
+                }
                 transientHideTask?.cancel()
                 transientHideTask = nil
                 if !isCursorOverlayEnabled && !isOverlayVisible {
@@ -779,6 +841,8 @@ final class CompanionManager: ObservableObject {
             // Nothing is left to resume; this only lets the next answer play.
             localSpeechSynthesizer.resumePlayback()
             cancelOnboardingSequence()
+            // The user moved on: an answer peeking from the notch goes.
+            shelfEvents.send(.shortcutPressConfirmed)
         case .discarded:
             if localSpeechSynthesizer.wasQueuedSpeechDroppedWhilePaused {
                 endInFlightVoiceInteraction()
@@ -807,20 +871,24 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    /// An interaction is starting (a push-to-talk press, a suggestion
+    /// clicked): a pending fade is cancelled so the overlay stays, and in
+    /// transient mode the hidden cursor comes back for it.
+    private func bringTransientCursorBack() {
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isCursorOverlayEnabled && !isOverlayVisible {
+            showCursorOverlay(playWelcomeAnimation: false)
+        }
+    }
+
     private func beginPushToTalkPress() {
         // A dictation may still be typing its text after its recording ended.
         guard !buddyDictationManager.isDictationInProgress, !dictationController.isDictating else { return }
         isPushToTalkPressInProgress = true
         pushToTalkListeningFailureAwaitingPressEnd = nil
 
-        // Cancel any pending transient hide so the overlay stays visible
-        transientHideTask?.cancel()
-        transientHideTask = nil
-
-        // If the cursor is hidden, bring it back transiently for this interaction
-        if !isCursorOverlayEnabled && !isOverlayVisible {
-            showCursorOverlay(playWelcomeAnimation: false)
-        }
+        bringTransientCursorBack()
 
         updateAnswerInFlight(forShortcutPressStage: .began)
 
@@ -835,7 +903,7 @@ final class CompanionManager: ObservableObject {
                 },
                 submitDraftText: { [weak self] finalTranscript in
                     print("🗣️ Companion received transcript: \(finalTranscript)")
-                    self?.sendTranscriptToAgentWithScreenshot(transcript: finalTranscript)
+                    self?.sendUserMessage(finalTranscript, origin: .voice)
                 },
                 reportDictationStartFailure: { [weak self] dictationStartFailure in
                     self?.pushToTalkListeningFailed(dictationStartFailure)
@@ -912,10 +980,10 @@ final class CompanionManager: ObservableObject {
     private static func companionVoiceResponseSystemPrompt(for agentKind: AgentKind) -> String {
         switch agentKind {
         case .claudeCode:
-            return companionPersonaAndPointingPrompt(squareBracketRule: "don't use square brackets anywhere else in your reply, except for the job tag described below.")
+            return companionPersonaAndPointingPrompt(squareBracketRule: "don't use square brackets anywhere else in your reply, except for the next tag and the job tag described below.")
                 + "\n\n" + backgroundJobsPrompt
         case .codex:
-            return companionPersonaAndPointingPrompt(squareBracketRule: "don't use square brackets anywhere else in your reply.")
+            return companionPersonaAndPointingPrompt(squareBracketRule: "don't use square brackets anywhere else in your reply, except for the next tag described below.")
         }
     }
 
@@ -934,8 +1002,7 @@ final class CompanionManager: ObservableObject {
     - you can help with anything — coding, writing, general knowledge, brainstorming.
     - never say "simply" or "just".
     - don't read out code verbatim. describe what the code does or what needs to change conversationally.
-    - focus on giving a thorough, useful explanation. don't end with simple yes/no questions like "want me to explain more?" or "should i show you?" — those are dead ends that force the user to just say yes.
-    - instead, when it fits naturally, end by planting a seed — mention something bigger or more ambitious they could try, a related concept that goes deeper, or a next-level technique that builds on what you just explained. make it something worth coming back for, not a question they'd just nod to. it's okay to not end with anything extra if the answer is complete on its own.
+    - focus on giving a thorough, useful explanation. don't end with simple yes/no questions like "want me to explain more?" or "should i show you?" — those are dead ends that force the user to just say yes. where they could go next belongs in the next tag below, not in your spoken answer.
     - if you receive multiple screen images, the one labeled "primary focus" is where the cursor is — prioritize that one but reference others if relevant.
 
     element pointing:
@@ -949,9 +1016,14 @@ final class CompanionManager: ObservableObject {
 
     if pointing wouldn't help, append [POINT:none]. \(squareBracketRule)
 
+    next steps:
+    after the point tag, add a next tag with two or three short things the user would plausibly say to you next, written the way they'd say them, in their language: [NEXT:first|second|third]. each one shows up as a button under your answer, and clicking it sends exactly that text as their next message, so it has to make sense on its own. keep each to a few words, one line, never more than one short sentence. they're never read aloud. leave the tag out for small talk, or when there's clearly nothing more to do. inside it, write | as \\| and ] as \\].
+
+    the tags always come in this order, each at most once: point, then next, then (when there is one) the job tag.
+
     examples:
-    - user asks how to color grade in final cut: "you'll want to open the color inspector — it's right up in the top right area of the toolbar. click that and you'll get all the color wheels and curves. [POINT:1100,42:color inspector]"
-    - user asks what html is: "html stands for hypertext markup language, it's basically the skeleton of every web page. curious how it connects to the css you're looking at? [POINT:none]"
+    - user asks how to color grade in final cut: "you'll want to open the color inspector — it's right up in the top right area of the toolbar. click that and you'll get all the color wheels and curves. [POINT:1100,42:color inspector] [NEXT:how do curves work|match the color of two clips|what's a lut]"
+    - user asks what html is: "html stands for hypertext markup language, it's basically the skeleton of every web page. [POINT:none] [NEXT:how does css fit in|what's in a page's head|show me a tag on this page]"
     - user asks how to commit in xcode: "see that source control menu up top? click that and hit commit, or you can use command option c as a shortcut. [POINT:285,11:source control]"
     - element is on screen 2 (not where cursor is): "that's over on your other monitor — see the terminal window? [POINT:400,300:terminal:screen2]"
     """
@@ -977,7 +1049,7 @@ final class CompanionManager: ObservableObject {
     each turn may come with the user's jobs in an <openclicky_jobs> block. only the newest block is current; older ones earlier in the conversation are out of date. use it to answer questions about how jobs are going, and never say a job is done unless the newest block says it's done.
     to add to a job: [JOB:continue:id] followed by what to add. to cancel a job: [JOB:cancel:id]. use only ids from the newest block. openclicky says out loud which job it changed, so for continue and cancel you can skip your own acknowledgement.
 
-    at most one job tag per reply. it's always the very last thing, after the point tag. nothing after a job tag is read aloud.
+    at most one job tag per reply. it's always the very last thing, after the point and next tags. nothing after a job tag is read aloud.
 
     example:
     - user, looking at a list of three tents, asks you to compare them in the background: "on it, i'll put together a tent comparison in the background. [POINT:none]
@@ -987,14 +1059,46 @@ final class CompanionManager: ObservableObject {
 
     // MARK: - Agent Response Pipeline
 
-    /// Captures a screenshot of every screen, sends it with the transcript to
-    /// the agent, and speaks each sentence as soon as it has streamed in. The
-    /// cursor shows the spinner until the first sentence is audible. The
-    /// answer may end with a [POINT:x,y:label] tag (any case), which flies
-    /// the buddy to that element; the tag itself is never spoken.
-    private func sendTranscriptToAgentWithScreenshot(transcript: String) {
-        currentResponseTask?.cancel()
+    /// Clicking a suggestion under an answer in the shelf: its text is sent
+    /// as the user's next message, exactly as shown. Like a push-to-talk
+    /// press, it replaces whatever OpenClicky was saying or working on. A
+    /// click while the microphone is recording is ignored: the user is
+    /// already saying something else.
+    func sendSuggestion(_ suggestedNextStep: String) {
+        guard !buddyDictationManager.isDictationInProgress,
+              !dictationController.isDictating,
+              !isPushToTalkPressInProgress
+        else { return }
+        endInFlightVoiceInteraction()
+        cancelOnboardingSequence()
+        // The answer may point, so the transient cursor comes back for it.
+        bringTransientCursorBack()
+        sendUserMessage(suggestedNextStep, origin: .suggestion)
+    }
+
+    /// The one turn pipeline for every message, however it was asked (D4:
+    /// typed and suggestion turns get the same screenshots as voice, so
+    /// pointing works for them too). Captures a screenshot of every screen,
+    /// sends it with the message to the agent, speaks each sentence as soon
+    /// as it has streamed in and shows the answer in the shelf's
+    /// transcript as it streams. The cursor shows the spinner until the
+    /// first sentence is audible. The answer may end with a
+    /// [POINT:x,y:label] tag (any case), which flies the buddy to that
+    /// element, and a [NEXT:…] tag, whose suggestions the shelf shows; the
+    /// tags are never spoken or shown. A JOB directive goes through the
+    /// same routing whatever the origin.
+    private func sendUserMessage(_ userText: String, origin: ConversationEntryOrigin) {
+        cancelCurrentResponseTask()
         answerSpeechRouter.stopSaying()
+        let conversationEntryID = conversationTranscript.userSent(userText, origin: origin)
+        currentConversationEntryID = conversationEntryID
+        shelfEvents.send(.answerStarted(origin: origin))
+        // During a call this answer will be shown in the overlay's caption,
+        // so it isn't peeked as well (see `bindSilentAnswerState` for a call
+        // starting mid-answer). It's still in the transcript.
+        if answerSpeechRouter.isKeepingQuiet {
+            shelfEvents.send(.answerShownSilently)
+        }
 
         currentResponseTask = Task {
             voiceState = .processing
@@ -1016,7 +1120,9 @@ final class CompanionManager: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 print("⚠️ Screen capture failed: \(error)")
-                speakErrorMessage("I couldn't take a screenshot. Open the OpenClicky menu to check Screen Recording.")
+                let screenCaptureFailureMessage = "I couldn't take a screenshot. Open the OpenClicky menu to check Screen Recording."
+                conversationTranscript.failed(conversationEntryID, message: screenCaptureFailureMessage)
+                speakErrorMessage(screenCaptureFailureMessage)
                 finishCurrentResponse()
                 return
             }
@@ -1026,13 +1132,15 @@ final class CompanionManager: ObservableObject {
             do {
                 let agentReplyEnding = try await respondWhileSpeakingSentences(
                     to: AgentTurnInput(
-                        userText: transcript,
+                        userText: userText,
                         images: screenCaptures.map(Self.makeAgentTurnImage(from:)),
                         turnContext: jobRecallBlock?.promptText
                     ),
+                    conversationEntryID: conversationEntryID,
                     jobShortIDsInRecallBlock: jobRecallBlock?.jobShortIDs ?? []
                 )
                 guard !Task.isCancelled else { return }
+                conversationTranscript.finished(conversationEntryID, with: agentReplyEnding)
                 pointAtElementIfRequested(by: agentReplyEnding.pointTarget, screenCaptures: screenCaptures)
                 if let jobDirective = agentReplyEnding.jobDirective {
                     // The directive's ids and rules belong to the agent the turn
@@ -1049,8 +1157,12 @@ final class CompanionManager: ObservableObject {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 print("⚠️ Agent response error: \(error)")
                 if let spokenErrorMessage = Self.spokenMessage(forAgentResponseError: error, agentKind: agentSetupManager.selectedAgentKind) {
+                    conversationTranscript.failed(conversationEntryID, message: spokenErrorMessage)
                     answerSpeechRouter.stopSaying()
                     speakErrorMessage(spokenErrorMessage)
+                } else {
+                    // Replaced by a newer turn, or the agent shut down: nothing to say.
+                    conversationTranscript.stopped(conversationEntryID)
                 }
             }
 
@@ -1064,10 +1176,15 @@ final class CompanionManager: ObservableObject {
     /// first "[" onward is held back until the end, so a pointing tag or a
     /// job brief is never spoken; cancelling the task stops both the agent
     /// turn and the speaking, and throws `CancellationError`.
-    private func respondWhileSpeakingSentences(to agentTurnInput: AgentTurnInput, jobShortIDsInRecallBlock: Set<JobShortID>) async throws -> AgentReplyEnding {
+    private func respondWhileSpeakingSentences(
+        to agentTurnInput: AgentTurnInput,
+        conversationEntryID: ConversationEntry.ID,
+        jobShortIDsInRecallBlock: Set<JobShortID>
+    ) async throws -> AgentReplyEnding {
         let (streamedTextDeltas, streamedTextDeltasContinuation) = AsyncStream.makeStream(of: String.self)
         async let streamedReplyEnding: AgentReplyEnding? = speakSentencesAsTheyStream(
             from: streamedTextDeltas,
+            conversationEntryID: conversationEntryID,
             jobShortIDsInRecallBlock: jobShortIDsInRecallBlock
         )
 
@@ -1093,17 +1210,28 @@ final class CompanionManager: ObservableObject {
         return agentReplyEnding
     }
 
-    /// Speaks the streamed answer and reads its ending through one
-    /// `AgentReplyStreamParser`, so speech and the POINT/JOB directives come
-    /// from the same parse of the same text. Continue and cancel may only
-    /// name the jobs in this turn's recall block. Returns nil when cancelled,
-    /// so a cut-off reply never reaches its directive.
-    private func speakSentencesAsTheyStream(from streamedTextDeltas: AsyncStream<String>, jobShortIDsInRecallBlock: Set<JobShortID>) async -> AgentReplyEnding? {
+    /// Speaks the streamed answer, shows it in the transcript entry
+    /// `conversationEntryID` and reads its ending, all through one
+    /// `AgentReplyStreamParser`, so speech, the shown text and the
+    /// POINT/NEXT/JOB directives come from the same parse of the same text.
+    /// Continue and cancel may only name the jobs in this turn's recall
+    /// block. Returns nil when cancelled, so a cut-off reply never reaches
+    /// its directive. The ending's displayable remainder is added by
+    /// `ConversationTranscript.finished`, with the suggestions.
+    private func speakSentencesAsTheyStream(
+        from streamedTextDeltas: AsyncStream<String>,
+        conversationEntryID: ConversationEntry.ID,
+        jobShortIDsInRecallBlock: Set<JobShortID>
+    ) async -> AgentReplyEnding? {
         var agentReplyStreamParser = AgentReplyStreamParser(jobShortIDsInRecallBlock: jobShortIDsInRecallBlock)
         for await textDelta in streamedTextDeltas {
             guard !Task.isCancelled else { return nil }
-            for completedSentence in agentReplyStreamParser.appendStreamedText(textDelta).spokenSentences {
+            let agentReplyStreamUpdate = agentReplyStreamParser.appendStreamedText(textDelta)
+            for completedSentence in agentReplyStreamUpdate.spokenSentences {
                 answerSpeechRouter.say(completedSentence)
+            }
+            if !agentReplyStreamUpdate.displayableTextDelta.isEmpty {
+                conversationTranscript.answerTextAppended(agentReplyStreamUpdate.displayableTextDelta, to: conversationEntryID)
             }
         }
         guard !Task.isCancelled else { return nil }

@@ -46,7 +46,14 @@ final class JobsModel: ObservableObject {
     /// every directive is refused by the center.
     @Published private(set) var availability: JobsAvailability = .unavailable(.notStartedYet)
     /// Every job's record, as the store last published it.
-    @Published private(set) var jobRecordsByJobID: [JobID: JobRecord] = [:]
+    @Published private(set) var jobRecordsByJobID: [JobID: JobRecord] = [:] {
+        didSet {
+            stackedJobCards = JobCardPresentation.stackedCards(from: Array(jobRecordsByJobID.values))
+        }
+    }
+    /// The cards that aren't dismissed, most urgent first: the one place the
+    /// card order is worked out, read by the card stack and the shelf.
+    @Published private(set) var stackedJobCards: [JobCardPresentation] = []
     /// Job folders in the store that couldn't be read at launch.
     @Published private(set) var recordLoadFailures: [JobRecordLoadFailure] = []
     @Published private(set) var activityLineByJobID: [JobID: String] = [:]
@@ -56,6 +63,8 @@ final class JobsModel: ObservableObject {
     /// than the first `JobCardPresentation.maximumVisibleCardCount`. App-side
     /// only: it's how the stack is shown, not anything about a job.
     @Published private(set) var isCardStackExpanded = false
+    /// A Jobs list click asked to see a job's card: the shelf opens to show it.
+    let cardShowRequests = PassthroughSubject<Void, Never>()
     /// A Jobs list click on a dismissed job, until its un-dismissed record arrives.
     private var jobIDWaitingToBeShown: JobID?
 
@@ -192,11 +201,10 @@ final class JobsModel: ObservableObject {
     /// The cards to stack, most urgent first, and how many more there are:
     /// every card that isn't dismissed while the stack is expanded.
     var cardStack: (visibleCards: [JobCardContent], hiddenCardCount: Int) {
-        let jobRecords = Array(jobRecordsByJobID.values)
         if isCardStackExpanded {
-            return (JobCardPresentation.stackedCards(from: jobRecords).map(makeCardContent(for:)), 0)
+            return (stackedJobCards.map(makeCardContent(for:)), 0)
         }
-        let (visibleCardPresentations, hiddenCardCount) = JobCardPresentation.cardStack(from: jobRecords)
+        let (visibleCardPresentations, hiddenCardCount) = JobCardPresentation.cardStack(ofStackedCards: stackedJobCards)
         return (visibleCardPresentations.map(makeCardContent(for:)), hiddenCardCount)
     }
 
@@ -205,8 +213,7 @@ final class JobsModel: ObservableObject {
     /// instead of showing every card at once.
     private func collapseCardStackIfEverythingFits() {
         guard isCardStackExpanded else { return }
-        let stackedCardCount = JobCardPresentation.stackedCards(from: Array(jobRecordsByJobID.values)).count
-        if stackedCardCount <= JobCardPresentation.maximumVisibleCardCount {
+        if stackedJobCards.count <= JobCardPresentation.maximumVisibleCardCount {
             isCardStackExpanded = false
         }
     }
@@ -222,12 +229,14 @@ final class JobsModel: ObservableObject {
     func showCard(of jobID: JobID) {
         guard let shownJobRecord = jobRecordsByJobID[jobID] else { return }
         guard shownJobRecord.isDismissed else {
+            cardShowRequests.send()
             expandCardStackIfCardIsHidden(jobID)
             return
         }
-        // The stack is expanded, if needed, when the un-dismissed record
-        // arrives (`apply`): deciding now would read the card as dismissed, and
-        // other jobs' changes arriving first could collapse the stack again.
+        // The shelf is asked to show the card, and the stack expanded if
+        // needed, when the un-dismissed record arrives (`apply`): asking now
+        // would find no card to show (an empty shelf closes again), and other
+        // jobs' changes arriving first could collapse the stack again.
         jobIDWaitingToBeShown = jobID
         Task {
             do {
@@ -246,7 +255,7 @@ final class JobsModel: ObservableObject {
     /// Expands the stack when the job's card sits past the collapsed stack's
     /// cards, so a Jobs list click always shows it.
     private func expandCardStackIfCardIsHidden(_ jobID: JobID) {
-        let collapsedCardStack = JobCardPresentation.cardStack(from: Array(jobRecordsByJobID.values))
+        let collapsedCardStack = JobCardPresentation.cardStack(ofStackedCards: stackedJobCards)
         if !collapsedCardStack.visibleCards.contains(where: { $0.jobID == jobID }) {
             isCardStackExpanded = true
         }
@@ -403,6 +412,7 @@ final class JobsModel: ObservableObject {
             if changedJobRecord.id == jobIDWaitingToBeShown, !changedJobRecord.isDismissed {
                 jobIDWaitingToBeShown = nil
                 expandCardStackIfCardIsHidden(changedJobRecord.id)
+                cardShowRequests.send()
             }
             // The loaded records and recovery's changes all come before the
             // first availability event (see `JobCenter.start`).

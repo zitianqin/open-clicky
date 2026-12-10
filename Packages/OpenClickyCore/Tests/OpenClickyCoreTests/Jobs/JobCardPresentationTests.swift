@@ -83,11 +83,11 @@ struct JobCardPresentationTests {
         var dismissed = try makeRecord(title: "Dismissed", afterEvents: Self.running)
         dismissed.isDismissed = true
 
-        let (visibleCards, hiddenCardCount) = JobCardPresentation.cardStack(from: [olderFinished, waiting, dismissed, newerFinished, working, needingYou])
+        let (visibleCards, hiddenCardCount) = JobCardPresentation.cardStack(ofStackedCards: JobCardPresentation.stackedCards(from: [olderFinished, waiting, dismissed, newerFinished, working, needingYou]))
 
         #expect(visibleCards.map(\.title) == ["Needs you", "Working", "Waiting"])
         #expect(hiddenCardCount == 2)
-        let (allCards, _) = JobCardPresentation.cardStack(from: [olderFinished, newerFinished])
+        let (allCards, _) = JobCardPresentation.cardStack(ofStackedCards: JobCardPresentation.stackedCards(from: [olderFinished, newerFinished]))
         #expect(allCards.map(\.title) == ["Newer finished", "Older finished"])
 
         // Expanded, the stack shows every card that isn't dismissed, in the same order.

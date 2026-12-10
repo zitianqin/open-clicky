@@ -44,7 +44,7 @@ struct OpenClickyApp: App {
 @MainActor
 final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarPanelManager: MenuBarPanelManager?
-    private var jobCardStackPanelManager: JobCardStackPanelManager?
+    private var shelfPanelManager: ShelfPanelManager?
     private let companionManager = CompanionManager()
     private lazy var settingsWindowController = SettingsWindowController(companionManager: companionManager)
 
@@ -60,9 +60,9 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
                 self?.showSettingsWindow()
             }
         )
-        jobCardStackPanelManager = JobCardStackPanelManager(
-            jobsModel: companionManager.jobsModel,
-            isShownInScreenRecordingsPublisher: companionManager.$isShownInScreenRecordings
+        shelfPanelManager = ShelfPanelManager(
+            companionManager: companionManager,
+            jobsModel: companionManager.jobsModel
         )
         // Also starts the background jobs: launch recovery, then the jobs
         // still waiting.
