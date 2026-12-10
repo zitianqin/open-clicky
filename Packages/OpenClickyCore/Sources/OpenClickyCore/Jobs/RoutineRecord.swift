@@ -9,6 +9,41 @@ public enum RoutinePauseReason: Codable, Hashable, Sendable {
     case afterConsecutiveFailedRuns(count: Int)
 }
 
+// The most a routine's run may spend per turn, in US dollars, passed to Claude Code as
+// `--max-budget-usd` (`ClaudeJobLaunchArguments.spendLimitArguments`). The CLI checks it
+// after each request to the model, so a turn can go over by one request (FINDINGS §29):
+// the limit is "about", never exact. Always more than zero: a value that isn't is refused
+// when made and when read, so routines.json with one is unreadable rather than run
+// without a limit or with one that stops every run at once.
+public struct JobSpendLimit: Codable, Hashable, Sendable {
+    public let maximumUSD: Decimal
+
+    public init?(maximumUSD: Decimal) {
+        guard maximumUSD.isFinite, maximumUSD > 0 else { return nil }
+        self.maximumUSD = maximumUSD
+    }
+
+    // The flag's value: `Decimal`'s description, which always uses "." whatever the
+    // user's locale, and never an exponent.
+    var commandLineValue: String {
+        maximumUSD.description
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let decodedMaximumUSD = try container.decode(Decimal.self)
+        guard let spendLimit = JobSpendLimit(maximumUSD: decodedMaximumUSD) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "A spend limit must be more than zero, got \(decodedMaximumUSD)")
+        }
+        self = spendLimit
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(maximumUSD)
+    }
+}
+
 // Whether a routine runs on its schedule.
 public enum RoutineActivation: Codable, Hashable, Sendable {
     // Saved but never turned on: a routine the chat agent created waits here until the
@@ -33,6 +68,9 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
     public var schedule: RoutineSchedule
     // Snapshotted onto each run's job, like a job's own level.
     public var autonomyLevel: JobAutonomyLevel
+    // Snapshotted onto each run's job (`JobRoutineRun.spendLimit`); nil runs without one.
+    // Added after routines.json's first version: a file without it decodes as nil.
+    public var spendLimitPerRunUSD: JobSpendLimit?
     public var activation: RoutineActivation
     public let createdAt: Date
     public var updatedAt: Date
@@ -53,6 +91,7 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
         brief: String,
         schedule: RoutineSchedule,
         autonomyLevel: JobAutonomyLevel,
+        spendLimitPerRunUSD: JobSpendLimit? = nil,
         activation: RoutineActivation,
         createdAt: Date
     ) {
@@ -61,6 +100,7 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
         self.brief = brief
         self.schedule = schedule
         self.autonomyLevel = autonomyLevel
+        self.spendLimitPerRunUSD = spendLimitPerRunUSD
         self.activation = activation
         self.createdAt = createdAt
         updatedAt = createdAt
@@ -77,6 +117,10 @@ public struct JobRoutineRun: Codable, Hashable, Sendable {
     // The scheduled time this run is for; nil for a run the user started by hand (Run
     // now), which spends no occurrence.
     public let occurrence: Date?
+    // The routine's `spendLimitPerRunUSD` when the run was created, applied to every turn
+    // of the run's job; nil runs without one. A snapshot, like the autonomy level, so
+    // editing the routine never changes a run that exists.
+    public let spendLimit: JobSpendLimit?
     // How the latest turn that sent the routine's brief ended (`JobTurn.initialBrief`),
     // set by the record whenever such a turn finishes. Only it counts toward the failure
     // streak: a follow-up the user sends later is their own work, not the routine's. A
@@ -90,9 +134,10 @@ public struct JobRoutineRun: Codable, Hashable, Sendable {
     // so the streak reads the same after a relaunch. Cleared when the brief is sent again.
     public internal(set) var briefTurnSpannedSleep: Bool
 
-    public init(routineID: RoutineID, occurrence: Date?) {
+    public init(routineID: RoutineID, occurrence: Date?, spendLimit: JobSpendLimit? = nil) {
         self.routineID = routineID
         self.occurrence = occurrence
+        self.spendLimit = spendLimit
         briefTurnOutcome = nil
         briefTurnSpannedSleep = false
     }
@@ -100,16 +145,19 @@ public struct JobRoutineRun: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case routineID
         case occurrence
+        case spendLimit
         case briefTurnOutcome
         case briefTurnSpannedSleep
     }
 
     // By hand only so a record saved before `briefTurnSpannedSleep` existed reads it as
-    // false (see `JobRecord.currentSchemaVersion`).
+    // false, and one saved before `spendLimit` existed as no limit (see
+    // `JobRecord.currentSchemaVersion`).
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         routineID = try container.decode(RoutineID.self, forKey: .routineID)
         occurrence = try container.decodeIfPresent(Date.self, forKey: .occurrence)
+        spendLimit = try container.decodeIfPresent(JobSpendLimit.self, forKey: .spendLimit)
         briefTurnOutcome = try container.decodeIfPresent(JobOutcome.self, forKey: .briefTurnOutcome)
         briefTurnSpannedSleep = try container.decodeIfPresent(Bool.self, forKey: .briefTurnSpannedSleep) ?? false
     }
@@ -118,8 +166,8 @@ public struct JobRoutineRun: Codable, Hashable, Sendable {
 // A change the user makes to the routines (Settings; S6 adds voice), carried out by
 // `RoutineStore.apply(_:at:)` on `JobCenter.routineStore`.
 public enum RoutineChange: Hashable, Sendable {
-    case create(title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, activation: RoutineActivation)
-    case edit(RoutineID, title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel)
+    case create(title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, spendLimitPerRunUSD: JobSpendLimit?, activation: RoutineActivation)
+    case edit(RoutineID, title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, spendLimitPerRunUSD: JobSpendLimit?)
     // Turn on: a routine awaiting confirmation, or a paused one.
     case turnOn(RoutineID)
     case pauseByUser(RoutineID)
@@ -132,21 +180,24 @@ extension RoutineRecord {
     // (`consumedThrough`), as creating does (`init`), so none of them starts a surprise
     // catch-up run for a time the user wasn't expecting one. Turning on also restarts the
     // failure streak, so the failures that paused the routine can't pause it again at once.
-    mutating func edit(title newTitle: String, brief newBrief: String, schedule newSchedule: RoutineSchedule, autonomyLevel newAutonomyLevel: JobAutonomyLevel, at changeDate: Date) {
+    mutating func edit(title newTitle: String, brief newBrief: String, schedule newSchedule: RoutineSchedule, autonomyLevel newAutonomyLevel: JobAutonomyLevel, spendLimitPerRunUSD newSpendLimitPerRunUSD: JobSpendLimit?, at changeDate: Date) {
         title = newTitle
         brief = newBrief
         schedule = newSchedule
         autonomyLevel = newAutonomyLevel
+        spendLimitPerRunUSD = newSpendLimitPerRunUSD
         consumedThrough = changeDate
     }
 
     // Whether a run started from `claimedRoutineRecord` is still the run this routine
-    // wants: not paused or turned off since, and the same brief, schedule and level.
+    // wants: not paused or turned off since, and the same brief, schedule, level and spend
+    // limit.
     func runsTheSameWork(as claimedRoutineRecord: RoutineRecord) -> Bool {
         activation == claimedRoutineRecord.activation
             && brief == claimedRoutineRecord.brief
             && schedule == claimedRoutineRecord.schedule
             && autonomyLevel == claimedRoutineRecord.autonomyLevel
+            && spendLimitPerRunUSD == claimedRoutineRecord.spendLimitPerRunUSD
     }
 
     mutating func turnOn(at changeDate: Date) {

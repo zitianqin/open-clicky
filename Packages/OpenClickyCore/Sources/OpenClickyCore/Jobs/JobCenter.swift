@@ -367,8 +367,14 @@ public actor JobCenter {
     // `jobID` comes from `store.makeNewJobID()`. A routine run makes it first, so it can
     // re-check its routine with no suspension left before the job is created. A skill that
     // can't be copied refuses the job rather than starting it without the skill: the user
-    // enabled it, and a job quietly missing it would do the work differently.
+    // enabled it, and a job quietly missing it would do the work differently. The one
+    // place jobs are created, so it holds the routine-only rule: a level only routines may
+    // have (`JobAutonomyLevel.isRoutineOnly`) is refused for any other job, whatever the
+    // caller passed.
     private func startNewJob(jobID: JobID, title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, skills: [LibrarySkill], routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
+        if autonomyLevel.isRoutineOnly, routineRun == nil {
+            return .refused(.autonomyLevelOnlyForRoutines(autonomyLevel))
+        }
         let workspace: JobWorkspace
         do {
             workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: title, inAgentFolder: agentFolderURL)
@@ -746,7 +752,7 @@ public actor JobCenter {
         guard currentRoutineRecord.runsTheSameWork(as: routineRecord) else {
             return .refused(.routineChangedWhileStarting)
         }
-        let routineRun = JobRoutineRun(routineID: routineID, occurrence: occurrence)
+        let routineRun = JobRoutineRun(routineID: routineID, occurrence: occurrence, spendLimit: routineRecord.spendLimitPerRunUSD)
         switch await startNewJob(jobID: jobID, title: routineRecord.title, brief: routineRecord.brief, modelIdentifier: modelIdentifier, autonomyLevel: routineRecord.autonomyLevel, skills: skills, routineRun: routineRun) {
         case .started:
             return .started(jobID)

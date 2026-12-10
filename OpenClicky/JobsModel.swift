@@ -176,13 +176,14 @@ final class JobsModel: ObservableObject {
     }
 
     /// A saved value this version doesn't know (written by a newer one, or
-    /// edited) is logged and read as the default, which asks before anything.
+    /// edited), or one only routines may have, is logged and read as the
+    /// default, which asks before anything.
     private static func readSavedAutonomyLevelForNewJobs() -> JobAutonomyLevel {
         guard let savedRawValue = UserDefaults.standard.string(forKey: autonomyLevelForNewJobsDefaultsKey) else {
             return .defaultLevel
         }
-        guard let savedAutonomyLevel = JobAutonomyLevel(rawValue: savedRawValue) else {
-            logger.error("Unknown saved job autonomy level \(savedRawValue, privacy: .public); using the default")
+        guard let savedAutonomyLevel = JobAutonomyLevel(rawValue: savedRawValue), !savedAutonomyLevel.isRoutineOnly else {
+            logger.error("Unknown or routine-only saved job autonomy level \(savedRawValue, privacy: .public); using the default")
             return .defaultLevel
         }
         return savedAutonomyLevel

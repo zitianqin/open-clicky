@@ -131,6 +131,27 @@ struct JobStoreTests {
         #expect(olderRecord.id == jobRecord.id)
     }
 
+    // A search-without-asking routine run round-trips with its spend limit. A level this
+    // version doesn't know (a newer one wrote it) fails the record's decoding, so the
+    // record is listed as unreadable and never run at a guessed level; so does a spend
+    // limit that isn't more than zero.
+    @Test func searchLevelAndSpendLimitRoundTripAndUnknownValuesDontDecode() throws {
+        let spendLimit = try #require(JobSpendLimit(maximumUSD: Decimal(string: "0.5", locale: Locale(identifier: "en_US_POSIX"))!))
+        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Briefing", brief: "Brief me.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .searchWithoutAsking, createdAt: creationDate, routineRun: JobRoutineRun(routineID: RoutineID(uuid: UUID()), occurrence: nil, spendLimit: spendLimit))
+        let encodedRecordData = try JSONEncoder().encode(jobRecord)
+        #expect(try JobStore.decodeRecord(from: encodedRecordData) == jobRecord)
+
+        var recordObject = try #require(try JSONSerialization.jsonObject(with: encodedRecordData) as? [String: Any])
+        recordObject["autonomyLevel"] = "fetchWithoutAsking"
+        #expect(throws: (any Error).self) { try JobStore.decodeRecord(from: try JSONSerialization.data(withJSONObject: recordObject)) }
+
+        recordObject["autonomyLevel"] = JobAutonomyLevel.searchWithoutAsking.rawValue
+        var routineRunObject = try #require(recordObject["routineRun"] as? [String: Any])
+        routineRunObject["spendLimit"] = 0
+        recordObject["routineRun"] = routineRunObject
+        #expect(throws: (any Error).self) { try JobStore.decodeRecord(from: try JSONSerialization.data(withJSONObject: recordObject)) }
+    }
+
     // The refusals are the latest turn's: a new turn starting clears the last one's.
     @Test func newTurnClearsTheLastTurnsRefusals() throws {
         var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Trip plan", brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .denyAndCarryOn, createdAt: creationDate)

@@ -316,6 +316,15 @@ struct ClaudeJobTurnResult: Sendable, Equatable, Decodable {
         )
     }
 
+    // The `subtype` of a result for a turn Claude Code stopped at `--max-budget-usd`, with
+    // `is_error` true and `terminal_reason` "budget_exhausted" (FINDINGS §29). The subtype
+    // alone decides: it names the cause, while `terminal_reason` is informational.
+    static let spendLimitReachedSubtype = "error_max_budget_usd"
+
+    var reportsSpendLimitReached: Bool {
+        turnResult.isError && turnResult.subtype == Self.spendLimitReachedSubtype
+    }
+
     // The start of the error a `--resume` reports, with no `system/init`, when the CLI no
     // longer has the session's conversation (FINDINGS §11, §12). Only the message tells
     // it apart from other errors before init.

@@ -63,21 +63,45 @@ public struct JobFinalMessage: Codable, Hashable, Sendable {
 // How a job treats what its agent must ask the user for: WebFetch, WebSearch and
 // anything else its permission mode doesn't allow by itself. Snapshotted onto the record
 // when the job is created (`JobRecord.autonomyLevel`), so changing the setting never
-// changes a job that already exists, its follow-ups or its resumes. The levels differ
-// only in who answers a request: both run with the same permission mode, tools and
-// `--restricted` lockdown (`ClaudeJobLaunchArguments`), and neither maps to Claude's
-// bypassPermissions or Codex's danger-full-access. Claude jobs only for now: Codex jobs
-// don't exist yet.
+// changes a job that already exists, its follow-ups or its resumes. Every level runs with
+// the same permission mode and `--restricted` lockdown; they differ in the tools named
+// and how requests are answered (`ClaudeJobToolName.requestedTools(for:)`,
+// `ClaudeJobLaunchArguments`), and none maps to Claude's bypassPermissions or Codex's
+// danger-full-access. Claude jobs only for now: Codex jobs don't exist yet. A record
+// holding a level this version doesn't know (written by a newer one) doesn't decode, so
+// it is listed as unreadable rather than run with a guessed level.
 public enum JobAutonomyLevel: String, Codable, Hashable, Sendable, CaseIterable {
     // Every request puts the job in needs-you until the user clicks Allow once or Deny.
     case askEachTime
     // Every request is refused at once, nobody is asked, and the job carries on without
     // it. The card lists what was refused (`JobRecord.latestTurnRefusals`).
     case denyAndCarryOn
+    // Routine runs only (`isRoutineOnly`): WebSearch runs without asking, WebFetch isn't
+    // there at all, and any other request is refused as under `denyAndCarryOn`. Search
+    // queries are then the job's only way out, so a page it reads can't make it send its
+    // folder to an address. It exists because a routine runs unattended: asking would leave
+    // it waiting in needs-you, and no web at all makes a briefing useless (FINDINGS §28).
+    case searchWithoutAsking
 
     // What a new job gets until the user picks a level, and what a record saved before
     // levels existed reads as: the behaviour those jobs ran with.
     public static let defaultLevel: JobAutonomyLevel = .askEachTime
+
+    // Whether only a routine's runs may be created at this level. `searchWithoutAsking` is
+    // the one job-wide grant (WebSearch is pre-allowed), so it is given only where the user
+    // set it on a routine they reviewed; a chat job is refused at creation
+    // (`JobCenter.startNewJob`), whatever the chat turn passed.
+    public var isRoutineOnly: Bool {
+        switch self {
+        case .askEachTime, .denyAndCarryOn:
+            return false
+        case .searchWithoutAsking:
+            return true
+        }
+    }
+
+    // The levels Settings › Jobs › Autonomy offers for the user's own jobs, in menu order.
+    public static let levelsForChatJobs: [JobAutonomyLevel] = allCases.filter { !$0.isRoutineOnly }
 }
 
 // A tool call the job's CLI refused during a turn: outside the job folder

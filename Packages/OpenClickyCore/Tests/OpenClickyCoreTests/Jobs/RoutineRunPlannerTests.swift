@@ -329,7 +329,7 @@ struct RoutineRunPlannerTests {
     @Test func savingADecisionNeverUndoesAUsersChange() throws {
         let editDate = try date("2026-12-10T09:00:00+11:00")
         var briefing = routine(try dailyAtEight(), consumedThrough: try date("2026-12-01T00:00:00+11:00"))
-        briefing.edit(title: "Briefing", brief: "new brief", schedule: try dailyAtEight(), autonomyLevel: .askEachTime, at: editDate)
+        briefing.edit(title: "Briefing", brief: "new brief", schedule: try dailyAtEight(), autonomyLevel: .askEachTime, spendLimitPerRunUSD: nil, at: editDate)
         #expect(briefing.consumedThrough == editDate)
         briefing.spendOccurrences(through: try date("2026-12-10T08:00:00+11:00"), because: .missed)
         #expect(briefing.consumedThrough == editDate)

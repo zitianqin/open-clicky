@@ -50,6 +50,9 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
     // OpenClicky stopped while the job's agent was starting, so another copy may still
     // be working on its session. Only the user, from the card, can resume it.
     case jobNeedsUserConfirmationToResume(JobShortID)
+    // A chat job was asked for at a level only routine runs may have
+    // (`JobAutonomyLevel.isRoutineOnly`).
+    case autonomyLevelOnlyForRoutines(JobAutonomyLevel)
     // The store or the job's folder refused the change.
     case couldNotStartJob(detail: String)
     case couldNotChangeJob(JobShortID, detail: String)
@@ -82,7 +85,7 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
             return "That job can't be continued."
         case .jobNeedsUserConfirmationToResume:
             return "That job needs you to resume it from its card first."
-        case .couldNotStartJob:
+        case .couldNotStartJob, .autonomyLevelOnlyForRoutines:
             return "I couldn't start that job."
         case .couldNotChangeJob:
             return "I couldn't change that job."
@@ -109,6 +112,8 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
             return "Job \(jobShortID) can't be resumed"
         case .jobNeedsUserConfirmationToResume(let jobShortID):
             return "Job \(jobShortID) needs the user's confirmation to resume"
+        case .autonomyLevelOnlyForRoutines(let autonomyLevel):
+            return "Autonomy level \(autonomyLevel.rawValue) is only for routine runs"
         case .couldNotStartJob(let detail):
             return "Couldn't start the job: \(detail)"
         case .couldNotChangeJob(let jobShortID, let detail):

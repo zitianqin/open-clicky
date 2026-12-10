@@ -14,8 +14,9 @@ import Foundation
 // The fence always opens with what a job started on this turn could do on the web
 // (`QuotedNewJobWebAccess`), for both autonomy levels, so the newest block, which the
 // prompt calls the only current one, always says what is true now. A listed job created
-// under `denyAndCarryOn` is quoted with `"web":"denied"`, since it keeps that level for
-// every turn. Sent with every turn rather than in the session's prompt, so a change of
+// under `denyAndCarryOn` is quoted with `"web":"denied"`, and one under
+// `searchWithoutAsking` (a routine's run) with `"web":"searchOnly"`, since a job keeps its
+// level for every turn. Sent with every turn rather than in the session's prompt, so a change of
 // the setting reaches the chat agent at its next turn.
 public struct JobRecallBlock: Hashable, Sendable {
     // Enough to cover "the job I just asked for" and a few before it, while keeping
@@ -28,9 +29,15 @@ public struct JobRecallBlock: Hashable, Sendable {
     // `QuotedNewJobWebAccess.newJobs` per autonomy level.
     static let askingNewJobWebAccess = "ask the user before each web search or fetch"
     static let denyingNewJobWebAccess = "can't search or fetch the web; the user set such requests to be refused"
+    // Only routine runs get `searchWithoutAsking` (`JobAutonomyLevel.isRoutineOnly`), so a
+    // chat turn never passes it; worded all the same, so the line can't say something false.
+    static let searchingNewJobWebAccess = "can search the web without asking, but can't fetch or open web pages"
     // `QuotedJob.web` for a job created under `denyAndCarryOn`. Asking jobs leave it out:
     // the prompt says jobs ask unless marked.
     static let deniedJobWebAccess = "denied"
+    // `QuotedJob.web` for a job created under `searchWithoutAsking`: its searches run
+    // unasked, and it has no fetch.
+    static let searchOnlyJobWebAccess = "searchOnly"
 
     // Nothing to say: jobs are unavailable, so nothing can be started either.
     public static let empty = JobRecallBlock(promptText: "", jobShortIDs: [])
@@ -45,7 +52,8 @@ public struct JobRecallBlock: Hashable, Sendable {
     }
 
     // One recalled job, as encoded on its own line inside the fence. `web` is
-    // `deniedJobWebAccess` for a job that can't use the web, nil otherwise.
+    // `deniedJobWebAccess` for a job that can't use the web, `searchOnlyJobWebAccess` for
+    // one that can only search, nil for one that asks.
     struct QuotedJob: Codable, Equatable {
         let id: String
         let title: String
@@ -100,17 +108,22 @@ public struct JobRecallBlock: Hashable, Sendable {
             return askingNewJobWebAccess
         case .denyAndCarryOn:
             return denyingNewJobWebAccess
+        case .searchWithoutAsking:
+            return searchingNewJobWebAccess
         }
     }
 
     // A job keeps its level for every turn, so one created under `denyAndCarryOn` can't
-    // take web work whatever the setting says now.
+    // take web work, and one under `searchWithoutAsking` can't fetch a page, whatever the
+    // setting says now.
     static func jobWebAccess(for autonomyLevel: JobAutonomyLevel) -> String? {
         switch autonomyLevel {
         case .askEachTime:
             return nil
         case .denyAndCarryOn:
             return deniedJobWebAccess
+        case .searchWithoutAsking:
+            return searchOnlyJobWebAccess
         }
     }
 

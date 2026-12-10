@@ -479,7 +479,7 @@ private struct JobAutonomySettingsRow: View {
                     get: { jobsModel.autonomyLevelForNewJobs },
                     set: { jobsModel.setAutonomyLevelForNewJobs($0) }
                 )) {
-                    ForEach(JobAutonomyLevel.allCases, id: \.self) { autonomyLevel in
+                    ForEach(JobAutonomyLevel.levelsForChatJobs, id: \.self) { autonomyLevel in
                         Text(Self.displayName(for: autonomyLevel)).tag(autonomyLevel)
                     }
                 }
@@ -496,6 +496,9 @@ private struct JobAutonomySettingsRow: View {
         switch autonomyLevel {
         case .askEachTime: return "Ask me each time"
         case .denyAndCarryOn: return "Deny and carry on"
+        // Routines only: never offered here (`levelsForChatJobs`), nor read back as the
+        // saved setting (`JobsModel`). Named for completeness.
+        case .searchWithoutAsking: return "Search without asking"
         }
     }
 
@@ -505,6 +508,7 @@ private struct JobAutonomySettingsRow: View {
         switch autonomyLevel {
         case .askEachTime: return "New jobs ask you before each web search or fetch."
         case .denyAndCarryOn: return "New jobs can't search or fetch the web, and carry on without it."
+        case .searchWithoutAsking: return "Searches the web without asking, and can't fetch pages."
         }
     }
 }
