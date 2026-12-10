@@ -683,9 +683,14 @@ private struct ShelfComposerView: View {
             takeRequestedFocus()
         }
         .onChange(of: isMessageFieldFocused) {
+            shelfComposerState.isMessageFieldFocused = isMessageFieldFocused
             if isMessageFieldFocused {
                 composerFocused()
             }
+        }
+        // A closed shelf's field takes no typing, whatever its focus was.
+        .onDisappear {
+            shelfComposerState.isMessageFieldFocused = false
         }
     }
 

@@ -440,32 +440,31 @@ public actor JobCenter {
         }
     }
 
-    // Pauses the routine only if it is still on when saved: routing read it a moment ago,
-    // and a routine the user hasn't turned on yet must keep waiting for their review
-    // rather than become an ordinary paused one.
+    // Pauses the routine by `RoutineRecord.pausedFromChat`, the rule routing used, read
+    // again on the routine as it is now: routing read it a moment ago. Checked before the
+    // save too, so a refused pause saves nothing, not even a new `updatedAt`.
     private func pauseRoutineFromChat(_ routineID: RoutineID) async -> JobDirectiveOutcome {
-        let savedRoutineRecord: RoutineRecord
         do {
-            savedRoutineRecord = try await routineStore.update(routineID, at: .now) { routineRecord in
-                if routineRecord.activation == .enabled {
-                    routineRecord.activation = .paused(reason: .byUser)
+            if case .failure(let refusal) = try await routineStore.routineToRun(routineID).pausedFromChat() {
+                return .refused(refusal)
+            }
+            var refusalWhenSaved: JobDirectiveRefusal?
+            let savedRoutineRecord = try await routineStore.update(routineID, at: .now) { routineRecord in
+                switch routineRecord.pausedFromChat() {
+                case .success(let pausedRoutineRecord):
+                    routineRecord = pausedRoutineRecord
+                case .failure(let refusal):
+                    refusalWhenSaved = refusal
                 }
             }
+            if let refusalWhenSaved {
+                return .refused(refusalWhenSaved)
+            }
+            return .routinePaused(savedRoutineRecord)
         } catch .unknownRoutine {
             return .refused(.unknownRoutine(routineID.shortID))
         } catch {
             return .refused(error.isFailureOfTheRoutinesFile ? .routinesOff(error) : .couldNotPauseRoutine(routineID.shortID, detail: error.description))
-        }
-        switch savedRoutineRecord.activation {
-        case .paused(reason: .byUser):
-            return .routinePaused(savedRoutineRecord)
-        case .awaitingConfirmation:
-            return .refused(.routineNotTurnedOnYet(routineID.shortID))
-        case .paused(reason: .afterConsecutiveFailedRuns):
-            return .refused(.routineAlreadyPaused(routineID.shortID))
-        case .enabled:
-            // The change above pauses every routine that is on; this would be a bug.
-            return .refused(.couldNotPauseRoutine(routineID.shortID, detail: "The routine was still on after pausing it"))
         }
     }
 

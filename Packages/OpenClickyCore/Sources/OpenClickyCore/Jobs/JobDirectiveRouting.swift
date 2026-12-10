@@ -271,13 +271,11 @@ enum JobDirectiveRouting {
     }
 
     private static func routePause(of routineRecord: RoutineRecord) -> JobDirectiveRoute {
-        switch routineRecord.activation {
-        case .enabled:
+        switch routineRecord.pausedFromChat() {
+        case .success:
             return .pauseRoutine(routineRecord.id)
-        case .awaitingConfirmation:
-            return .refuse(.routineNotTurnedOnYet(routineRecord.id.shortID))
-        case .paused:
-            return .refuse(.routineAlreadyPaused(routineRecord.id.shortID))
+        case .failure(let refusal):
+            return .refuse(refusal)
         }
     }
 

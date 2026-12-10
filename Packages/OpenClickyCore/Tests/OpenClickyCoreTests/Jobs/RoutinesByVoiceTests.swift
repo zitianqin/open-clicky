@@ -142,6 +142,27 @@ struct RoutinesByVoiceTests {
         #expect(route(.success(.pauseRoutine(otherRoutineShortID)), routineRecords: allRoutines) == .refuse(.unknownRoutine(otherRoutineShortID)))
     }
 
+    // The one pause rule routing and `JobCenter` share.
+    @Test func onlyARoutineThatIsOnPausesFromChat() {
+        let enabledRoutine = makeRoutine(activation: .enabled)
+        var expectedPausedRoutine = enabledRoutine
+        expectedPausedRoutine.activation = .paused(reason: .byUser)
+        #expect(enabledRoutine.pausedFromChat() == .success(expectedPausedRoutine))
+        let awaitingRoutine = makeRoutine(activation: .awaitingConfirmation)
+        #expect(awaitingRoutine.pausedFromChat() == .failure(.routineNotTurnedOnYet(awaitingRoutine.id.shortID)))
+        let failedRoutine = makeRoutine(activation: .paused(reason: .afterConsecutiveFailedRuns(count: 3)))
+        #expect(failedRoutine.pausedFromChat() == .failure(.routineAlreadyPaused(failedRoutine.id.shortID)))
+    }
+
+    // Settings opens on a chat routine only when taking the keyboard can't break what
+    // the user is doing; otherwise the row is only marked.
+    @Test func settingsOpensOnlyWhenTheUserIsntBusy() {
+        #expect(RoutineReviewOpening.forCreatedRoutine(isTurnCancelled: false, isShortcutPressUnderWay: false, isShelfComposerTakingTyping: false) == .openSettingsOnRoutine)
+        for (isTurnCancelled, isShortcutPressUnderWay, isShelfComposerTakingTyping) in [(true, false, false), (false, true, false), (false, false, true)] {
+            #expect(RoutineReviewOpening.forCreatedRoutine(isTurnCancelled: isTurnCancelled, isShortcutPressUnderWay: isShortcutPressUnderWay, isShelfComposerTakingTyping: isShelfComposerTakingTyping) == .highlightRoutineForNextOpening)
+        }
+    }
+
     @Test func routineDirectivesAreRefusedWithSpokenLines() {
         let schedule = RoutineSchedule.daily(at: RoutineTimeOfDay(hour: 8, minute: 0)!)
         let creation = Result<JobDirective, JobDirectiveRejection>.success(.createRoutine(title: "News", schedule: schedule, brief: "Summarise."))

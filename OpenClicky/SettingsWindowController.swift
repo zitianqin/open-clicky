@@ -52,27 +52,32 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         )
         super.init()
         bindMicrophoneLevelMeterToVoiceTabVisibility()
-    }
-
-    /// Called once at launch (the controller is otherwise made on first use),
-    /// so a routine the chat creates opens Settings even if it was never
-    /// opened before.
-    func startOpeningRoutinesCreatedFromChat() {
         routineReviewRequestCancellable = companionManager.routineReviewRequested
-            .sink { [weak self] createdRoutineID in
-                self?.showRoutineForReview(createdRoutineID)
+            .sink { [weak self] routineReviewRequest in
+                self?.presentRoutineForReview(routineReviewRequest.createdRoutineID, opening: routineReviewRequest.opening)
             }
     }
 
-    /// A routine the chat just created waits for the user's Turn on, so the
-    /// window opens on Routines with its row highlighted: the user asked for
-    /// it a moment ago, so taking focus is expected, and the brief is read
-    /// before it can ever run. The highlight is set before the tab and the
-    /// window, so the tab scrolls to the row as it appears.
-    func showRoutineForReview(_ createdRoutineID: RoutineID) {
+    /// A routine the chat just created waits for the user's Turn on. When
+    /// the user isn't busy (`RoutineReviewOpening`), the window opens on
+    /// Routines with its row highlighted: they asked for it a moment ago, and
+    /// the brief is read before it can ever run. Otherwise nothing is opened
+    /// or activated; the row is only marked, so it's highlighted the next
+    /// time they open Settings. The highlight is set before the tab, so the
+    /// tab scrolls to the row as it appears. A window already open on another
+    /// tab keeps that tab: switching it under the user would be its own
+    /// interruption, and the highlight shows when they go to Routines.
+    private func presentRoutineForReview(_ createdRoutineID: RoutineID, opening: RoutineReviewOpening) {
         settingsWindowState.highlightedRoutineID = createdRoutineID
-        settingsWindowState.selectedSettingsTab = .routines
-        showSettingsWindow()
+        switch opening {
+        case .openSettingsOnRoutine:
+            settingsWindowState.selectedSettingsTab = .routines
+            showSettingsWindow()
+        case .highlightRoutineForNextOpening:
+            if !settingsWindowState.isSettingsWindowVisible {
+                settingsWindowState.selectedSettingsTab = .routines
+            }
+        }
     }
 
     /// The Microphone row's level meter listens only while the Voice tab is on

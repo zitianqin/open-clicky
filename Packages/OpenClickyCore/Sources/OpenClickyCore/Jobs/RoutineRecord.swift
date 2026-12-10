@@ -240,6 +240,25 @@ extension RoutineRecord {
         )
     }
 
+    // The one rule for pausing a routine from a chat reply, used by routing (on the
+    // routine as the turn read it) and by `JobCenter` (on the routine as it is when
+    // saved): only a routine that is on can be paused. One waiting for Turn on is refused
+    // so it keeps waiting for the user's review rather than become an ordinary paused
+    // routine a switch could start; one already paused, by the user or after failures,
+    // is left as it is.
+    func pausedFromChat() -> Result<RoutineRecord, JobDirectiveRefusal> {
+        switch activation {
+        case .enabled:
+            var pausedRoutineRecord = self
+            pausedRoutineRecord.activation = .paused(reason: .byUser)
+            return .success(pausedRoutineRecord)
+        case .awaitingConfirmation:
+            return .failure(.routineNotTurnedOnYet(id.shortID))
+        case .paused:
+            return .failure(.routineAlreadyPaused(id.shortID))
+        }
+    }
+
     // Editing and turning on spend every occurrence up to `changeDate`
     // (`consumedThrough`), as creating does (`init`), so none of them starts a surprise
     // catch-up run for a time the user wasn't expecting one. Turning on also restarts the
