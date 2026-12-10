@@ -82,7 +82,8 @@ struct RoutineRunAnnouncementAndCardTests {
         #expect(pauseAnnouncement == JobAnnouncement(
             kind: .routinePausedAfterFailures,
             subject: .routine(routineID),
-            spokenLine: "“Morning briefing” is paused after 3 failed runs."
+            spokenLine: "“Morning briefing” is paused after 3 failed runs.",
+            isAboutRoutine: true
         ))
         // Saved again while still paused (an edit, say): not news again.
         #expect(JobAnnouncement.forRoutineTransition(from: pausedRoutine, to: pausedRoutine) == nil)
@@ -135,6 +136,39 @@ struct RoutineRunAnnouncementAndCardTests {
         // Deleted while its sound played: no line.
         announcementQueue.apply(.routineRemoved(routineID))
         #expect(announcementQueue.finishPlaying() == nil)
+    }
+
+    // A MacBook's display sleeps after a couple of idle minutes: a routine's news waits
+    // for someone to be there, but the user's own jobs, needs-you included, still play.
+    @Test func whileNobodyIsThereOnlyRoutineAnnouncementsWait() throws {
+        let routineRunDone = try #require(try announcements(forRunAfter: [.slotGranted, .sessionStarted, .turnFinished(.completed)]).last ?? nil)
+        #expect(routineRunDone.isAboutRoutine)
+        let enabledRoutine = try makeRoutine()
+        var pausedRoutine = enabledRoutine
+        pausedRoutine.activation = .paused(reason: .afterConsecutiveFailedRuns(count: 3))
+        let routinePaused = try #require(JobAnnouncement.forRoutineTransition(from: enabledRoutine, to: pausedRoutine))
+        var usersJob = JobRecord(id: JobID(uuid: UUID()), title: "Trip plan", brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: creationDate)
+        try usersJob.applyLifecycleEvent(.slotGranted, at: creationDate)
+        let previousUsersJob = usersJob
+        try usersJob.applyLifecycleEvent(.sessionStarted, at: creationDate)
+        let usersJobStarted = try #require(JobAnnouncement.forTransition(from: previousUsersJob, to: usersJob, isLaunchRecoveryOver: true))
+        #expect(!usersJobStarted.isAboutRoutine)
+        let usersJobNeedsYou = JobAnnouncement(kind: .needsYou, jobID: JobID(uuid: UUID()), spokenLine: "“Report” needs you.")
+
+        var announcementQueue = JobAnnouncementQueue()
+        announcementQueue.add(routineRunDone)
+        announcementQueue.add(usersJobStarted)
+        announcementQueue.add(routinePaused)
+        announcementQueue.add(usersJobNeedsYou)
+
+        #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == usersJobStarted)
+        _ = announcementQueue.finishPlaying()
+        #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == usersJobNeedsYou)
+        _ = announcementQueue.finishPlaying()
+        #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == nil)
+        // Someone is back: the routines' news plays, oldest first.
+        #expect(announcementQueue.waitingAnnouncements == [routineRunDone, routinePaused])
+        #expect(announcementQueue.takeNext() == routineRunDone)
     }
 
     // MARK: Cards

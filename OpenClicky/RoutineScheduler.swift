@@ -153,18 +153,23 @@ final class RoutineScheduler {
         case .noteSystemSlept(let sleepStart, let sleepEnd):
             await jobsModel.noteSystemSlept(from: sleepStart, to: sleepEnd)
         case .plan:
-            // Read now, not when the event came: a sleep queued before this
-            // plan must keep it from starting a run. The center still reads
-            // the skill folders before it starts one, so a sleep arriving in
-            // that moment can't stop it (accepted: if it is working when the
-            // Mac wakes, `noteSystemSlept` marks it as spanning the sleep). `autoupdatingCurrent` follows a
-            // time-zone change without a relaunch.
+            // The skills first (a folder scan, skipped when no routine is on
+            // and so nothing could start), then the conditions, read now
+            // rather than when the event came: a sleep queued before this
+            // point keeps the plan from starting a run. Known gap (accepted):
+            // a sleep arriving during the few actor hops between this read
+            // and the start can't stop it; if that run is working when the
+            // Mac wakes, `noteSystemSlept` marks it as spanning the sleep.
+            // `autoupdatingCurrent` follows a time-zone change without a
+            // relaunch.
+            let skillsForNewRuns = jobsModel.isAnyRoutineEnabled ? await jobsModel.enabledSkillsForNewRuns() : []
             let conditions = schedulerState.conditions
             let plan = await jobsModel.runDueRoutines(
                 at: Date(),
                 calendar: Calendar.autoupdatingCurrent,
                 conditions: conditions,
-                modelIdentifier: modelIdentifierForNewJobs()
+                modelIdentifier: modelIdentifierForNewJobs(),
+                skillsForNewRuns: skillsForNewRuns
             )
             logPlan(plan, conditions: conditions)
             // Queued behind this list (`carryOut` chains every list), so the

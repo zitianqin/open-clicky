@@ -25,12 +25,16 @@ import os
 /// says when to look again. An announcement's own line is queued speech
 /// too, so the next one waits for it to finish.
 ///
-/// Nothing plays while the displays sleep or the user's session is inactive
-/// (fast user switching, the login window): a 6:00 routine's result isn't
-/// said to an empty room. Its card waits either way, and the queue plays
-/// once the displays wake or the session comes back. `NSWorkspace`'s
-/// notifications say when; no polling. Both start as "the user is there",
-/// since OpenClicky launches into a session the user is using.
+/// A routine's announcements (its runs' news and its pause) wait while the
+/// displays sleep or the user's session is inactive (fast user switching,
+/// the login window): a 6:00 routine's result isn't said to an empty room.
+/// They keep their places and the user's own jobs play past them, so a
+/// display asleep after two idle minutes never silences "needs you" for
+/// work the user just asked for (`JobAnnouncementQueue.takeNext`). The card
+/// waits either way, and the routines' news plays once the displays wake or
+/// the session comes back. `NSWorkspace`'s notifications say when; no
+/// polling. Both start as "the user is there", since OpenClicky launches
+/// into a session the user is using.
 ///
 /// The sound's `NSSoundDelegate` callback starts the line: no timers. A
 /// press that begins while a sound plays stops it, and the announcement goes
@@ -167,7 +171,7 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         case .sessionBecameActive:
             isUserSessionInactive = false
         }
-        Self.logger.notice("\(String(describing: presenceChange), privacy: .public): job announcements \(self.isUserAway ? "wait" : "may play", privacy: .public)")
+        Self.logger.notice("\(String(describing: presenceChange), privacy: .public): routine announcements \(self.isUserAway ? "wait" : "may play", privacy: .public)")
         playNextAnnouncementIfFree()
     }
 
@@ -234,8 +238,8 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     // MARK: - Playing
 
     private func playNextAnnouncementIfFree() {
-        guard playingAnnouncementSound == nil, !isUserAway, !isChatOrPressBusy() else { return }
-        guard let nextAnnouncement = announcementQueue.takeNext() else { return }
+        guard playingAnnouncementSound == nil, !isChatOrPressBusy() else { return }
+        guard let nextAnnouncement = announcementQueue.takeNext(isHoldingRoutineAnnouncements: isUserAway) else { return }
 
         guard isJobSoundsEnabled, !answerSpeechRouter.isKeepingQuiet else {
             // No sound (switched off, or quiet during a call: the caption

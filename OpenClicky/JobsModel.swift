@@ -273,11 +273,27 @@ final class JobsModel: ObservableObject {
     // MARK: - Routines
 
     /// `RoutineScheduler`'s plan: starts the due runs and saves the rest
-    /// (`JobCenter.runDueRoutines`). A run is a new job, so it gets the
-    /// skills enabled now, read again from disk like any new job's.
-    func runDueRoutines(at now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String) async -> RoutineRunPlan {
-        let skillsForNewRuns = await skillsSettings.enabledSkillsForNewJob()
-        return await jobCenter.runDueRoutines(at: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier, skillsForNewRuns: skillsForNewRuns)
+    /// (`JobCenter.runDueRoutines`). The scheduler reads `skillsForNewRuns`
+    /// (`enabledSkillsForNewRuns`) before the conditions, so the folder scan
+    /// doesn't sit between reading "awake" and starting a run.
+    func runDueRoutines(at now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String, skillsForNewRuns: [LibrarySkill]) async -> RoutineRunPlan {
+        await jobCenter.runDueRoutines(at: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier, skillsForNewRuns: skillsForNewRuns)
+    }
+
+    /// The skills a routine run started now gets: a run is a new job, so the
+    /// enabled skills are read again from disk like any new job's.
+    func enabledSkillsForNewRuns() async -> [LibrarySkill] {
+        await skillsSettings.enabledSkillsForNewJob()
+    }
+
+    /// Whether any routine is on, so a plan could start a run. With none, a
+    /// plan can only spend or pause nothing and start nothing, so it needs no
+    /// skills. Safe to read from the published copy, though it can trail the
+    /// store by a moment: creating, editing and turning on all spend every
+    /// occurrence up to that moment, so a routine just turned on has nothing
+    /// due until time passes, by which point this copy has it.
+    var isAnyRoutineEnabled: Bool {
+        routinesOldestFirst.contains { $0.activation == .enabled }
     }
 
     /// The Mac slept from `sleepStart` to `sleepEnd`: routine runs whose brief

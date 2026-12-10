@@ -48,15 +48,22 @@ public struct JobAnnouncement: Hashable, Sendable {
     public let subject: Subject
     // Nil when the kind has no line (`started`, `stoppedByUser`): the user caused it.
     public let spokenLine: String?
+    // About a routine or one of its runs: news the schedule made, not the user, which
+    // waits while nobody is there (`JobAnnouncementQueue.takeNext`). A job the user
+    // asked for is never held that way: a display asleep after two idle minutes mustn't
+    // silence "needs you" for work they just started.
+    public let isAboutRoutine: Bool
 
-    public init(kind: Kind, subject: Subject, spokenLine: String?) {
+    public init(kind: Kind, subject: Subject, spokenLine: String?, isAboutRoutine: Bool) {
         self.kind = kind
         self.subject = subject
         self.spokenLine = spokenLine
+        self.isAboutRoutine = isAboutRoutine
     }
 
-    public init(kind: Kind, jobID: JobID, spokenLine: String?) {
-        self.init(kind: kind, subject: .job(jobID), spokenLine: spokenLine)
+    // A job announcement; `isRoutineRun` when the job is a routine's run.
+    public init(kind: Kind, jobID: JobID, spokenLine: String?, isRoutineRun: Bool = false) {
+        self.init(kind: kind, subject: .job(jobID), spokenLine: spokenLine, isAboutRoutine: isRoutineRun)
     }
 
     // Whether this announcement reports how a turn ended. An ending stays true until the
@@ -83,13 +90,14 @@ public struct JobAnnouncement: Hashable, Sendable {
         guard isLaunchRecoveryOver else { return nil }
         let previousLifecycleState = previousJobRecord?.lifecycleState
         let spokenTitle = JobAnnouncementSpokenTitle(jobTitle: changedJobRecord.title)
+        let isRoutineRun = changedJobRecord.routineRun != nil
 
         switch changedJobRecord.lifecycleState {
         case .running:
             // Only a turn starting; coming back from needsYou (approvals answered) isn't news.
             // A routine's run starts without a sound (see `Kind.started`).
             guard previousLifecycleState == .starting, changedJobRecord.routineRun == nil else { return nil }
-            return JobAnnouncement(kind: .started, jobID: changedJobRecord.id, spokenLine: nil)
+            return JobAnnouncement(kind: .started, jobID: changedJobRecord.id, spokenLine: nil, isRoutineRun: isRoutineRun)
 
         case .needsYou(let pendingApprovalRequests):
             let previouslyPendingRequestIDs: Set<String>
@@ -100,7 +108,7 @@ public struct JobAnnouncement: Hashable, Sendable {
             }
             // Answering one of several requests leaves the rest, which were already news.
             guard pendingApprovalRequests.contains(where: { !previouslyPendingRequestIDs.contains($0.requestID) }) else { return nil }
-            return JobAnnouncement(kind: .needsYou, jobID: changedJobRecord.id, spokenLine: "\(spokenTitle.atSentenceStart) needs you.")
+            return JobAnnouncement(kind: .needsYou, jobID: changedJobRecord.id, spokenLine: "\(spokenTitle.atSentenceStart) needs you.", isRoutineRun: isRoutineRun)
 
         case .finished(let outcome):
             // A finished job still changes (Dismiss, a late usage update); only the
@@ -111,16 +119,18 @@ public struct JobAnnouncement: Hashable, Sendable {
                 return JobAnnouncement(
                     kind: .done,
                     jobID: changedJobRecord.id,
-                    spokenLine: doneLine(spokenTitle: spokenTitle, finalMessage: changedJobRecord.latestFinalMessage)
+                    spokenLine: doneLine(spokenTitle: spokenTitle, finalMessage: changedJobRecord.latestFinalMessage),
+                    isRoutineRun: isRoutineRun
                 )
             case .failed(let failureReason):
                 return JobAnnouncement(
                     kind: .failed,
                     jobID: changedJobRecord.id,
-                    spokenLine: "\(spokenTitle.atSentenceStart) stopped: \(spokenShortReason(for: failureReason))."
+                    spokenLine: "\(spokenTitle.atSentenceStart) stopped: \(spokenShortReason(for: failureReason)).",
+                    isRoutineRun: isRoutineRun
                 )
             case .cancelled:
-                return JobAnnouncement(kind: .stoppedByUser, jobID: changedJobRecord.id, spokenLine: nil)
+                return JobAnnouncement(kind: .stoppedByUser, jobID: changedJobRecord.id, spokenLine: nil, isRoutineRun: isRoutineRun)
             case .interrupted:
                 return nil
             }
@@ -141,7 +151,8 @@ public struct JobAnnouncement: Hashable, Sendable {
         return JobAnnouncement(
             kind: .routinePausedAfterFailures,
             subject: .routine(changedRoutineRecord.id),
-            spokenLine: "\(spokenTitle.atSentenceStart) is paused after \(failedRunCount) failed runs."
+            spokenLine: "\(spokenTitle.atSentenceStart) is paused after \(failedRunCount) failed runs.",
+            isAboutRoutine: true
         )
     }
 
@@ -298,9 +309,14 @@ public struct JobAnnouncementQueue: Sendable {
 
     // The oldest waiting announcement, taken off the queue to be played; it is the
     // announcement being played until `finishPlaying` or `putBackAnnouncementBeingPlayed`.
-    public mutating func takeNext() -> JobAnnouncement? {
-        guard !waitingAnnouncements.isEmpty else { return nil }
-        let nextAnnouncement = waitingAnnouncements.removeFirst()
+    // With `isHoldingRoutineAnnouncements` (the displays sleep or the session is
+    // inactive) routine announcements are passed over, keeping their places, so the
+    // user's own jobs still play and the routines' wait for someone to be there.
+    public mutating func takeNext(isHoldingRoutineAnnouncements: Bool = false) -> JobAnnouncement? {
+        guard let nextIndex = waitingAnnouncements.firstIndex(where: { !isHoldingRoutineAnnouncements || !$0.isAboutRoutine }) else {
+            return nil
+        }
+        let nextAnnouncement = waitingAnnouncements.remove(at: nextIndex)
         announcementBeingPlayed = nextAnnouncement
         return nextAnnouncement
     }
