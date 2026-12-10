@@ -59,13 +59,15 @@ final class JobsModel: ObservableObject {
     /// A Jobs list click on a dismissed job, until its un-dismissed record arrives.
     private var jobIDWaitingToBeShown: JobID?
 
-    /// A sound and a line for each job change that's news (`JobAnnouncement`):
-    /// only live changes, never the records loaded at launch or launch
-    /// recovery's own changes. `CompanionManager` hands them to `JobAnnouncer`.
-    var jobAnnouncements: AnyPublisher<JobAnnouncement, Never> {
-        jobAnnouncementsSubject.eraseToAnyPublisher()
+    /// Every record change, with its announcement when it's news
+    /// (`JobAnnouncement`: only live changes, never the records loaded at
+    /// launch or launch recovery's own changes), and every removal, so the
+    /// waiting announcements can be withdrawn once untrue.
+    /// `CompanionManager` hands them to `JobAnnouncer`.
+    var jobAnnouncementFeed: AnyPublisher<JobAnnouncementFeedEvent, Never> {
+        jobAnnouncementFeedSubject.eraseToAnyPublisher()
     }
-    private let jobAnnouncementsSubject = PassthroughSubject<JobAnnouncement, Never>()
+    private let jobAnnouncementFeedSubject = PassthroughSubject<JobAnnouncementFeedEvent, Never>()
 
     /// Where job folders are made: `~/OpenClicky Jobs`, outside Desktop,
     /// Documents and Downloads so creating it asks for no permission.
@@ -404,13 +406,12 @@ final class JobsModel: ObservableObject {
             }
             // The loaded records and recovery's changes all come before the
             // first availability event (see `JobCenter.start`).
-            if let jobAnnouncement = JobAnnouncement.forTransition(
+            let jobAnnouncement = JobAnnouncement.forTransition(
                 from: previousJobRecord,
                 to: changedJobRecord,
                 isLaunchRecoveryOver: hasSeenAvailabilityAfterLaunchRecovery
-            ) {
-                jobAnnouncementsSubject.send(jobAnnouncement)
-            }
+            )
+            jobAnnouncementFeedSubject.send(.jobRecordChanged(changedJobRecord, newAnnouncement: jobAnnouncement))
         case .storeChanged(.recordRemoved(let removedJobID)):
             jobRecordsByJobID[removedJobID] = nil
             activityLineByJobID[removedJobID] = nil
@@ -420,6 +421,7 @@ final class JobsModel: ObservableObject {
                 jobIDWaitingToBeShown = nil
             }
             collapseCardStackIfEverythingFits()
+            jobAnnouncementFeedSubject.send(.jobRecordRemoved(removedJobID))
         case .recordsFailedToLoad(let loadFailures):
             recordLoadFailures = loadFailures
         case .activityChanged(let jobID, let activityLine):

@@ -15,7 +15,8 @@ import Foundation
 import OpenClickyCore
 import os
 
-/// Created once by `CompanionManager` and fed by `JobsModel`'s announcements.
+/// Created once by `CompanionManager` and fed by `JobsModel`'s announcement
+/// feed (every record change and removal).
 ///
 /// One announcement at a time, and none while the user or a chat answer has
 /// the floor: `isChatOrPressBusy` (a push-to-talk or dictation press, the
@@ -27,7 +28,10 @@ import os
 /// The sound's `NSSoundDelegate` callback starts the line: no timers. A
 /// press that begins while a sound plays stops it, and the announcement goes
 /// back to the front of the queue; once the line has been handed over, a
-/// press pauses and stops it like any answer.
+/// press pauses and stops it like any answer. If the speaker changes while
+/// a sound plays, the sound stops and the line follows at once, so a device
+/// that went away can't leave the queue waiting for a finish that never
+/// comes (an unplug mid-sound wasn't measured).
 @MainActor
 final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     private static let jobSoundsEnabledUserDefaultsKey = "isJobSoundsEnabled"
@@ -66,6 +70,7 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     /// said when the sound finishes.
     private var announcementPlayingItsSound: (announcement: JobAnnouncement, sound: NSSound)?
     private var chatOrPressBusyStateCancellable: AnyCancellable?
+    private var speakerResolutionCancellable: AnyCancellable?
 
     private static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "JobAnnouncer")
 
@@ -86,6 +91,13 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
             .sink { [weak self] in
                 self?.playNextAnnouncementIfFree()
             }
+        // The same publisher `LocalSpeechSynthesizer` rebinds its engine on.
+        speakerResolutionCancellable = audioDeviceCatalog.$speakerResolution
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.speakerChangedDuringSound()
+            }
     }
 
     func setJobSoundsEnabled(_ isJobSoundsEnabled: Bool) {
@@ -98,11 +110,15 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         UserDefaults.standard.set(isJobSpeechEnabled, forKey: Self.jobSpeechEnabledUserDefaultsKey)
     }
 
-    /// Queues an announcement from `JobsModel`; it plays as soon as nothing
-    /// else has the floor.
-    func announce(_ jobAnnouncement: JobAnnouncement) {
-        Self.logger.notice("Job \(jobAnnouncement.jobID.shortID.rawValue, privacy: .public): announcing \(String(describing: jobAnnouncement.kind), privacy: .public)")
-        announcementQueue.add(jobAnnouncement)
+    /// Takes one store change from `JobsModel`: queues its announcement, if
+    /// any, and withdraws waiting ones it made untrue (see
+    /// `JobAnnouncementQueue.apply`). A new one plays as soon as nothing else
+    /// has the floor.
+    func apply(_ jobAnnouncementFeedEvent: JobAnnouncementFeedEvent) {
+        if case .jobRecordChanged(_, let newAnnouncement?) = jobAnnouncementFeedEvent {
+            Self.logger.notice("Job \(newAnnouncement.jobID.shortID.rawValue, privacy: .public): announcing \(String(describing: newAnnouncement.kind), privacy: .public)")
+        }
+        announcementQueue.apply(jobAnnouncementFeedEvent)
         playNextAnnouncementIfFree()
     }
 
@@ -117,6 +133,19 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         interruptedSound.delegate = nil
         interruptedSound.stop()
         announcementQueue.putBackAtFront(interruptedAnnouncement)
+    }
+
+    /// The sound was set to play on the old speaker, and `NSSound` doesn't
+    /// say whether it still reports finishing once that device is gone, so
+    /// it stops (the delegate is let go first, so the stop's callback finds
+    /// nothing to say) and the line is said now.
+    private func speakerChangedDuringSound() {
+        guard let (announcementOfSound, playingSound) = announcementPlayingItsSound else { return }
+        Self.logger.notice("The speaker changed during a job sound; stopping it and saying the line")
+        announcementPlayingItsSound = nil
+        playingSound.delegate = nil
+        playingSound.stop()
+        sayLine(of: announcementOfSound)
     }
 
     // MARK: - Playing
@@ -165,9 +194,21 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     /// lets the next one play now.
     private func sayLine(of jobAnnouncement: JobAnnouncement) {
         if isJobSpeechEnabled, let spokenLine = jobAnnouncement.spokenLine {
-            answerSpeechRouter.announceJobUpdate(spokenLine)
+            answerSpeechRouter.announceJobUpdate(spokenLine, voiceOverPriority: Self.voiceOverPriority(for: jobAnnouncement.kind))
         }
         playNextAnnouncementIfFree()
+    }
+
+    /// VoiceOver interrupts a high-priority announcement with the next one,
+    /// so several in a row would cut each other off; medium ones are read in
+    /// turn. Only a job needing the user, which they must act on, is high.
+    private static func voiceOverPriority(for announcementKind: JobAnnouncement.Kind) -> NSAccessibilityPriorityLevel {
+        switch announcementKind {
+        case .needsYou:
+            return .high
+        case .started, .done, .failed, .stoppedByUser:
+            return .medium
+        }
     }
 
     private static func soundName(for announcementKind: JobAnnouncement.Kind) -> NSSound.Name {

@@ -155,25 +155,31 @@ final class AnswerSpeechRouter: ObservableObject {
     /// spoken. Any earlier, finished chat answer is left behind first, so a
     /// call starting now can't put its text back on screen.
     ///
-    /// VoiceOver always gets the line as a high-priority announcement. While
-    /// VoiceOver is running OpenClicky doesn't also speak it: both voices
-    /// would read the same words over each other, every time. A caption
-    /// still shows during a call.
-    func announceJobUpdate(_ announcementLine: String) {
+    /// VoiceOver always gets the line, at `voiceOverPriority` (the caller
+    /// picks it per kind). While VoiceOver is running OpenClicky doesn't also
+    /// speak it: both voices would read the same words over each other,
+    /// every time. A caption still shows during a call.
+    func announceJobUpdate(_ announcementLine: String, voiceOverPriority: NSAccessibilityPriorityLevel) {
         let trimmedAnnouncementLine = announcementLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedAnnouncementLine.isEmpty else { return }
         // Joins the announcements before it only while their caption is up
-        // or their speech is still queued; once they're over (spoken, or
-        // the caption clicked away) this one starts afresh, spoken or
-        // silent as quiet is now.
+        // and quiet is still in effect, or while their speech is still
+        // queued. Once they're over (spoken, the caption clicked away, or
+        // the call ended under a caption still on screen) this one starts
+        // afresh, spoken or silent as quiet is now; a caption left from the
+        // call goes, so it can't keep later lines silent.
+        let isEarlierAnnouncementCaptionStillQuiet = silentAnswerText != nil && isKeepingQuiet
         let isEarlierAnnouncementStillBeingSaid = isCurrentAnswerJobAnnouncements
-            && (silentAnswerText != nil || localSpeechSynthesizer.hasQueuedSpeech)
+            && (isEarlierAnnouncementCaptionStillQuiet || localSpeechSynthesizer.hasQueuedSpeech)
         if !isEarlierAnnouncementStillBeingSaid {
+            if isCurrentAnswerJobAnnouncements {
+                silentAnswerText = nil
+            }
             startNewAnswer()
             isCurrentAnswerJobAnnouncements = true
         }
         sentencesOfCurrentAnswer.append(trimmedAnnouncementLine)
-        announceToVoiceOver(trimmedAnnouncementLine, priority: .high)
+        announceToVoiceOver(trimmedAnnouncementLine, priority: voiceOverPriority)
 
         if isKeepingQuiet {
             isCurrentAnswerSilent = true
@@ -226,8 +232,7 @@ final class AnswerSpeechRouter: ObservableObject {
     }
 
     /// Silent answers' sentences are medium priority, read in turn; job
-    /// announcements are high, since they report something the user may
-    /// have to act on (a job needing them).
+    /// announcements come with the priority `JobAnnouncer` picked.
     private func announceToVoiceOver(_ sentence: String, priority: NSAccessibilityPriorityLevel) {
         NSAccessibility.post(
             element: NSApplication.shared,
