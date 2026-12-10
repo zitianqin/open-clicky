@@ -1,0 +1,128 @@
+import Foundation
+import Testing
+@testable import OpenClickyCore
+
+struct ClaudeJobLaunchArgumentsTests {
+    private let jobRecord = JobRecord(
+        id: JobID(uuid: UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF")!),
+        title: "Trip plan",
+        brief: "Plan three days in Kyoto.",
+        agentKind: .claudeCode,
+        modelIdentifier: "haiku",
+        createdAt: Date(timeIntervalSince1970: 1_800_000_000)
+    )
+
+    // The value that follows `flag`, or nil if the flag is absent.
+    private func value(of flag: String, in arguments: [String]) -> String? {
+        guard let flagIndex = arguments.firstIndex(of: flag), arguments.indices.contains(flagIndex + 1) else { return nil }
+        return arguments[flagIndex + 1]
+    }
+
+    private let establishedClaudeSessionID = "0a1b2c3d-0000-4000-8000-000000000001"
+
+    private var establishedJobRecord: JobRecord {
+        var establishedJobRecord = jobRecord
+        establishedJobRecord.establishedClaudeSessionID = establishedClaudeSessionID
+        return establishedJobRecord
+    }
+
+    // Every spawn without an established session gets a new id of its own: one whose
+    // turn ended before the model answered can't be created again (FINDINGS §11).
+    @Test func turnsWithoutAnEstablishedSessionStartANewOneEachTime() {
+        let firstSessionChoice = ClaudeJobSessionChoice.forNextTurn(of: jobRecord)
+        let secondSessionChoice = ClaudeJobSessionChoice.forNextTurn(of: jobRecord)
+        guard case .startNewSession(let firstSessionID) = firstSessionChoice,
+              case .startNewSession(let secondSessionID) = secondSessionChoice else {
+            Issue.record("Expected new sessions, got \(firstSessionChoice) and \(secondSessionChoice)")
+            return
+        }
+        #expect(firstSessionID != secondSessionID)
+        #expect(firstSessionID == firstSessionID.lowercased())
+
+        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: firstSessionChoice)
+        #expect(value(of: "--session-id", in: arguments) == firstSessionID)
+        #expect(!arguments.contains("--resume"))
+        #expect(value(of: "--model", in: arguments) == "haiku")
+    }
+
+    @Test func establishedSessionIsResumedWithTheSchemaAgain() {
+        let sessionChoice = ClaudeJobSessionChoice.forNextTurn(of: establishedJobRecord)
+        #expect(sessionChoice == .resumeEstablishedSession(sessionID: establishedClaudeSessionID))
+        let arguments = ClaudeJobLaunchArguments.arguments(for: establishedJobRecord, sessionChoice: sessionChoice)
+        #expect(value(of: "--resume", in: arguments) == establishedClaudeSessionID)
+        #expect(!arguments.contains("--session-id"))
+        #expect(value(of: "--json-schema", in: arguments) == ClaudeJobLaunchArguments.finalMessageSchemaJSON)
+    }
+
+    // The measured lockdown: restricted file tools, named tools only (never `default`,
+    // never Bash), in-folder edits allowed, approvals over stdio.
+    @Test func lockdownFlagsAreTheMeasuredOnes() {
+        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"))
+        #expect(Array(arguments.prefix(ClaudeLockdownArguments.arguments.count)) == ClaudeLockdownArguments.arguments)
+        #expect(value(of: "--tools", in: arguments) == "Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,TaskCreate,TaskUpdate,TaskList")
+        #expect(value(of: "--permission-mode", in: arguments) == "acceptEdits")
+        #expect(value(of: "--permission-prompt-tool", in: arguments) == "stdio")
+        #expect(value(of: "--append-system-prompt", in: arguments) == ClaudeJobLaunchArguments.jobInstructions)
+        #expect(!arguments.contains("--include-partial-messages"))
+        // Nothing is pre-allowed: WebFetch and WebSearch ask every time.
+        #expect(!arguments.contains("--allowedTools"))
+    }
+
+    @Test func sharedLockdownFlagsKeepTheUsersSetupOut() {
+        #expect(ClaudeLockdownArguments.arguments == [
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--safe-mode", "--restricted", "--strict-mcp-config", "--disable-slash-commands",
+        ])
+    }
+
+    @Test func emptyModelLeavesTheChoiceToTheCLI() {
+        let defaultModelRecord = JobRecord(id: jobRecord.id, title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", createdAt: .now)
+        #expect(!ClaudeJobLaunchArguments.arguments(for: defaultModelRecord, sessionChoice: .startNewSession(sessionID: "s")).contains("--model"))
+    }
+
+    // A follow-up in a new session carries the brief, since that conversation never saw it.
+    @Test func turnTextIsTheBriefFirstAndTheMessageAfter() {
+        let newSession = ClaudeJobSessionChoice.startNewSession(sessionID: "new")
+        let establishedSession = ClaudeJobSessionChoice.resumeEstablishedSession(sessionID: establishedClaudeSessionID)
+        #expect(ClaudeJobLaunchArguments.turnText(for: .initialBrief, of: jobRecord, sessionChoice: newSession) == jobRecord.brief)
+        #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: establishedJobRecord, sessionChoice: establishedSession) == "More.")
+        #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: jobRecord, sessionChoice: newSession) == jobRecord.brief + "\n\nMore.")
+    }
+
+    // Nothing from the user's shell beyond the allowlist reaches a job; its TMPDIR is the
+    // job's own tmp/.
+    @Test func environmentIsMinimal() throws {
+        let workspace = JobWorkspace(folderURL: URL(fileURLWithPath: "/tmp/agent/trip-abcdefgh", isDirectory: true))
+        let jobEnvironment = try ClaudeJobLaunchArguments.environment(
+            inheritingFrom: ["PATH": "/usr/bin", "HOME": "/Users/someone", "USER": "someone", "LANG": "en_AU.UTF-8", "GITHUB_TOKEN": "secret", "TMPDIR": "/var/folders/x"],
+            workspace: workspace
+        )
+        #expect(jobEnvironment == ["PATH": "/usr/bin", "HOME": "/Users/someone", "USER": "someone", "LANG": "en_AU.UTF-8", "TMPDIR": workspace.temporaryFolderURL.path])
+    }
+
+    // Measured: without USER the CLI reports "Not logged in".
+    @Test func missingUserFailsBeforeSpawning() {
+        #expect(throws: ClaudeJobLaunchError.missingEnvironmentVariable(name: "USER")) {
+            try ClaudeJobLaunchArguments.environment(inheritingFrom: ["PATH": "/usr/bin", "HOME": "/Users/someone"], workspace: JobWorkspace(folderURL: URL(fileURLWithPath: "/tmp/job")))
+        }
+    }
+
+    // The schema names exactly `JobFinalMessage`'s fields, all required, so whatever the
+    // CLI returns decodes as the final message.
+    @Test func schemaMatchesTheFinalMessageType() throws {
+        let schema = try JSONDecoder().decode(JobJSONValue.self, from: Data(ClaudeJobLaunchArguments.finalMessageSchemaJSON.utf8))
+        let encodedFinalMessage = try JSONDecoder().decode(
+            JobJSONValue.self,
+            from: JSONEncoder().encode(JobFinalMessage(spokenSummary: "s", details: "d", outputFiles: []))
+        )
+        guard case .object(let finalMessageFields) = encodedFinalMessage,
+              case .object(let schemaProperties)? = schema["properties"],
+              case .array(let requiredFieldNames)? = schema["required"] else {
+            Issue.record("The schema or the encoded message isn't an object")
+            return
+        }
+        #expect(Set(schemaProperties.keys) == Set(finalMessageFields.keys))
+        #expect(Set(requiredFieldNames.compactMap(\.stringValue)) == Set(finalMessageFields.keys))
+        #expect(schema["additionalProperties"] == .bool(false))
+    }
+}

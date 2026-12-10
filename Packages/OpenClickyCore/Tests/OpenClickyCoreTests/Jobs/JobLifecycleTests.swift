@@ -82,6 +82,7 @@ struct JobLifecycleTests {
             .failed(reason: .agentReportedError(message: "usage limit")),
             .failed(reason: .couldNotStart(detail: "missing")),
             .failed(reason: .processExitedUnexpectedly(detail: "SIGKILL")),
+            .failed(reason: .agentConversationNotFound),
         ]
         for resumableOutcome in resumableOutcomes {
             #expect(try JobLifecycleState.finished(outcome: resumableOutcome).applying(.resumeRequested) == .queued, "\(resumableOutcome)")
@@ -108,15 +109,16 @@ struct JobLifecycleTests {
         let allEvents: [JobLifecycleEvent] = [
             .slotGranted, .sessionStarted, .approvalRequested(approvalRequest("b")), .approvalAnswered(requestID: "a"),
             .turnFinished(.completed), .turnFinished(.failed(reason: .couldNotStart(detail: "missing"))),
+            .turnFinished(.interrupted(reason: .appStoppedWhileAgentWasWorking)),
             .cancelRequested, .forceStopRequested, .resumeRequested,
         ]
         let legalTransitions: Set<String> = [
             "queued slotGranted", "queued cancelRequested",
-            "starting sessionStarted", "starting turnFinished(failed)", "starting cancelRequested",
-            "running approvalRequested", "running turnFinished(completed)", "running turnFinished(failed)", "running cancelRequested",
-            "needsYou approvalRequested", "needsYou approvalAnswered", "needsYou turnFinished(completed)", "needsYou turnFinished(failed)", "needsYou cancelRequested",
-            "cancelling(false) turnFinished(completed)", "cancelling(false) turnFinished(failed)", "cancelling(false) forceStopRequested",
-            "cancelling(true) turnFinished(completed)", "cancelling(true) turnFinished(failed)",
+            "starting sessionStarted", "starting turnFinished(failed)", "starting turnFinished(interrupted)", "starting cancelRequested",
+            "running approvalRequested", "running turnFinished(completed)", "running turnFinished(failed)", "running turnFinished(interrupted)", "running cancelRequested",
+            "needsYou approvalRequested", "needsYou approvalAnswered", "needsYou turnFinished(completed)", "needsYou turnFinished(failed)", "needsYou turnFinished(interrupted)", "needsYou cancelRequested",
+            "cancelling(false) turnFinished(completed)", "cancelling(false) turnFinished(failed)", "cancelling(false) turnFinished(interrupted)", "cancelling(false) forceStopRequested",
+            "cancelling(true) turnFinished(completed)", "cancelling(true) turnFinished(failed)", "cancelling(true) turnFinished(interrupted)",
             "finished(completed) resumeRequested", "finished(cancelled) resumeRequested", "finished(interrupted) resumeRequested",
             "finished(failed, resumable) resumeRequested",
         ]

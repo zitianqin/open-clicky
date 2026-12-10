@@ -14,10 +14,17 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
     case sessionNotClaimed(JobID)
     // `claimSession` on a job that isn't starting: only a job given a slot may spawn.
     case sessionClaimedWhileNotStarting(jobID: JobID, lifecycleState: JobLifecycleState)
+    // `queueFollowUp` on a job that isn't queued. Outside the queue the pending turn is
+    // cleared by the next state change, so the follow-up (and any turn a Resume would
+    // restore) would be silently lost: resume first, then queue the follow-up.
+    case followUpQueuedWhileNotQueued(jobID: JobID, lifecycleState: JobLifecycleState)
     case couldNotDelete(path: String, detail: String)
     // Something other than a real folder (a link, a file) is where the job's folder
     // should be, so using it could touch something that isn't the job's.
     case workspaceFolderDoesNotBelongToJob(path: String)
+    // The jobs store is inside the job's folder, where the job's agent could edit its
+    // own record (see `JobRecord`), so the folder isn't handed out.
+    case storeFolderInsideWorkspace(workspacePath: String)
 
     public var description: String {
         switch self {
@@ -37,10 +44,14 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
             return "Job \(jobID.shortID) has no session claim"
         case .sessionClaimedWhileNotStarting(let jobID, let lifecycleState):
             return "Job \(jobID.shortID) can't start its agent while \(lifecycleState)"
+        case .followUpQueuedWhileNotQueued(let jobID, let lifecycleState):
+            return "Job \(jobID.shortID) can't take a follow-up while \(lifecycleState); resume it first"
         case .couldNotDelete(let path, let detail):
             return "Couldn't delete \(path): \(detail)"
         case .workspaceFolderDoesNotBelongToJob(let path):
             return "\(path) doesn't look like this job's folder, so it wasn't deleted"
+        case .storeFolderInsideWorkspace(let workspacePath):
+            return "The jobs store folder is inside the job folder \(workspacePath), where the agent could edit its own record"
         }
     }
 }
@@ -144,7 +155,8 @@ public actor JobStore {
     }
 
     // The job's folder, after checking that it is a real folder (or gone) directly inside
-    // the agent folder, not a link to somewhere else.
+    // the agent folder, not a link to somewhere else, and that it doesn't hold this
+    // store. Call it before every spawn: the folder is the one root a job's CLI writes.
     public func workspace(for jobID: JobID) throws(JobStoreError) -> JobWorkspace {
         guard let jobRecord = recordsByJobID[jobID] else {
             throw .unknownJob(jobID)
@@ -171,7 +183,14 @@ public actor JobStore {
             throw .jobAlreadyExists(newJobRecord.id)
         }
         recordsByJobID[newJobRecord.id] = newJobRecord
-        try write(newJobRecord)
+        do {
+            try write(newJobRecord)
+        } catch {
+            // A job that was never saved doesn't exist: kept in memory, it would show in
+            // the list and the chat's recall, then vanish at the next launch.
+            recordsByJobID[newJobRecord.id] = nil
+            throw error
+        }
     }
 
     @discardableResult
@@ -368,10 +387,27 @@ public actor JobStore {
         let workspaceFolderURL = try expectedWorkspaceFolderURL(of: jobRecord)
         switch Self.itemKind(at: workspaceFolderURL) {
         case .missing, .directory:
-            return JobWorkspace(folderURL: workspaceFolderURL)
+            break
         case .symbolicLink, .otherOrUnreadable:
             throw .workspaceFolderDoesNotBelongToJob(path: workspaceFolderURL.path)
         }
+        // The invariant that keeps a job from editing its own record (see `JobRecord`).
+        guard !Self.isItem(at: rootDirectoryURL, insideFolder: workspaceFolderURL) else {
+            throw .storeFolderInsideWorkspace(workspacePath: workspaceFolderURL.path)
+        }
+        return JobWorkspace(folderURL: workspaceFolderURL)
+    }
+
+    // Whether `itemURL` is `folderURL` or anywhere beneath it, after resolving links in
+    // both (so a link can't hide one inside the other) and ignoring case (APFS folders
+    // are case-insensitive by default, so "Jobs" and "jobs" are one folder).
+    static func isItem(at itemURL: URL, insideFolder folderURL: URL) -> Bool {
+        func comparablePathComponents(of url: URL) -> [String] {
+            url.resolvingSymlinksInPath().standardizedFileURL.pathComponents.map { pathComponent in
+                pathComponent.folding(options: [.caseInsensitive], locale: nil)
+            }
+        }
+        return comparablePathComponents(of: itemURL).starts(with: comparablePathComponents(of: folderURL))
     }
 
     // Where the job's folder must be: its own name, derived from its id and title,

@@ -16,10 +16,16 @@ public struct JobPlanStep: Codable, Hashable, Sendable {
 
     public let text: String
     public let status: Status
+    // The id the agent gave the step's task, which a later update names: Claude's
+    // TaskCreate id, named by TaskUpdate in this turn or a later one of the same session
+    // (the ids carry on across `--resume`, FINDINGS §12). Nil for Codex, whose plan
+    // arrives whole each time, and once the session it belonged to is gone.
+    public let agentTaskID: String?
 
-    public init(text: String, status: Status) {
+    public init(text: String, status: Status, agentTaskID: String?) {
         self.text = text
         self.status = status
+        self.agentTaskID = agentTaskID
     }
 }
 
@@ -107,9 +113,31 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public let createdAt: Date
     public private(set) var updatedAt: Date
     // What Codex's `thread/resume` needs; nil until `thread/start` returns it. Claude jobs
-    // never set it: their session id is derived (`claudeSessionID`).
+    // never set it: they use `establishedClaudeSessionID`.
     public var codexThreadID: String?
+    // The Claude Code session holding the job's conversation, which the next turn
+    // resumes (`--resume <this>`). Nil until a turn's model first answers: each turn
+    // without one starts a new session under a fresh id (`--session-id`), saved here on
+    // that turn's first `assistant` event after a verified `system/init`. At init the CLI
+    // hasn't saved the conversation yet (FINDINGS §11). Cleared again when a resume finds
+    // the conversation gone (FINDINGS §12), so the next turn starts afresh with the brief.
+    public internal(set) var establishedClaudeSessionID: String?
     public internal(set) var sessionProcess: JobSessionProcess?
+    // The turn waiting for a running-job slot, kept on disk so a queued job survives a
+    // relaunch. Only set while the job is queued: a new job waits with its brief, and a
+    // follow-up or Resume sets its message after `resumeRequested`. Any event that moves
+    // the job out of queued (the slot grant that starts the turn, a cancel) moves it to
+    // `unansweredTurn`. The app adds a follow-up only through `queueFollowUp(message:)`,
+    // which keeps a turn restored from there.
+    public internal(set) var pendingTurn: JobTurn?
+    // The turn that left the queue but hasn't been answered yet: the job's agent hasn't
+    // replied to it (for Claude, the turn's first `assistant` event after a verified
+    // init). Until then the agent may never have received it (a resume that found no
+    // conversation, a quit before the spawn, a cancel while queued), so the next
+    // `resumeRequested` puts it back as `pendingTurn` and the next turn sends it again.
+    // Resending one the agent did keep only repeats the user's words; dropping it would
+    // lose them. The runner clears it on the answer.
+    public internal(set) var unansweredTurn: JobTurn?
     public var planSteps: [JobPlanStep]
     public var latestFinalMessage: JobFinalMessage?
     public var usage: JobUsage?
@@ -134,18 +162,14 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.createdAt = createdAt
         updatedAt = createdAt
         codexThreadID = nil
+        establishedClaudeSessionID = nil
         sessionProcess = nil
+        pendingTurn = .initialBrief
+        unansweredTurn = nil
         planSteps = []
         latestFinalMessage = nil
         usage = nil
         isDismissed = false
-    }
-
-    // A Claude job runs with `--session-id <this>` on its first turn and `--resume <this>`
-    // after, so its session id is the job's own UUID and never stored separately.
-    // Lowercase, as Claude reports it back in `session_id`.
-    public var claudeSessionID: String {
-        id.uuid.uuidString.lowercased()
     }
 
     // The job's folder name inside the agent folder. Derived, never stored, so an edited
@@ -164,15 +188,48 @@ public struct JobRecord: Codable, Hashable, Sendable {
     }
 
     public mutating func applyLifecycleEvent(_ event: JobLifecycleEvent, at eventDate: Date) throws(JobLifecycleTransitionError) {
-        lifecycleState = try lifecycleState.applying(event)
-        updatedAt = eventDate
+        setLifecycleState(try lifecycleState.applying(event), at: eventDate)
     }
 
     // Used by launch recovery; see `JobLifecycleState.recoveredAfterAppLaunch`.
     mutating func recoverLifecycleStateAfterAppLaunch(agentProcessMayBeUntracked: Bool, at recoveryDate: Date) {
         let recoveredLifecycleState = lifecycleState.recoveredAfterAppLaunch(agentProcessMayBeUntracked: agentProcessMayBeUntracked)
         guard recoveredLifecycleState != lifecycleState else { return }
-        lifecycleState = recoveredLifecycleState
-        updatedAt = recoveryDate
+        setLifecycleState(recoveredLifecycleState, at: recoveryDate)
+    }
+
+    // Sets the follow-up the next turn sends. A turn restored from `unansweredTurn` is
+    // kept ahead of it, so neither message is lost. A restored brief needs no merging:
+    // it was never answered, so the job has no session yet, and a follow-up in a new
+    // session carries the brief anyway (`ClaudeJobLaunchArguments.turnText`). Only a
+    // queued job takes a follow-up (after `resumeRequested`, which restores the turn).
+    public mutating func queueFollowUp(message: String) throws(JobStoreError) {
+        guard lifecycleState == .queued else {
+            throw .followUpQueuedWhileNotQueued(jobID: id, lifecycleState: lifecycleState)
+        }
+        switch pendingTurn {
+        case .followUp(let restoredMessage)?:
+            pendingTurn = .followUp(message: restoredMessage + "\n\n" + message)
+        case .initialBrief?, nil:
+            pendingTurn = .followUp(message: message)
+        }
+    }
+
+    // The one place the state changes, so a pending turn never outlives the queue: it
+    // leaves as the unanswered turn, and a resume brings that back.
+    private mutating func setLifecycleState(_ newLifecycleState: JobLifecycleState, at changeDate: Date) {
+        let previousLifecycleState = lifecycleState
+        lifecycleState = newLifecycleState
+        if previousLifecycleState == .queued, newLifecycleState != .queued, let leavingTurn = pendingTurn {
+            unansweredTurn = leavingTurn
+        }
+        if newLifecycleState == .queued, previousLifecycleState != .queued, pendingTurn == nil {
+            pendingTurn = unansweredTurn
+            unansweredTurn = nil
+        }
+        if newLifecycleState != .queued {
+            pendingTurn = nil
+        }
+        updatedAt = changeDate
     }
 }
