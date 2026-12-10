@@ -48,6 +48,12 @@ final class AgentSetupManager: ObservableObject {
     /// The models the running CLI offers. Empty until it has listed them.
     @Published private(set) var availableModelOptions: [AgentModelOption] = []
 
+    /// True from making the harness until it reports a state past starting
+    /// (`idle` before its launch, `launching` during it): its models may
+    /// still be on their way. An empty model list afterwards means the CLI
+    /// listed none.
+    @Published private(set) var isHarnessStarting = false
+
     /// The selected agent's model as the user picked it, or nil to let the
     /// CLI use its own default.
     @Published private(set) var selectedModelValue: String?
@@ -289,6 +295,7 @@ final class AgentSetupManager: ObservableObject {
             }
         }
         agentHarness = newAgentHarness
+        isHarnessStarting = newAgentHarness != nil
 
         guard let newAgentHarness else {
             availableModelOptions = []
@@ -309,6 +316,10 @@ final class AgentSetupManager: ObservableObject {
             setupStatus = .failed(message: failure.description)
         case .idle, .launching, .ready, .busy:
             setupStatus = .ready
+        }
+        let isHarnessStillStarting = harnessStatus.state == .idle || harnessStatus.state == .launching
+        if isHarnessStarting != isHarnessStillStarting {
+            isHarnessStarting = isHarnessStillStarting
         }
 
         if availableModelOptions != harnessStatus.availableModels {

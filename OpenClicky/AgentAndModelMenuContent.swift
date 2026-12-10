@@ -37,6 +37,9 @@ struct AgentAndModelMenuContent: View {
     /// Names the CLI's own default model while the CLI hasn't listed it
     /// (once listed, the CLI's own name for its default entry is shown).
     private static let unlistedCommandLineDefaultModelDisplayName = "Default"
+    /// Shown while the agent is being checked or its session is starting,
+    /// before its CLI has listed its models.
+    private static let loadingModelsText = "Loading models…"
 
     /// "<agent> · <model>" while the agent is ready, else just the agent:
     /// the label of every menu button that opens this menu.
@@ -83,9 +86,15 @@ struct AgentAndModelMenuContent: View {
         case .checking:
             // A newly picked agent's CLI is being checked and its session
             // started; its models arrive with the session.
-            Text("Loading models…")
+            Text(Self.loadingModelsText)
+        case .ready where agentSetupManager.availableModelOptions.isEmpty && agentSetupManager.isHarnessStarting:
+            Text(Self.loadingModelsText)
         case .ready where agentSetupManager.availableModelOptions.isEmpty:
-            Text("Loading models…")
+            // The session started without a list (Claude Code's handshake
+            // listed none, or Codex's `model/list` failed), so the CLI runs
+            // the saved model or its own default: named, not pickable. A
+            // menu shows a `Text` as a disabled item.
+            Text(Self.selectedModelDisplayName(for: agentSetupManager))
         case .ready:
             Picker("Model", selection: selectedModelValueBinding) {
                 ForEach(agentSetupManager.availableModelOptions.filter { !$0.isOverflow }) { modelOption in
