@@ -157,6 +157,23 @@ final class CompanionManager: ObservableObject {
     /// Background jobs the chat agent starts, continues and cancels with a
     /// JOB tag; their cards and the panel's Jobs list read it.
     let jobsModel = JobsModel()
+    /// Plays a sound and says a line when a job starts, finishes, fails,
+    /// needs the user or is cancelled, waiting while the user or a chat
+    /// answer has the floor (`isChatOrPressBusyForJobAnnouncements`).
+    private(set) lazy var jobAnnouncer = JobAnnouncer(
+        answerSpeechRouter: answerSpeechRouter,
+        audioDeviceCatalog: audioDeviceCatalog,
+        isChatOrPressBusy: { [unowned self] in isChatOrPressBusyForJobAnnouncements },
+        chatOrPressBusyStateMayHaveChanged: Publishers.Merge3(
+            $voiceState.map { _ in () },
+            localSpeechSynthesizer.speechQueueEmptied,
+            answerSpeechRouter.$silentAnswerText.map { _ in () }
+        )
+        // Delivered on the next main-queue turn, once the properties hold
+        // the new values `isChatOrPressBusyForJobAnnouncements` reads.
+        .receive(on: DispatchQueue.main)
+        .eraseToAnyPublisher()
+    )
 
     /// The currently running agent response task, if any. Cancelled when the
     /// user speaks again (which interrupts the agent) so a new response can
@@ -173,6 +190,7 @@ final class CompanionManager: ObservableObject {
     private var audioPowerCancellable: AnyCancellable?
     private var speechSynthesizerSpeakingCancellable: AnyCancellable?
     private var silentAnswerCancellable: AnyCancellable?
+    private var jobAnnouncementsCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
     private var pendingKeyboardShortcutStartTask: Task<Void, Never>?
     /// True from a push-to-talk press that started listening until that
@@ -304,6 +322,10 @@ final class CompanionManager: ObservableObject {
         // Checks the agent CLI and starts its session now, so the first
         // question (or the onboarding demo) doesn't wait for it.
         agentSetupManager.start()
+        jobAnnouncementsCancellable = jobsModel.jobAnnouncements
+            .sink { [weak self] jobAnnouncement in
+                self?.jobAnnouncer.announce(jobAnnouncement)
+            }
         // Recovers jobs an earlier launch left (ending leftover processes)
         // and starts the ones still waiting.
         jobsModel.start()
@@ -433,6 +455,7 @@ final class CompanionManager: ObservableObject {
         audioPowerCancellable?.cancel()
         speechSynthesizerSpeakingCancellable?.cancel()
         silentAnswerCancellable?.cancel()
+        jobAnnouncementsCancellable?.cancel()
         accessibilityCheckTimer?.invalidate()
         accessibilityCheckTimer = nil
     }
@@ -669,6 +692,19 @@ final class CompanionManager: ObservableObject {
         isOverlayVisible || !isCursorOverlayEnabled
     }
 
+    /// Whether a job announcement must wait: the user is pressing a
+    /// shortcut or talking, the agent is working on a reply, chat speech (or
+    /// an earlier announcement's line) is queued, or a chat answer is shown
+    /// silently. Each of these ends with a change the announcer watches:
+    /// `voiceState`, the speech queue emptying, or the silent answer going.
+    private var isChatOrPressBusyForJobAnnouncements: Bool {
+        voiceState != .idle
+            || isPushToTalkPressInProgress
+            || currentResponseTask != nil
+            || localSpeechSynthesizer.hasQueuedSpeech
+            || answerSpeechRouter.isShowingSilentChatAnswer
+    }
+
     /// The cursor stays while a silent answer is on screen (an answer shown
     /// instead of spoken during a call): in transient mode it comes back for
     /// it and fades once it's dismissed.
@@ -723,6 +759,7 @@ final class CompanionManager: ObservableObject {
         switch shortcutPressStage {
         case .began:
             localSpeechSynthesizer.pausePlayback()
+            jobAnnouncer.shortcutPressBegan()
         case .confirmed:
             // Dismiss the menu bar panel so it doesn't cover the screen
             NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)

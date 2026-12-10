@@ -2,8 +2,8 @@
 //  AnswerSpeechRouter.swift
 //  OpenClicky
 //
-//  The one place an answer's sentences (and spoken error messages) leave
-//  CompanionManager: spoken aloud normally, shown on screen instead while
+//  The one place an answer's sentences (and spoken error messages and job
+//  announcements) leave OpenClicky: spoken aloud normally, shown on screen instead while
 //  another app is using the microphone and "Stay quiet during calls" is on.
 //
 
@@ -68,6 +68,17 @@ final class AnswerSpeechRouter: ObservableObject {
     private var sentencesOfCurrentAnswer: [String] = []
     /// True once the current answer went silent; see the class comment.
     private var isCurrentAnswerSilent = false
+    /// True while the current "answer" is job announcements
+    /// (`announceJobUpdate`) rather than a chat answer or a spoken error, so
+    /// the next one adds to them and anything else said starts afresh.
+    private var isCurrentAnswerJobAnnouncements = false
+
+    /// Whether a chat answer (or spoken error) is on screen in place of
+    /// speech. `JobAnnouncer` waits while it is, so an announcement never
+    /// joins or replaces it; announcements shown silently don't count.
+    var isShowingSilentChatAnswer: Bool {
+        silentAnswerText != nil && !isCurrentAnswerJobAnnouncements
+    }
 
     private var keepingQuietCancellable: AnyCancellable?
     private var globalClickMonitor: Any?
@@ -107,6 +118,12 @@ final class AnswerSpeechRouter: ObservableObject {
     func say(_ sentence: String) {
         let trimmedSentence = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSentence.isEmpty else { return }
+        // A line said after job announcements (a JOB directive's reply
+        // landing just after one started) is its own answer: it mustn't
+        // join their caption or inherit their quiet decision.
+        if isCurrentAnswerJobAnnouncements {
+            startNewAnswer()
+        }
         sentencesOfCurrentAnswer.append(trimmedSentence)
 
         if isKeepingQuiet {
@@ -119,16 +136,62 @@ final class AnswerSpeechRouter: ObservableObject {
         showSilentAnswerSoFar()
         // Nothing reads the caption to a VoiceOver user, so each sentence is
         // announced as it arrives.
-        announceToVoiceOver(trimmedSentence)
+        announceToVoiceOver(trimmedSentence, priority: .medium)
     }
 
     /// Stops speech and takes the silent answer off screen: the next
     /// interaction (or quitting) has replaced the answer.
     func stopSaying() {
-        sentencesOfCurrentAnswer = []
-        isCurrentAnswerSilent = false
+        startNewAnswer()
         silentAnswerText = nil
         localSpeechSynthesizer.stopSpeaking()
+    }
+
+    /// Says one job announcement's line (`JobAnnouncer`, which calls this
+    /// only while no chat answer is being said or shown). Announcements in a
+    /// row form one "answer" of their own, so during a call their caption
+    /// grows like a silent answer's and follows the same rules (a click or
+    /// the next interaction clears it, a press stops it); otherwise it's
+    /// spoken. Any earlier, finished chat answer is left behind first, so a
+    /// call starting now can't put its text back on screen.
+    ///
+    /// VoiceOver always gets the line as a high-priority announcement. While
+    /// VoiceOver is running OpenClicky doesn't also speak it: both voices
+    /// would read the same words over each other, every time. A caption
+    /// still shows during a call.
+    func announceJobUpdate(_ announcementLine: String) {
+        let trimmedAnnouncementLine = announcementLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAnnouncementLine.isEmpty else { return }
+        // Joins the announcements before it only while their caption is up
+        // or their speech is still queued; once they're over (spoken, or
+        // the caption clicked away) this one starts afresh, spoken or
+        // silent as quiet is now.
+        let isEarlierAnnouncementStillBeingSaid = isCurrentAnswerJobAnnouncements
+            && (silentAnswerText != nil || localSpeechSynthesizer.hasQueuedSpeech)
+        if !isEarlierAnnouncementStillBeingSaid {
+            startNewAnswer()
+            isCurrentAnswerJobAnnouncements = true
+        }
+        sentencesOfCurrentAnswer.append(trimmedAnnouncementLine)
+        announceToVoiceOver(trimmedAnnouncementLine, priority: .high)
+
+        if isKeepingQuiet {
+            isCurrentAnswerSilent = true
+        }
+        if isCurrentAnswerSilent {
+            showSilentAnswerSoFar()
+        } else if !NSWorkspace.shared.isVoiceOverEnabled {
+            localSpeechSynthesizer.speak(trimmedAnnouncementLine)
+        }
+    }
+
+    /// Forgets the answer being said: the next sentence starts a new one,
+    /// spoken or silent as quiet is then. Leaves the caption and speech to
+    /// the caller.
+    private func startNewAnswer() {
+        sentencesOfCurrentAnswer = []
+        isCurrentAnswerSilent = false
+        isCurrentAnswerJobAnnouncements = false
     }
 
     // MARK: - Quiet
@@ -162,13 +225,16 @@ final class AnswerSpeechRouter: ObservableObject {
         }
     }
 
-    private func announceToVoiceOver(_ sentence: String) {
+    /// Silent answers' sentences are medium priority, read in turn; job
+    /// announcements are high, since they report something the user may
+    /// have to act on (a job needing them).
+    private func announceToVoiceOver(_ sentence: String, priority: NSAccessibilityPriorityLevel) {
         NSAccessibility.post(
             element: NSApplication.shared,
             notification: .announcementRequested,
             userInfo: [
                 .announcement: sentence,
-                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+                .priority: priority.rawValue,
             ]
         )
     }

@@ -59,6 +59,14 @@ final class JobsModel: ObservableObject {
     /// A Jobs list click on a dismissed job, until its un-dismissed record arrives.
     private var jobIDWaitingToBeShown: JobID?
 
+    /// A sound and a line for each job change that's news (`JobAnnouncement`):
+    /// only live changes, never the records loaded at launch or launch
+    /// recovery's own changes. `CompanionManager` hands them to `JobAnnouncer`.
+    var jobAnnouncements: AnyPublisher<JobAnnouncement, Never> {
+        jobAnnouncementsSubject.eraseToAnyPublisher()
+    }
+    private let jobAnnouncementsSubject = PassthroughSubject<JobAnnouncement, Never>()
+
     /// Where job folders are made: `~/OpenClicky Jobs`, outside Desktop,
     /// Documents and Downloads so creating it asks for no permission.
     let agentFolderURL: URL
@@ -378,7 +386,8 @@ final class JobsModel: ObservableObject {
         case .storeChanged(.recordsLoaded(let loadedJobRecords)):
             jobRecordsByJobID = Dictionary(uniqueKeysWithValues: loadedJobRecords.map { ($0.id, $0) })
         case .storeChanged(.recordChanged(let changedJobRecord)):
-            let previousLifecycleState = jobRecordsByJobID[changedJobRecord.id]?.lifecycleState
+            let previousJobRecord = jobRecordsByJobID[changedJobRecord.id]
+            let previousLifecycleState = previousJobRecord?.lifecycleState
             if changedJobRecord.lifecycleState == .starting, previousLifecycleState != .starting {
                 // A new turn: the last turn's activity and notes are over.
                 activityLineByJobID[changedJobRecord.id] = nil
@@ -392,6 +401,15 @@ final class JobsModel: ObservableObject {
             if changedJobRecord.id == jobIDWaitingToBeShown, !changedJobRecord.isDismissed {
                 jobIDWaitingToBeShown = nil
                 expandCardStackIfCardIsHidden(changedJobRecord.id)
+            }
+            // The loaded records and recovery's changes all come before the
+            // first availability event (see `JobCenter.start`).
+            if let jobAnnouncement = JobAnnouncement.forTransition(
+                from: previousJobRecord,
+                to: changedJobRecord,
+                isLaunchRecoveryOver: hasSeenAvailabilityAfterLaunchRecovery
+            ) {
+                jobAnnouncementsSubject.send(jobAnnouncement)
             }
         case .storeChanged(.recordRemoved(let removedJobID)):
             jobRecordsByJobID[removedJobID] = nil
