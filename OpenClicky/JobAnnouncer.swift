@@ -2,9 +2,10 @@
 //  JobAnnouncer.swift
 //  OpenClicky
 //
-//  Tells the user when a background job moves on by itself: a short system
-//  sound, then one spoken line ("“Trip plan” is done."). Which changes are
-//  announced, and which waiting ones are still news, is OpenClickyCore's
+//  Tells the user when a background job moves on by itself, or a meeting is
+//  about to start: a short system sound, then one spoken line ("“Trip plan”
+//  is done."). Which changes are announced, and which waiting ones are still
+//  news, is OpenClickyCore's
 //  (`JobAnnouncement`, `JobAnnouncementQueue`); this plays them at a moment
 //  that doesn't talk over the user or a chat answer.
 //
@@ -16,7 +17,8 @@ import OpenClickyCore
 import os
 
 /// Created once by `CompanionManager` and fed by `JobsModel`'s announcement
-/// feed (every record change and removal).
+/// feed (every record change and removal) and by `MeetingHeadsUpScheduler`
+/// (its cards after every change, then each heads-up it gives).
 ///
 /// One announcement at a time, and none while the user or a chat answer has
 /// the floor: `isChatOrPressBusy` (a push-to-talk or dictation press, the
@@ -25,14 +27,16 @@ import os
 /// says when to look again. An announcement's own line is queued speech
 /// too, so the next one waits for it to finish.
 ///
-/// A routine's announcements (its runs' news and its pause) wait while the
-/// displays sleep or the user's session is inactive (fast user switching,
-/// the login window): a 6:00 routine's result isn't said to an empty room.
-/// They keep their places and the user's own jobs play past them, so a
-/// display asleep after two idle minutes never silences "waiting for you" for
-/// work the user just asked for (`JobAnnouncementQueue.takeNext`). The card
-/// waits either way, and the routines' news plays once the displays wake or
-/// the session comes back. `NSWorkspace`'s notifications say when; no
+/// A routine's announcements (its runs' news and its pause) and meeting
+/// heads-ups wait while the displays sleep or the user's session is inactive
+/// (fast user switching, the login window): a 6:00 routine's result isn't
+/// said to an empty room. They keep their places and the user's own jobs
+/// play past them, so a display asleep after two idle minutes never silences
+/// "waiting for you" for work the user just asked for
+/// (`JobAnnouncementQueue.takeNext`). The card waits either way, and the
+/// held news plays once the displays wake or the session comes back, unless
+/// it stopped being true meanwhile (a heads-up goes with its card, at the
+/// meeting's start at the latest). `NSWorkspace`'s notifications say when; no
 /// polling. Both start as "the user is there", since OpenClicky launches
 /// into a session the user is using.
 ///
@@ -74,9 +78,17 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     /// An alert unlike the failure's Basso it follows: the routine won't run
     /// again until the user turns it back on.
     private static let routinePausedSoundName = NSSound.Name("Funk")
+    /// Soft and unlike every job sound: nothing went wrong, a meeting is
+    /// coming.
+    private static let meetingStartingSoonSoundName = NSSound.Name("Purr")
+    /// Played instead if this macOS has no Purr (no list of system sounds
+    /// is documented): light, like Purr.
+    private static let meetingStartingSoonFallbackSoundName = NSSound.Name("Tink")
 
     private let answerSpeechRouter: AnswerSpeechRouter
     private let audioDeviceCatalog: AudioDeviceCatalog
+    /// "Speak meeting heads-up", the only setting a heads-up follows.
+    private let meetingHeadsUpSettings: MeetingHeadsUpSettings
     private let isChatOrPressBusy: () -> Bool
 
     private var announcementQueue = JobAnnouncementQueue()
@@ -100,11 +112,13 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     init(
         answerSpeechRouter: AnswerSpeechRouter,
         audioDeviceCatalog: AudioDeviceCatalog,
+        meetingHeadsUpSettings: MeetingHeadsUpSettings,
         isChatOrPressBusy: @escaping () -> Bool,
         chatOrPressBusyStateMayHaveChanged: AnyPublisher<Void, Never>
     ) {
         self.answerSpeechRouter = answerSpeechRouter
         self.audioDeviceCatalog = audioDeviceCatalog
+        self.meetingHeadsUpSettings = meetingHeadsUpSettings
         self.isChatOrPressBusy = isChatOrPressBusy
         super.init()
         chatOrPressBusyStateCancellable = chatOrPressBusyStateMayHaveChanged
@@ -171,7 +185,7 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         case .sessionBecameActive:
             isUserSessionInactive = false
         }
-        Self.logger.notice("\(String(describing: presenceChange), privacy: .public): routine announcements \(self.isUserAway ? "wait" : "may play", privacy: .public)")
+        Self.logger.notice("\(String(describing: presenceChange), privacy: .public): routine and meeting announcements \(self.isUserAway ? "wait" : "may play", privacy: .public)")
         playNextAnnouncementIfFree()
     }
 
@@ -190,8 +204,9 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         UserDefaults.standard.set(isJobSpeechEnabled, forKey: Self.jobSpeechEnabledUserDefaultsKey)
     }
 
-    /// Takes one store change from `JobsModel`: queues its announcement, if
-    /// any, and withdraws waiting ones it made untrue (see
+    /// Takes one store change from `JobsModel`, or one meeting change from
+    /// `MeetingHeadsUpScheduler`: queues its announcement, if any, and
+    /// withdraws waiting ones it made untrue (see
     /// `JobAnnouncementQueue.apply`). A new one plays as soon as nothing else
     /// has the floor.
     func apply(_ jobAnnouncementFeedEvent: JobAnnouncementFeedEvent) {
@@ -199,7 +214,9 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         switch jobAnnouncementFeedEvent {
         case .jobRecordChanged(_, let jobAnnouncement), .routineChanged(_, let jobAnnouncement):
             newAnnouncement = jobAnnouncement
-        case .jobRecordRemoved, .routineRemoved:
+        case .meetingHeadsUpGiven(let meetingAnnouncement):
+            newAnnouncement = meetingAnnouncement
+        case .jobRecordRemoved, .routineRemoved, .meetingCardsChanged:
             newAnnouncement = nil
         }
         if let newAnnouncement {
@@ -239,17 +256,15 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
 
     private func playNextAnnouncementIfFree() {
         guard playingAnnouncementSound == nil, !isChatOrPressBusy() else { return }
-        guard let nextAnnouncement = announcementQueue.takeNext(isHoldingRoutineAnnouncements: isUserAway) else { return }
+        guard let nextAnnouncement = announcementQueue.takeNext(isUserAway: isUserAway) else { return }
 
-        guard isJobSoundsEnabled, !answerSpeechRouter.isKeepingQuiet else {
+        guard isSoundEnabled(for: nextAnnouncement.kind), !answerSpeechRouter.isKeepingQuiet else {
             // No sound (switched off, or quiet during a call: the caption
             // still shows), so straight to the line.
             sayLineOfAnnouncementBeingPlayed()
             return
         }
-        let soundName = Self.soundName(for: nextAnnouncement.kind)
-        guard let announcementSound = NSSound(named: soundName) else {
-            Self.logger.error("The system sound \(soundName, privacy: .public) is missing; saying the line without it")
+        guard let (soundName, announcementSound) = Self.firstInstalledSound(for: nextAnnouncement.kind) else {
             sayLineOfAnnouncementBeingPlayed()
             return
         }
@@ -276,15 +291,32 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     }
 
     /// Hands the line of the announcement being played to the router
-    /// (spoken, or a caption during a call), unless a change withdrew it
-    /// while its sound played, then looks for the next announcement: a
-    /// spoken line is queued speech, so that one waits for it; a caption or a
-    /// sound-only announcement lets the next one play now.
+    /// (spoken, or a caption during a call, without the meeting's details),
+    /// unless a change withdrew it while its sound played, then looks for the
+    /// next announcement: a spoken line is queued speech, so that one waits
+    /// for it; a caption or a sound-only announcement lets the next one play
+    /// now.
     private func sayLineOfAnnouncementBeingPlayed() {
-        if let jobAnnouncement = announcementQueue.finishPlaying(), isJobSpeechEnabled, let spokenLine = jobAnnouncement.spokenLine {
-            answerSpeechRouter.announceJobUpdate(spokenLine, voiceOverPriority: Self.voiceOverPriority(for: jobAnnouncement.kind))
+        if let jobAnnouncement = announcementQueue.finishPlaying(), isLineEnabled(for: jobAnnouncement.kind), let spokenLine = jobAnnouncement.spokenLine {
+            answerSpeechRouter.announceJobUpdate(
+                spokenLine,
+                lineWithoutDetails: jobAnnouncement.lineWithoutDetails,
+                voiceOverPriority: Self.voiceOverPriority(for: jobAnnouncement.kind)
+            )
         }
         playNextAnnouncementIfFree()
+    }
+
+    /// A meeting heads-up follows only "Speak meeting heads-up"; everything
+    /// else follows Job sounds.
+    private func isSoundEnabled(for announcementKind: JobAnnouncement.Kind) -> Bool {
+        announcementKind == .meetingStartingSoon ? meetingHeadsUpSettings.isMeetingHeadsUpSpoken : isJobSoundsEnabled
+    }
+
+    /// A meeting heads-up follows only "Speak meeting heads-up"; everything
+    /// else follows Speak job updates.
+    private func isLineEnabled(for announcementKind: JobAnnouncement.Kind) -> Bool {
+        announcementKind == .meetingStartingSoon ? meetingHeadsUpSettings.isMeetingHeadsUpSpoken : isJobSpeechEnabled
     }
 
     /// VoiceOver interrupts a high-priority announcement with the next one,
@@ -294,25 +326,40 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         switch announcementKind {
         case .awaitingApproval:
             return .high
-        case .started, .done, .failed, .stoppedByUser, .routinePausedAfterFailures:
+        case .started, .done, .failed, .stoppedByUser, .routinePausedAfterFailures, .meetingStartingSoon:
             return .medium
         }
     }
 
-    private static func soundName(for announcementKind: JobAnnouncement.Kind) -> NSSound.Name {
+    /// The kind's sound, or its fallback when this macOS doesn't have it
+    /// (checked at every play, since `NSSound(named:)` is the only way to
+    /// know); nil, logged, when none is installed.
+    private static func firstInstalledSound(for announcementKind: JobAnnouncement.Kind) -> (NSSound.Name, NSSound)? {
+        for soundName in soundNamesInPreferenceOrder(for: announcementKind) {
+            if let installedSound = NSSound(named: soundName) {
+                return (soundName, installedSound)
+            }
+            Self.logger.error("The system sound \(soundName, privacy: .public) is missing")
+        }
+        return nil
+    }
+
+    private static func soundNamesInPreferenceOrder(for announcementKind: JobAnnouncement.Kind) -> [NSSound.Name] {
         switch announcementKind {
         case .started:
-            return startedSoundName
+            return [startedSoundName]
         case .awaitingApproval:
-            return awaitingApprovalSoundName
+            return [awaitingApprovalSoundName]
         case .done:
-            return doneSoundName
+            return [doneSoundName]
         case .failed:
-            return failedSoundName
+            return [failedSoundName]
         case .stoppedByUser:
-            return stoppedByUserSoundName
+            return [stoppedByUserSoundName]
         case .routinePausedAfterFailures:
-            return routinePausedSoundName
+            return [routinePausedSoundName]
+        case .meetingStartingSoon:
+            return [meetingStartingSoonSoundName, meetingStartingSoonFallbackSoundName]
         }
     }
 }

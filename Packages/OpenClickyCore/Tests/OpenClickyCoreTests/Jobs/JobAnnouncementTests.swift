@@ -103,7 +103,7 @@ struct JobAnnouncementTests {
     // The user cancelled, so only the close sound plays.
     @Test func aCancelGetsNoSpokenLine() throws {
         let cancelledWhileQueued = try announcements(for: [.cancelRequested])
-        #expect(cancelledWhileQueued == [JobAnnouncement(kind: .stoppedByUser, subject: cancelledWhileQueued[0]!.subject, spokenLine: nil, isAboutRoutine: false)])
+        #expect(cancelledWhileQueued == [JobAnnouncement(kind: .stoppedByUser, subject: cancelledWhileQueued[0]!.subject, spokenLine: nil, isHeldWhileUserIsAway: false)])
 
         let cancelledWhileRunning = try announcements(for: [.slotGranted, .sessionStarted, .cancelRequested, .forceStopRequested, .turnFinished(.cancelled)])
         #expect(cancelledWhileRunning[2] == nil)

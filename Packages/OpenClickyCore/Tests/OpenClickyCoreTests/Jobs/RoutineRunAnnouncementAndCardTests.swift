@@ -83,7 +83,7 @@ struct RoutineRunAnnouncementAndCardTests {
             kind: .routinePausedAfterFailures,
             subject: .routine(routineID),
             spokenLine: "“Morning briefing” is paused after 3 failed runs.",
-            isAboutRoutine: true
+            isHeldWhileUserIsAway: true
         ))
         // Saved again while still paused (an edit, say): not news again.
         #expect(JobAnnouncement.forRoutineTransition(from: pausedRoutine, to: pausedRoutine) == nil)
@@ -142,7 +142,7 @@ struct RoutineRunAnnouncementAndCardTests {
     // for someone to be there, but the user's own jobs, `awaitingApproval` included, still play.
     @Test func whileNobodyIsThereOnlyRoutineAnnouncementsWait() throws {
         let routineRunDone = try #require(try announcements(forRunAfter: [.slotGranted, .sessionStarted, .turnFinished(.completed)]).last ?? nil)
-        #expect(routineRunDone.isAboutRoutine)
+        #expect(routineRunDone.isHeldWhileUserIsAway)
         let enabledRoutine = try makeRoutine()
         var pausedRoutine = enabledRoutine
         pausedRoutine.activation = .paused(reason: .afterConsecutiveFailedRuns(count: 3))
@@ -152,7 +152,7 @@ struct RoutineRunAnnouncementAndCardTests {
         let previousUsersJob = usersJob
         try usersJob.applyLifecycleEvent(.sessionStarted, at: creationDate)
         let usersJobStarted = try #require(JobAnnouncement.forTransition(from: previousUsersJob, to: usersJob, isLaunchRecoveryOver: true))
-        #expect(!usersJobStarted.isAboutRoutine)
+        #expect(!usersJobStarted.isHeldWhileUserIsAway)
         let usersJobAwaitingApproval = JobAnnouncement(kind: .awaitingApproval, jobID: JobID(uuid: UUID()), spokenLine: "“Report” is waiting for you.")
 
         var announcementQueue = JobAnnouncementQueue()
@@ -161,11 +161,11 @@ struct RoutineRunAnnouncementAndCardTests {
         announcementQueue.add(routinePaused)
         announcementQueue.add(usersJobAwaitingApproval)
 
-        #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == usersJobStarted)
+        #expect(announcementQueue.takeNext(isUserAway: true) == usersJobStarted)
         _ = announcementQueue.finishPlaying()
-        #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == usersJobAwaitingApproval)
+        #expect(announcementQueue.takeNext(isUserAway: true) == usersJobAwaitingApproval)
         _ = announcementQueue.finishPlaying()
-        #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == nil)
+        #expect(announcementQueue.takeNext(isUserAway: true) == nil)
         // Someone is back: the routines' news plays, oldest first.
         #expect(announcementQueue.waitingAnnouncements == [routineRunDone, routinePaused])
         #expect(announcementQueue.takeNext() == routineRunDone)

@@ -63,9 +63,19 @@ final class AnswerSpeechRouter: ObservableObject {
     let microphoneUseMonitor: MicrophoneUseMonitor
     private let localSpeechSynthesizer: LocalSpeechSynthesizer
 
+    /// One sentence of the current answer: the words spoken, and the words
+    /// that may be shown (and given to VoiceOver) while quiet. They differ
+    /// only for a meeting heads-up, whose title is someone else's text the
+    /// user may be sharing on screen during the call.
+    private struct SaidSentence {
+        let spokenText: String
+        let textShownWhileQuiet: String
+    }
+
     /// Every sentence said since the last `stopSaying`, spoken or not, so a
-    /// call starting mid-answer can show the whole answer so far.
-    private var sentencesOfCurrentAnswer: [String] = []
+    /// call starting mid-answer can show the whole answer so far, each
+    /// sentence as it may be shown.
+    private var sentencesOfCurrentAnswer: [SaidSentence] = []
     /// True once the current answer went silent; see the class comment.
     private var isCurrentAnswerSilent = false
     /// True while the current "answer" is job announcements
@@ -124,7 +134,7 @@ final class AnswerSpeechRouter: ObservableObject {
         if isCurrentAnswerJobAnnouncements {
             startNewAnswer()
         }
-        sentencesOfCurrentAnswer.append(trimmedSentence)
+        sentencesOfCurrentAnswer.append(SaidSentence(spokenText: trimmedSentence, textShownWhileQuiet: trimmedSentence))
 
         if isKeepingQuiet {
             isCurrentAnswerSilent = true
@@ -159,9 +169,15 @@ final class AnswerSpeechRouter: ObservableObject {
     /// picks it per kind). While VoiceOver is running OpenClicky doesn't also
     /// speak it: both voices would read the same words over each other,
     /// every time. A caption still shows during a call.
-    func announceJobUpdate(_ announcementLine: String, voiceOverPriority: NSAccessibilityPriorityLevel) {
+    ///
+    /// `lineWithoutDetails` (a meeting heads-up's line with no title or
+    /// location) replaces the line wherever it would be shown or given to
+    /// VoiceOver while quiet: now, and if a call starts while the line is
+    /// still being spoken.
+    func announceJobUpdate(_ announcementLine: String, lineWithoutDetails: String?, voiceOverPriority: NSAccessibilityPriorityLevel) {
         let trimmedAnnouncementLine = announcementLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedAnnouncementLine.isEmpty else { return }
+        let trimmedLineWithoutDetails = lineWithoutDetails?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Joins the announcements before it only while their caption is up
         // and quiet is still in effect, or while their speech is still
         // queued. Once they're over (spoken, the caption clicked away, or
@@ -178,16 +194,23 @@ final class AnswerSpeechRouter: ObservableObject {
             startNewAnswer()
             isCurrentAnswerJobAnnouncements = true
         }
-        sentencesOfCurrentAnswer.append(trimmedAnnouncementLine)
-        announceToVoiceOver(trimmedAnnouncementLine, priority: voiceOverPriority)
+        let saidSentence = SaidSentence(
+            spokenText: trimmedAnnouncementLine,
+            textShownWhileQuiet: trimmedLineWithoutDetails.flatMap { $0.isEmpty ? nil : $0 } ?? trimmedAnnouncementLine
+        )
+        sentencesOfCurrentAnswer.append(saidSentence)
 
         if isKeepingQuiet {
             isCurrentAnswerSilent = true
         }
         if isCurrentAnswerSilent {
+            announceToVoiceOver(saidSentence.textShownWhileQuiet, priority: voiceOverPriority)
             showSilentAnswerSoFar()
-        } else if !NSWorkspace.shared.isVoiceOverEnabled {
-            localSpeechSynthesizer.speak(trimmedAnnouncementLine)
+        } else {
+            announceToVoiceOver(saidSentence.spokenText, priority: voiceOverPriority)
+            if !NSWorkspace.shared.isVoiceOverEnabled {
+                localSpeechSynthesizer.speak(saidSentence.spokenText)
+            }
         }
     }
 
@@ -214,9 +237,10 @@ final class AnswerSpeechRouter: ObservableObject {
         print(newIsKeepingQuiet ? "🤫 Another app is using the microphone: answers are shown, not spoken" : "🔊 No other app is using the microphone: answers are spoken")
 
         // A call started while an answer is being spoken (or paused by a
-        // push-to-talk press): the speech stops and the answer shows instead.
-        // The text is shown before stopping, so the transient cursor's hide,
-        // which the stop schedules, already sees it.
+        // push-to-talk press): the speech stops and the answer shows instead,
+        // each sentence as it may be shown during a call (a meeting heads-up
+        // without its title). The text is shown before stopping, so the
+        // transient cursor's hide, which the stop schedules, already sees it.
         if newIsKeepingQuiet && localSpeechSynthesizer.hasQueuedSpeech {
             isCurrentAnswerSilent = true
             showSilentAnswerSoFar()
@@ -225,7 +249,7 @@ final class AnswerSpeechRouter: ObservableObject {
     }
 
     private func showSilentAnswerSoFar() {
-        let answerTextSoFar = sentencesOfCurrentAnswer.joined(separator: " ")
+        let answerTextSoFar = sentencesOfCurrentAnswer.map(\.textShownWhileQuiet).joined(separator: " ")
         if silentAnswerText != answerTextSoFar {
             silentAnswerText = answerTextSoFar
         }
