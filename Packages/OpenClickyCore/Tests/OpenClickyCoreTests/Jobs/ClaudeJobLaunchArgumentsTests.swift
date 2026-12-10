@@ -87,6 +87,9 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(ClaudeJobLaunchArguments.turnText(for: .initialBrief, of: jobRecord, sessionChoice: newSession) == jobRecord.brief)
         #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: establishedJobRecord, sessionChoice: establishedSession) == "More.")
         #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: jobRecord, sessionChoice: newSession) == jobRecord.brief + "\n\nMore.")
+        let carryOnTurnText = ClaudeJobLaunchArguments.continueWhereItStoppedTurnText
+        #expect(ClaudeJobLaunchArguments.turnText(for: .continueWhereItStopped, of: establishedJobRecord, sessionChoice: establishedSession) == carryOnTurnText)
+        #expect(ClaudeJobLaunchArguments.turnText(for: .continueWhereItStopped, of: jobRecord, sessionChoice: newSession) == jobRecord.brief + "\n\n" + carryOnTurnText)
     }
 
     // Nothing from the user's shell beyond the allowlist reaches a job; its TMPDIR is the

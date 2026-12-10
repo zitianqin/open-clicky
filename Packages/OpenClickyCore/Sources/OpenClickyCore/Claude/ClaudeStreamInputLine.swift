@@ -11,12 +11,16 @@ enum ClaudeControlRequestSubtype: String, Encodable {
 // Encodes the lines written to `claude -p --input-format stream-json`.
 enum ClaudeStreamInputLine {
     // `{"type":"user","message":{"role":"user","content":[…]}}`. Each screenshot is
-    // preceded by its label so the model can tell screens apart; the user's words come last.
+    // preceded by its label so the model can tell screens apart; then the turn's context
+    // block, if any, as a text block of its own; the user's words come last.
     static func userMessage(for turnInput: AgentTurnInput) -> String {
         var contentBlocks: [UserMessageContentBlock] = []
         for image in turnInput.images {
             contentBlocks.append(.text(image.label))
             contentBlocks.append(.jpegImage(base64EncodedJPEG: image.base64EncodedJPEG))
+        }
+        if let turnContext = turnInput.nonEmptyTurnContext {
+            contentBlocks.append(.text(turnContext))
         }
         contentBlocks.append(.text(turnInput.userText))
         return encodeAsSingleLine(UserMessageLine(message: UserMessage(content: contentBlocks)))

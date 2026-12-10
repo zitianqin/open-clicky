@@ -1,0 +1,181 @@
+import Foundation
+
+// What a job card shows, and which buttons it offers, for one job record. Pure, so the
+// card view (and any later surface that hosts the cards) only lays it out.
+public struct JobCardPresentation: Hashable, Sendable, Identifiable {
+    // Enough for a short plan to show in full; a longer one collapses its tail to "+k"
+    // so a card never outgrows the stack. The current step is always shown separately.
+    public static let maximumVisiblePlanStepCount = 5
+    // The stack shows this many cards, then a "+k more" row: three cards fit beside a
+    // laptop screen's content without covering most of it.
+    public static let maximumVisibleCardCount = 3
+
+    public let jobID: JobID
+    public let title: String
+    // The full brief, for the card's disclosure.
+    public let brief: String
+    public let status: JobCardStatus
+    // A short line for the state, also read by VoiceOver after the title.
+    public let stateLine: String
+    // In the order the card lays them out.
+    public let actions: [JobCardAction]
+    // While the job works: its plan. Nil when it has none, or isn't working.
+    public let planProgress: JobCardPlanProgress?
+    public let usage: JobUsage?
+    // When the job last changed state, for a relative time ("2 min ago").
+    public let lifecycleStateChangedAt: Date
+    public let isDismissed: Bool
+
+    public var id: JobID { jobID }
+
+    public init(jobRecord: JobRecord) {
+        jobID = jobRecord.id
+        title = jobRecord.title
+        brief = jobRecord.brief
+        usage = jobRecord.usage
+        lifecycleStateChangedAt = jobRecord.updatedAt
+        isDismissed = jobRecord.isDismissed
+
+        let workingActions: [JobCardAction] = [.cancel, .dismiss]
+        switch jobRecord.lifecycleState {
+        case .queued:
+            status = .waitingToStart
+            stateLine = "Waiting to start"
+            actions = workingActions
+            planProgress = nil
+        case .starting:
+            status = .working
+            stateLine = "Starting"
+            actions = workingActions
+            planProgress = JobCardPlanProgress(planSteps: jobRecord.planSteps)
+        case .running:
+            status = .working
+            stateLine = "Working"
+            actions = workingActions
+            planProgress = JobCardPlanProgress(planSteps: jobRecord.planSteps)
+        case .needsYou(let pendingApprovalRequests):
+            // Never empty (`JobLifecycleState.needsYou`); answered one at a time, oldest first.
+            let firstPendingRequest = pendingApprovalRequests[0]
+            status = .needsYou(firstPendingRequest: firstPendingRequest, pendingRequestCount: pendingApprovalRequests.count)
+            stateLine = "Needs you"
+            actions = [.allowOnce(requestID: firstPendingRequest.requestID), .deny(requestID: firstPendingRequest.requestID), .cancel, .dismiss]
+            planProgress = JobCardPlanProgress(planSteps: jobRecord.planSteps)
+        case .cancelling(_, let forceStopRequested):
+            status = .stopping(forceStopRequested: forceStopRequested)
+            stateLine = "Stopping…"
+            // Pressing it again signals the process group again.
+            actions = [.forceStop, .dismiss]
+            planProgress = nil
+        case .finished(let outcome):
+            planProgress = nil
+            switch outcome {
+            case .completed:
+                status = .done(finalMessage: jobRecord.latestFinalMessage)
+                stateLine = "Done"
+                actions = [.showDetails, .openFolder, .dismiss]
+            case .failed(let failureReason):
+                status = .failed(failureReason)
+                stateLine = failureReason.description
+                // A job that can't resume still has its folder to look at (when it exists).
+                actions = failureReason.allowsResume ? [.resume, .dismiss] : [.openFolder, .dismiss]
+            case .cancelled:
+                status = .cancelled
+                stateLine = "Stopped by you"
+                actions = [.resume, .dismiss]
+            case .interrupted(let interruptionReason):
+                let requiresConfirmation = interruptionReason.requiresUserConfirmationBeforeResume
+                status = .interrupted(requiresConfirmationBeforeResume: requiresConfirmation)
+                stateLine = "Interrupted when OpenClicky quit"
+                actions = [requiresConfirmation ? .resumeAfterConfirming : .resume, .dismiss]
+            }
+        }
+    }
+
+    // The cards to stack, most urgent first: needs you, then working (including
+    // stopping), then waiting, then finished; newest first within each. Dismissed jobs
+    // aren't stacked. At most `maximumVisibleCardCount` are visible; the rest are counted
+    // for the "+k more" row.
+    public static func cardStack(from jobRecords: [JobRecord]) -> (visibleCards: [JobCardPresentation], hiddenCardCount: Int) {
+        let stackedCards = jobRecords
+            .filter { !$0.isDismissed }
+            .sorted { firstRecord, secondRecord in
+                let firstUrgency = stackUrgency(of: firstRecord.lifecycleState)
+                let secondUrgency = stackUrgency(of: secondRecord.lifecycleState)
+                if firstUrgency != secondUrgency {
+                    return firstUrgency < secondUrgency
+                }
+                if firstRecord.updatedAt != secondRecord.updatedAt {
+                    return firstRecord.updatedAt > secondRecord.updatedAt
+                }
+                return firstRecord.createdAt > secondRecord.createdAt
+            }
+            .map(JobCardPresentation.init(jobRecord:))
+        let visibleCards = Array(stackedCards.prefix(maximumVisibleCardCount))
+        return (visibleCards, stackedCards.count - visibleCards.count)
+    }
+
+    // Lower is more urgent.
+    private static func stackUrgency(of lifecycleState: JobLifecycleState) -> Int {
+        switch lifecycleState {
+        case .needsYou:
+            return 0
+        case .starting, .running, .cancelling:
+            return 1
+        case .queued:
+            return 2
+        case .finished:
+            return 3
+        }
+    }
+}
+
+public enum JobCardStatus: Hashable, Sendable {
+    case waitingToStart
+    case working
+    // The card shows the first request in full, and "1 of n" when several wait.
+    case needsYou(firstPendingRequest: JobApprovalRequest, pendingRequestCount: Int)
+    case stopping(forceStopRequested: Bool)
+    // Nil only if the record lost its final message.
+    case done(finalMessage: JobFinalMessage?)
+    case failed(JobFailureReason)
+    case interrupted(requiresConfirmationBeforeResume: Bool)
+    case cancelled
+}
+
+public enum JobCardAction: Hashable, Sendable {
+    case cancel
+    // Click-only (no keyboard default), so a stray Return can't allow anything.
+    case allowOnce(requestID: String)
+    case deny(requestID: String)
+    case forceStop
+    // The final message's details and output files.
+    case showDetails
+    case openFolder
+    case resume
+    // Resume, after the card warns that another copy of the agent may still be working
+    // on the job's session and the user confirms.
+    case resumeAfterConfirming
+    case dismiss
+}
+
+// A working job's plan as the card shows it.
+public struct JobCardPlanProgress: Hashable, Sendable {
+    // The first `JobCardPresentation.maximumVisiblePlanStepCount` steps.
+    public let visibleSteps: [JobPlanStep]
+    // Steps after those, shown as "+k".
+    public let hiddenStepCount: Int
+    public let completedStepCount: Int
+    public let totalStepCount: Int
+    // The step in progress, else the next one waiting; nil when every step is done.
+    public let currentStep: JobPlanStep?
+
+    // Nil for a job with no plan.
+    init?(planSteps: [JobPlanStep]) {
+        guard !planSteps.isEmpty else { return nil }
+        visibleSteps = Array(planSteps.prefix(JobCardPresentation.maximumVisiblePlanStepCount))
+        hiddenStepCount = planSteps.count - visibleSteps.count
+        completedStepCount = planSteps.filter { $0.status == .completed }.count
+        totalStepCount = planSteps.count
+        currentStep = planSteps.first { $0.status == .inProgress } ?? planSteps.first { $0.status == .pending }
+    }
+}

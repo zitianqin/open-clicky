@@ -124,8 +124,9 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public internal(set) var establishedClaudeSessionID: String?
     public internal(set) var sessionProcess: JobSessionProcess?
     // The turn waiting for a running-job slot, kept on disk so a queued job survives a
-    // relaunch. Only set while the job is queued: a new job waits with its brief, and a
-    // follow-up or Resume sets its message after `resumeRequested`. Any event that moves
+    // relaunch. Only set while the job is queued: a new job waits with its brief,
+    // `resumeRequested` restores the unanswered turn or else sets
+    // `continueWhereItStopped`, and a follow-up sets its message. Any event that moves
     // the job out of queued (the slot grant that starts the turn, a cancel) moves it to
     // `unansweredTurn`. The app adds a follow-up only through `queueFollowUp(message:)`,
     // which keeps a turn restored from there.
@@ -141,7 +142,9 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public var planSteps: [JobPlanStep]
     public var latestFinalMessage: JobFinalMessage?
     public var usage: JobUsage?
-    // Set by Dismiss: the card stack hides the job.
+    // Set by Dismiss (allowed in any state): the card stack hides the job. Cleared when
+    // the job needs the user again: it asks for an approval, finishes, or is queued again
+    // (a Resume or follow-up). See `setLifecycleState`.
     public var isDismissed: Bool
 
     public init(
@@ -201,8 +204,9 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // Sets the follow-up the next turn sends. A turn restored from `unansweredTurn` is
     // kept ahead of it, so neither message is lost. A restored brief needs no merging:
     // it was never answered, so the job has no session yet, and a follow-up in a new
-    // session carries the brief anyway (`ClaudeJobLaunchArguments.turnText`). Only a
-    // queued job takes a follow-up (after `resumeRequested`, which restores the turn).
+    // session carries the brief anyway (`ClaudeJobLaunchArguments.turnText`). A Resume's
+    // carry-on turn is replaced: the user's message says what to do next. Only a queued
+    // job takes a follow-up (after `resumeRequested`, which restores the turn).
     public mutating func queueFollowUp(message: String) throws(JobStoreError) {
         guard lifecycleState == .queued else {
             throw .followUpQueuedWhileNotQueued(jobID: id, lifecycleState: lifecycleState)
@@ -210,21 +214,30 @@ public struct JobRecord: Codable, Hashable, Sendable {
         switch pendingTurn {
         case .followUp(let restoredMessage)?:
             pendingTurn = .followUp(message: restoredMessage + "\n\n" + message)
-        case .initialBrief?, nil:
+        case .initialBrief?, .continueWhereItStopped?, nil:
             pendingTurn = .followUp(message: message)
         }
     }
 
     // The one place the state changes, so a pending turn never outlives the queue: it
-    // leaves as the unanswered turn, and a resume brings that back.
+    // leaves as the unanswered turn, and a resume brings that back. A resumed job whose
+    // last turn was answered gets `continueWhereItStopped`, so every queued job has a
+    // turn to run (without one it would sit queued for good). Also brings a dismissed
+    // card back when the job needs the user again.
     private mutating func setLifecycleState(_ newLifecycleState: JobLifecycleState, at changeDate: Date) {
         let previousLifecycleState = lifecycleState
         lifecycleState = newLifecycleState
+        switch newLifecycleState {
+        case .needsYou, .finished, .queued:
+            isDismissed = false
+        case .starting, .running, .cancelling:
+            break
+        }
         if previousLifecycleState == .queued, newLifecycleState != .queued, let leavingTurn = pendingTurn {
             unansweredTurn = leavingTurn
         }
         if newLifecycleState == .queued, previousLifecycleState != .queued, pendingTurn == nil {
-            pendingTurn = unansweredTurn
+            pendingTurn = unansweredTurn ?? .continueWhereItStopped
             unansweredTurn = nil
         }
         if newLifecycleState != .queued {

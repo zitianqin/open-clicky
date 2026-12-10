@@ -42,11 +42,16 @@ struct JobStoreTests {
         )
     }
 
-    private func makeStore(in temporaryFolderURL: URL, runningProcessIdentities: Set<JobProcessIdentity> = []) -> JobStore {
+    private func makeStore(
+        in temporaryFolderURL: URL,
+        runningProcessIdentities: Set<JobProcessIdentity> = [],
+        publishChange: @escaping JobStore.ChangePublisher = { _ in }
+    ) -> JobStore {
         JobStore(
             rootDirectoryURL: temporaryFolderURL.appending(path: "store", directoryHint: .isDirectory),
             agentFolderURL: agentFolderURL(in: temporaryFolderURL),
-            processLivenessChecker: FakeProcessLivenessChecker(runningProcessIdentities: runningProcessIdentities)
+            processLivenessChecker: FakeProcessLivenessChecker(runningProcessIdentities: runningProcessIdentities),
+            publishChange: publishChange
         )
     }
 
@@ -132,6 +137,42 @@ struct JobStoreTests {
         }
         // The in-memory record keeps the change, so the card can show the job failing.
         #expect(await store.record(for: jobRecord.id)?.lifecycleState == .starting)
+    }
+
+    // Every change in memory is published in order, including one whose save failed (it
+    // is what the card must show), so a viewer never keeps an older copy.
+    @Test func changesArePublishedInOrderEvenWhenASaveFails() async throws {
+        let temporaryFolderURL = makeTemporaryFolderURL()
+        let jobRecord = try makeRecord(in: temporaryFolderURL)
+        let (publishedChangeStream, publishedChangeContinuation) = AsyncStream.makeStream(of: JobStoreChange.self)
+        let store = makeStore(in: temporaryFolderURL) { publishedChangeContinuation.yield($0) }
+        try await store.create(jobRecord)
+        try await store.applyLifecycleEvent(.slotGranted, to: jobRecord.id, at: creationDate)
+        let recordFolderURL = recordFolderURL(of: jobRecord.id, in: temporaryFolderURL)
+        let readAndListOnlyPermissions: Int16 = 0o500
+        let fullOwnerPermissions: Int16 = 0o700
+        try FileManager.default.setAttributes([.posixPermissions: readAndListOnlyPermissions], ofItemAtPath: recordFolderURL.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: fullOwnerPermissions], ofItemAtPath: recordFolderURL.path)
+            try? FileManager.default.removeItem(at: temporaryFolderURL)
+        }
+        await #expect(throws: JobStoreError.self) {
+            try await store.applyLifecycleEvent(.sessionStarted, to: jobRecord.id, at: creationDate)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: fullOwnerPermissions], ofItemAtPath: recordFolderURL.path)
+        try await store.deleteJob(jobRecord.id)
+
+        var publishedChanges: [JobStoreChange] = []
+        for await change in publishedChangeStream {
+            publishedChanges.append(change)
+            if case .recordRemoved = change { break }
+        }
+        let publishedStates = publishedChanges.compactMap { change -> JobLifecycleState? in
+            guard case .recordChanged(let changedRecord) = change else { return nil }
+            return changedRecord.lifecycleState
+        }
+        #expect(publishedStates == [.queued, .starting, .running])
+        #expect(publishedChanges.last == .recordRemoved(jobRecord.id))
     }
 
     // Regression: a claim whose spawn marker couldn't be saved left the marker in memory,

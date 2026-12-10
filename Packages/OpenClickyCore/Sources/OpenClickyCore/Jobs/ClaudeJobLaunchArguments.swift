@@ -5,8 +5,12 @@ import Foundation
 public enum JobTurn: Codable, Sendable, Hashable {
     // The job's first turn: the brief.
     case initialBrief
-    // A later turn (a follow-up or Resume) in the job's existing conversation.
+    // A later turn in the job's existing conversation: the user's follow-up.
     case followUp(message: String)
+    // Resume of a job whose last turn the agent had answered (it was cancelled,
+    // interrupted or failed partway): there is no message of the user's to send, so the
+    // agent is told to carry on. A follow-up queued with it replaces it.
+    case continueWhereItStopped
 }
 
 // The tools a Claude job's session has. Each is named in `--tools` one by one:
@@ -134,17 +138,28 @@ enum ClaudeJobLaunchArguments {
         return jobEnvironment
     }
 
-    // The text the turn sends: the brief on the first turn, the user's message after.
-    // A follow-up in a new session (no earlier turn's model answered, or the CLI lost the
-    // conversation) carries the brief too, since this conversation has never seen it.
+    // What a Resume with no message of the user's tells the agent.
+    static let continueWhereItStoppedTurnText = "You were stopped before you finished. Carry on with the job from where you stopped; what you did so far is in the job folder."
+
+    // The text the turn sends: the brief on the first turn, the user's message (or the
+    // carry-on line) after. A later turn in a new session (no earlier turn's model
+    // answered, or the CLI lost the conversation) carries the brief too, since this
+    // conversation has never seen it.
     static func turnText(for turn: JobTurn, of jobRecord: JobRecord, sessionChoice: ClaudeJobSessionChoice) -> String {
-        switch (turn, sessionChoice) {
-        case (.initialBrief, _):
+        let laterTurnText: String
+        switch turn {
+        case .initialBrief:
             return jobRecord.brief
-        case (.followUp(let message), .startNewSession):
-            return jobRecord.brief + "\n\n" + message
-        case (.followUp(let message), .resumeEstablishedSession):
-            return message
+        case .followUp(let message):
+            laterTurnText = message
+        case .continueWhereItStopped:
+            laterTurnText = continueWhereItStoppedTurnText
+        }
+        switch sessionChoice {
+        case .startNewSession:
+            return jobRecord.brief + "\n\n" + laterTurnText
+        case .resumeEstablishedSession:
+            return laterTurnText
         }
     }
 

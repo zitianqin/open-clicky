@@ -24,6 +24,25 @@ struct JobLifecycleTests {
         #expect(try completedState.applying(.resumeRequested) == .queued)
     }
 
+    // A job whose last turn its agent answered (cancelled partway) gets a turn to run on
+    // Resume, telling it to carry on; a follow-up queued with it replaces that turn.
+    @Test func resumingAnAnsweredJobQueuesACarryOnTurn() throws {
+        let eventDate = Date(timeIntervalSince1970: 1_800_000_000)
+        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", createdAt: eventDate)
+        for event in [JobLifecycleEvent.slotGranted, .sessionStarted] {
+            try jobRecord.applyLifecycleEvent(event, at: eventDate)
+        }
+        // The agent's first answer clears the unanswered turn.
+        jobRecord.unansweredTurn = nil
+        for event in [JobLifecycleEvent.cancelRequested, .turnFinished(.cancelled), .resumeRequested] {
+            try jobRecord.applyLifecycleEvent(event, at: eventDate)
+        }
+
+        #expect(jobRecord.pendingTurn == .continueWhereItStopped)
+        try jobRecord.queueFollowUp(message: "Add a summary.")
+        #expect(jobRecord.pendingTurn == .followUp(message: "Add a summary."))
+    }
+
     @Test func parallelApprovalRequestsWaitInOrderUntilAllAreAnswered() throws {
         let needsYouState = try state(after: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("a")), .approvalRequested(approvalRequest("b"))])
         #expect(needsYouState == .needsYou(pendingApprovalRequests: [approvalRequest("a"), approvalRequest("b")]))
