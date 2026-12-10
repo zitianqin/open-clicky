@@ -9,6 +9,7 @@
 
 import AppKit
 import Combine
+import OpenClickyCore
 import SwiftUI
 
 /// What the settings window is showing, owned by SettingsWindowController so
@@ -17,6 +18,10 @@ import SwiftUI
 final class SettingsWindowState: ObservableObject {
     @Published var selectedSettingsTab: SettingsTab = .general
     @Published var isSettingsWindowVisible = false
+    /// The routine the Routines tab marks and scrolls to, so a routine the
+    /// user just asked for by voice is found at once (S6 sets it with the
+    /// tab). Cleared when the window closes or the user leaves the tab.
+    @Published var highlightedRoutineID: RoutineID?
 }
 
 /// Created once by CompanionAppDelegate; the window is made on first use and
@@ -135,6 +140,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         shortcutRecorder.cancelRecording()
         settingsWindowState.isSettingsWindowVisible = false
+        settingsWindowState.highlightedRoutineID = nil
     }
 
     private func makeSettingsWindow() -> NSWindow {

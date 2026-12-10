@@ -175,6 +175,11 @@ final class CompanionManager: ObservableObject {
     private var modelIdentifierForNewJobs: String {
         agentSetupManager.savedModelValue(for: .claudeCode) ?? ""
     }
+    /// Settings › Routines › Run now: a run with the model scheduled runs
+    /// get, so trying a routine shows what its schedule will do.
+    func runRoutineNow(_ routineID: RoutineID) {
+        jobsModel.runRoutineNow(routineID, modelIdentifier: modelIdentifierForNewJobs)
+    }
     /// Plays a sound and says a line when a job starts, finishes, fails,
     /// needs the user or is cancelled, waiting while the user or a chat
     /// answer has the floor (`isChatOrPressBusyForJobAnnouncements`).

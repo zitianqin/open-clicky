@@ -705,10 +705,7 @@ public actor JobCenter {
     // never one awaiting Turn on or one whose earlier run hasn't finished.
     public func runRoutineNow(_ routineID: RoutineID, modelIdentifier: String, skillsForNewRun: [LibrarySkill]) async -> RoutineRunStartOutcome {
         await startRoutineRun(routineID, occurrence: nil, modelIdentifier: modelIdentifier, skills: skillsForNewRun) { routineRecord, jobRecords in
-            if routineRecord.activation == .awaitingConfirmation {
-                return .awaitingTurnOn
-            }
-            return RoutineRunHistory.hasUnfinishedRun(ofRoutine: routineID, in: jobRecords) ? .runStillUnfinished : nil
+            RoutineRunHistory.runNowRefusal(of: routineRecord, in: jobRecords)
         }
     }
 

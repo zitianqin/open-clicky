@@ -19,6 +19,47 @@ public struct RoutineTimeOfDay: Codable, Hashable, Sendable {
         self.minute = minute
     }
 
+    // The hour and minute `date` shows in `calendar` (its time zone), for the editor's
+    // time picker. Seconds are dropped: routines run on the minute.
+    public init?(hourAndMinuteOf date: Date, calendar: Calendar) {
+        let dateComponents = calendar.dateComponents([.hour, .minute], from: date)
+        guard let hour = dateComponents.hour, let minute = dateComponents.minute else {
+            return nil
+        }
+        self.init(hour: hour, minute: minute)
+    }
+
+    // This time of day on a day that has every time of day (no daylight-saving change in
+    // any time zone), so it always exists: for showing the time (`displayText`) and for
+    // the editor's time picker, which shows only the hour and minute. Nil only if the
+    // calendar can't place it at all.
+    public func dateOnDayWithEveryTimeOfDay(calendar: Calendar) -> Date? {
+        let dayWithEveryTimeOfDay = Date(timeIntervalSinceReferenceDate: Self.secondsFromReferenceDateToMidJanuary)
+        return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: dayWithEveryTimeOfDay)
+    }
+
+    // The time as the user writes it ("8:00 AM", "08:00"): an hour and minute format
+    // style, whose hour follows the locale's hour cycle. Pass `Locale.autoupdatingCurrent`,
+    // which carries the system's 24-hour setting as that hour cycle (a 12-hour locale with
+    // the setting on reads "08:00").
+    public func displayText(calendar: Calendar, locale: Locale) -> String {
+        guard let dateAtThisTime = dateOnDayWithEveryTimeOfDay(calendar: calendar) else {
+            return Self.twentyFourHourText(hour: hour, minute: minute)
+        }
+        let hourAndMinuteFormatStyle = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).hour().minute()
+        return dateAtThisTime.formatted(hourAndMinuteFormatStyle)
+    }
+
+    // "08:00": the directive text's form, also the fallback when the calendar can't place
+    // the time.
+    static func twentyFourHourText(hour: Int, minute: Int) -> String {
+        String(format: "%02d:%02d", hour, minute)
+    }
+
+    // 14 days after 1 January 2001 00:00 UTC: 14 or 15 January in every time zone, midwinter
+    // or midsummer, weeks away from any daylight-saving change.
+    private static let secondsFromReferenceDateToMidJanuary: TimeInterval = 14 * 24 * 60 * 60
+
     private enum CodingKeys: String, CodingKey {
         case hour
         case minute
@@ -40,8 +81,9 @@ public struct RoutineTimeOfDay: Codable, Hashable, Sendable {
 // cap or never.
 public struct RoutineHourInterval: Codable, Hashable, Sendable {
     // At least an hour apart: the frequency cap, so a routine can't turn into a stream of
-    // paid runs. At most a day: anything longer is a daily routine.
-    static let allowedHours = 1...24
+    // paid runs. At most a day: anything longer is a daily routine. Public so the
+    // editor's stepper offers exactly these.
+    public static let allowedHours = 1...24
 
     public let hours: Int
 
@@ -182,6 +224,21 @@ public enum RoutineSchedule: Codable, Hashable, Sendable {
         return daylightSavingTransition
     }
 
+    // MARK: Words
+
+    // The schedule as the Routines tab shows it: "Every day at 8:00 AM", "Weekdays at
+    // 08:00", "Every hour", "Every 3 hours", with the time in the user's locale.
+    public func displayText(calendar: Calendar, locale: Locale) -> String {
+        switch self {
+        case .daily(let timeOfDay):
+            return "Every day at " + timeOfDay.displayText(calendar: calendar, locale: locale)
+        case .weekdays(let timeOfDay):
+            return "Weekdays at " + timeOfDay.displayText(calendar: calendar, locale: locale)
+        case .everyHours(let hourInterval):
+            return hourInterval.hours == 1 ? "Every hour" : "Every \(hourInterval.hours) hours"
+        }
+    }
+
     // MARK: Directive text
 
     // The form the chat agent writes and the recall block quotes. Round-trips through
@@ -226,6 +283,6 @@ public enum RoutineSchedule: Codable, Hashable, Sendable {
     }
 
     private static func directiveText(of timeOfDay: RoutineTimeOfDay) -> String {
-        String(format: "%02d:%02d", timeOfDay.hour, timeOfDay.minute)
+        RoutineTimeOfDay.twentyFourHourText(hour: timeOfDay.hour, minute: timeOfDay.minute)
     }
 }

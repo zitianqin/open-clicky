@@ -36,6 +36,18 @@ public enum RoutineRunHistory {
         }
     }
 
+    // Why Run now can't start a run of the routine now, or nil if it can: never one
+    // awaiting Turn on (a chat-made routine may have been asked for by a page the agent
+    // read), and never beside one of its own unfinished runs (the rule that skips a
+    // scheduled occurrence). The one rule: `JobCenter.runRoutineNow` refuses by it, and
+    // Settings disables Run now by it.
+    public static func runNowRefusal(of routineRecord: RoutineRecord, in jobRecords: [JobRecord]) -> RoutineRunRefusal? {
+        if routineRecord.activation == .awaitingConfirmation {
+            return .awaitingTurnOn
+        }
+        return hasUnfinishedRun(ofRoutine: routineRecord.id, in: jobRecords) ? .runStillUnfinished : nil
+    }
+
     // The earlier runs of the routine whose cards to dismiss now that `newRunRecord`
     // started, so a routine shows one card, its latest run's. Only finished cards that
     // aren't dismissed yet: an unfinished run (which the overlap rule and Run now's
