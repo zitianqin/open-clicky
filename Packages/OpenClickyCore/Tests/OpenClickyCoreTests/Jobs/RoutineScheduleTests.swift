@@ -65,6 +65,33 @@ struct RoutineScheduleTests {
         }
     }
 
+    // Regression: Lord Howe springs forward from 2:00 to 2:30 on 3 October 2027, and
+    // `.nextTime` put 2:15 on the next day, so that day had no run. It runs once, at the
+    // gap's end.
+    @Test func aTimeInAHalfHourGapRunsOnceAtTheGapsEnd() throws {
+        let lordHoweCalendar = try calendar(timeZoneIdentifier: "Australia/Lord_Howe")
+        for schedule in [RoutineSchedule.daily(at: try timeOfDay(2, 15)), .weekdays(at: try timeOfDay(2, 15))] {
+            let startDate = try date("2027-10-02T12:00:00+10:30")
+            let occurrencesAfterStart = try occurrences(of: schedule, after: startDate, count: 2, calendar: lordHoweCalendar)
+            // 3 October 2027 is a Sunday, so the weekday schedule's next run is Monday's.
+            if case .daily = schedule {
+                #expect(occurrencesAfterStart == [try date("2027-10-03T02:30:00+11:00"), try date("2027-10-04T02:15:00+11:00")])
+            } else {
+                #expect(occurrencesAfterStart == [try date("2027-10-04T02:15:00+11:00"), try date("2027-10-05T02:15:00+11:00")])
+            }
+        }
+    }
+
+    // Santiago springs forward at midnight (0:00 to 1:00): 0:30 runs once, at 1:00.
+    @Test func aTimeInAMidnightGapRunsOnceAtTheGapsEnd() throws {
+        let santiagoCalendar = try calendar(timeZoneIdentifier: "America/Santiago")
+        let schedule = RoutineSchedule.daily(at: try timeOfDay(0, 30))
+        #expect(try occurrences(of: schedule, after: date("2026-09-05T12:00:00-04:00"), count: 2, calendar: santiagoCalendar) == [
+            try date("2026-09-06T01:00:00-03:00"),
+            try date("2026-09-07T00:30:00-03:00"),
+        ])
+    }
+
     // The weekend comes from the calendar's locale: in Israel it's Friday and Saturday.
     @Test func weekdaysSkipTheCalendarsOwnWeekend() throws {
         let israelCalendar = try calendar(timeZoneIdentifier: "Asia/Jerusalem", localeIdentifier: "he_IL")

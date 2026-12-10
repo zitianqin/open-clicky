@@ -211,11 +211,12 @@ struct RoutineRunHistoryTests {
         let oldCompletedRun = try makeRun(minutesAfterFirst: 1, ending: .completed)
         let oldestCompletedRun = try makeRun(minutesAfterFirst: 0, ending: .completed)
         let oldFailedForGoodRun = try makeRun(minutesAfterFirst: 2, ending: .failedForGood)
-        // Resumable runs are pruned too: hidden behind the newer runs, nobody can reach them.
-        // Only an unfinished one is never pruned.
+        // Resumable runs whose cards were dismissed are pruned too; an unfinished one never is.
         let oldRunningRun = try makeRun(minutesAfterFirst: 3, ending: .stillRunning)
-        let oldResumableFailedRun = try makeRun(minutesAfterFirst: 4, ending: .failedResumably)
-        let oldCancelledRun = try makeRun(minutesAfterFirst: 5, ending: .cancelled)
+        var oldResumableFailedRun = try makeRun(minutesAfterFirst: 4, ending: .failedResumably)
+        oldResumableFailedRun.isDismissed = true
+        var oldCancelledRun = try makeRun(minutesAfterFirst: 5, ending: .cancelled)
+        oldCancelledRun.isDismissed = true
         // The user's own jobs are never pruned, however many and however old.
         let usersOwnJobs = try (0..<(keptRunCount + 2)).map { jobIndex in
             try makeRun(minutesAfterFirst: -100 - jobIndex, ending: .completed, isUsersOwnJob: true)
@@ -229,13 +230,27 @@ struct RoutineRunHistoryTests {
         #expect(RoutineRunHistory.runsToPrune(from: newestRuns + usersOwnJobs).isEmpty)
     }
 
-    @Test func fifteenInterruptedRunsLeaveTen() throws {
+    @Test func fifteenDismissedInterruptedRunsLeaveTen() throws {
         let interruptedRuns = try (0..<15).map { runIndex in
-            try makeRun(minutesAfterFirst: runIndex, ending: .interrupted)
+            var interruptedRun = try makeRun(minutesAfterFirst: runIndex, ending: .interrupted)
+            interruptedRun.isDismissed = true
+            return interruptedRun
         }
         let prunedRunIDs = RoutineRunHistory.runsToPrune(from: interruptedRuns)
         #expect(prunedRunIDs == interruptedRuns.prefix(5).map(\.id))
         #expect(interruptedRuns.count - prunedRunIDs.count == RoutineRunHistory.maximumKeptRunsPerRoutine)
+    }
+
+    // A card that still offers Resume isn't taken away: an old interrupted run past the
+    // kept ones stays until its card is dismissed.
+    @Test func aRunWhoseCardOffersResumeIsKeptUntilDismissed() throws {
+        let newestRuns = try (1...RoutineRunHistory.maximumKeptRunsPerRoutine).map { runIndex in
+            try makeRun(minutesAfterFirst: runIndex, ending: .completed)
+        }
+        var oldInterruptedRun = try makeRun(minutesAfterFirst: 0, ending: .interrupted)
+        #expect(RoutineRunHistory.runsToPrune(from: newestRuns + [oldInterruptedRun]).isEmpty)
+        oldInterruptedRun.isDismissed = true
+        #expect(RoutineRunHistory.runsToPrune(from: newestRuns + [oldInterruptedRun]) == [oldInterruptedRun.id])
     }
 
     // The run holding the latest scheduled occurrence records that it's spent, so it stays

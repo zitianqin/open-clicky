@@ -85,17 +85,23 @@ public enum RoutineRunHistory {
     // MARK: Pruning
 
     // The routine runs to delete (record and folder), oldest first: per routine, any
-    // finished run with no session process past the newest `maximumKeptRunsPerRoutine`.
-    // That includes runs that could still be resumed (failed, cancelled, interrupted):
-    // once a newer run exists they're hidden from the recall block and the Jobs list
-    // (`keepingOnlyLatestRunPerRoutine`), so nobody can reach them to resume, and keeping
-    // them would let a routine that keeps failing grow the store without limit. Never
-    // pruned:
+    // finished run with no session process past the newest `maximumKeptRunsPerRoutine`,
+    // except one whose card still offers Resume. A run that finished resumably without
+    // completing (failed, cancelled, interrupted) is out of the recall block and the Jobs
+    // list once a newer run exists, but its card stays in the stack until dismissed
+    // (`JobCardPresentation.stackedCards`), and deleting it would take away a Resume the
+    // user can still click. Once its card is dismissed it is pruned like any other, so
+    // pruning stays bounded by the user's dismissals (and the previous run's card is
+    // dismissed when a new run starts, S4). Never pruned:
     // - a run that hasn't finished, which is still shown and may be working;
     // - the routine's latest run, whatever it is;
     // - the run carrying the routine's latest scheduled occurrence, which records that
     //   the occurrence is spent (see `latestRunOccurrence`).
     // The user's own jobs are never pruned. A deleted routine's runs are pruned the same way.
+    //
+    // The caller (S2) deletes some time after reading the records, so right before each
+    // delete it must re-check, on the store actor, that the record is still finished and
+    // has no session process: a Resume or follow-up may have queued it again meanwhile.
     public static func runsToPrune(from jobRecords: [JobRecord]) -> [JobID] {
         let routineIDs = Set(jobRecords.compactMap(\.routineRun?.routineID))
         var prunedRuns: [JobRecord] = []
@@ -104,10 +110,22 @@ public enum RoutineRunHistory {
             let runsPastTheKeptOnes = runsNewestFirst(ofRoutine: routineID, in: jobRecords).dropFirst(maximumKeptRunsPerRoutine)
             prunedRuns += runsPastTheKeptOnes.filter { runRecord in
                 let carriesLatestOccurrence = latestOccurrence != nil && runRecord.routineRun?.occurrence == latestOccurrence
-                return isFinished(runRecord) && runRecord.sessionProcess == nil && !carriesLatestOccurrence
+                return isPrunable(runRecord) && !carriesLatestOccurrence
             }
         }
         return prunedRuns.sorted { wasCreatedLater($1, than: $0) }.map(\.id)
+    }
+
+    // Finished, with no session process, and not showing a card that offers Resume.
+    private static func isPrunable(_ runRecord: JobRecord) -> Bool {
+        guard runRecord.sessionProcess == nil, case .finished(let outcome) = runRecord.lifecycleState else {
+            return false
+        }
+        if case .completed = outcome {
+            return true
+        }
+        let cardOffersResume = outcome.isResumable && !runRecord.isDismissed
+        return !cardOffersResume
     }
 
     private static func latestRunIDByRoutineID(in jobRecords: [JobRecord]) -> [RoutineID: JobID] {

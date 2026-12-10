@@ -114,9 +114,11 @@ public enum RoutineSchedule: Codable, Hashable, Sendable {
     // Time-of-day forms work out each day's one occurrence from the start of that day
     // and walk forward a day at a time, rather than asking for the next matching time
     // after `date`: when the clocks go back, a date between the two 1:30s would
-    // otherwise match the second one and run that day twice. A time that doesn't exist
-    // that day (the spring-forward gap) runs at the next time that does; a time that
-    // happens twice runs at the first.
+    // otherwise match the second one and run that day twice. A time that happens twice
+    // runs at the first. A time that doesn't exist that day (the spring-forward gap) runs
+    // at the end of the gap, the first time after it (see `occurrence(on:at:calendar:)`).
+    // So a day never has more than one occurrence, and has none only if the calendar
+    // can't place one on it at all.
     public func nextOccurrence(after date: Date, intervalAnchor: Date, calendar: Calendar) -> Date? {
         switch self {
         case .daily(let timeOfDay):
@@ -142,23 +144,42 @@ public enum RoutineSchedule: Codable, Hashable, Sendable {
     ) -> Date? {
         let startOfFirstDay = calendar.startOfDay(for: date)
         for dayOffset in 0..<maximumDaysSearchedForNextOccurrence {
-            guard let dayInSearch = calendar.date(byAdding: .day, value: dayOffset, to: startOfFirstDay),
-                  let occurrence = calendar.date(
-                      bySettingHour: timeOfDay.hour,
-                      minute: timeOfDay.minute,
-                      second: 0,
-                      of: dayInSearch,
-                      matchingPolicy: .nextTime,
-                      repeatedTimePolicy: .first,
-                      direction: .forward
-                  ) else {
+            guard let dayInSearch = calendar.date(byAdding: .day, value: dayOffset, to: startOfFirstDay) else {
                 return nil
             }
-            if occurrence > date, isRunDay(occurrence) {
+            if let occurrence = occurrence(on: dayInSearch, at: timeOfDay, calendar: calendar), occurrence > date, isRunDay(occurrence) {
                 return occurrence
             }
         }
         return nil
+    }
+
+    // The day's one occurrence of `timeOfDay`, or nil if the calendar can't place it on
+    // that day. `.nextTime` moves a time in a spring-forward gap past the gap, but when
+    // the gap doesn't end on the hour (Lord Howe goes from 2:00 to 2:30) it overshoots
+    // to the same time the next day, which would skip this day entirely. Then the
+    // occurrence is the end of the gap: the day's daylight-saving transition.
+    private static func occurrence(on dayInSearch: Date, at timeOfDay: RoutineTimeOfDay, calendar: Calendar) -> Date? {
+        guard let settledOccurrence = calendar.date(
+            bySettingHour: timeOfDay.hour,
+            minute: timeOfDay.minute,
+            second: 0,
+            of: dayInSearch,
+            matchingPolicy: .nextTime,
+            repeatedTimePolicy: .first,
+            direction: .forward
+        ) else {
+            return nil
+        }
+        if calendar.isDate(settledOccurrence, inSameDayAs: dayInSearch) {
+            return settledOccurrence
+        }
+        let startOfDayInSearch = calendar.startOfDay(for: dayInSearch)
+        guard let daylightSavingTransition = calendar.timeZone.nextDaylightSavingTimeTransition(after: startOfDayInSearch),
+              calendar.isDate(daylightSavingTransition, inSameDayAs: dayInSearch) else {
+            return nil
+        }
+        return daylightSavingTransition
     }
 
     // MARK: Directive text
