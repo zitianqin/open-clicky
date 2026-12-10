@@ -141,7 +141,9 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public var planSteps: [JobPlanStep]
     public var latestFinalMessage: JobFinalMessage?
     public var usage: JobUsage?
-    // Set by Dismiss: the card stack hides the job.
+    // Set by Dismiss (allowed in any state): the card stack hides the job. Cleared when
+    // the job needs the user again: it asks for an approval, finishes, or is queued again
+    // (a Resume or follow-up). See `setLifecycleState`.
     public var isDismissed: Bool
 
     public init(
@@ -216,10 +218,17 @@ public struct JobRecord: Codable, Hashable, Sendable {
     }
 
     // The one place the state changes, so a pending turn never outlives the queue: it
-    // leaves as the unanswered turn, and a resume brings that back.
+    // leaves as the unanswered turn, and a resume brings that back. Also brings a
+    // dismissed card back when the job needs the user again.
     private mutating func setLifecycleState(_ newLifecycleState: JobLifecycleState, at changeDate: Date) {
         let previousLifecycleState = lifecycleState
         lifecycleState = newLifecycleState
+        switch newLifecycleState {
+        case .needsYou, .finished, .queued:
+            isDismissed = false
+        case .starting, .running, .cancelling:
+            break
+        }
         if previousLifecycleState == .queued, newLifecycleState != .queued, let leavingTurn = pendingTurn {
             unansweredTurn = leavingTurn
         }
