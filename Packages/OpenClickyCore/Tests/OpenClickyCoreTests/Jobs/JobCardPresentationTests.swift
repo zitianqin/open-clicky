@@ -118,7 +118,7 @@ struct JobCardPresentationTests {
             target: .url(reversedAddress)
         )
         let fetchText = JobApprovalCardText(approvalRequest: fetchRequest)
-        #expect(fetchText.targetLines == ["Host: can't be read, check the full address", "https://example.com/\\u{202E}moc.knab"])
+        #expect(fetchText.targetLines == ["Host: example.com", "https://example.com/\\u{202E}moc.knab"])
         #expect(fetchText.displayName == "Fe\\u{200B}tch")
         #expect(fetchText.inputSummary == "Read https://example.com/\\u{202E}moc.knab\\u{2028}now")
         #expect(fetchText.rawInputText.contains("\\u{202E}moc.knab"))
@@ -153,7 +153,14 @@ struct JobCardPresentationTests {
         #expect(JobApprovalCardText.unambiguousHost(of: "https:/evil.com") == nil)
         #expect(JobApprovalCardText.unambiguousHost(of: "https://apple.com@evil.com/") == nil)
         #expect(JobApprovalCardText.unambiguousHost(of: "https://user:secret@evil.com/") == nil)
-        #expect(JobApprovalCardText.unambiguousHost(of: "https://example.com/caf\u{E9}") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://example.com/caf\u{E9}") == "example.com")
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://ex\u{E4}mple.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://paypaI.com/") == "paypai.com")
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://127.0.0.1:8080/") == "127.0.0.1")
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://0x7f.1/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://2130706433/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://0177.0.0.1/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://cafe.be/") == "cafe.be")
     }
 
     // A dismissed card comes back when the job needs the user again: an approval, the
