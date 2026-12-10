@@ -30,7 +30,7 @@ Click the agent's name in the Agent section to switch between Claude Code and Co
 
 **Settings…** in the panel (or Cmd+, while the panel is open) opens the Settings window:
 - **General:** launch at login, and replay the onboarding tour.
-- **Shortcut:** the push-to-talk shortcut. Click **Record** and either press a key with modifiers (like ⇧⌘Space) or hold modifiers and let go (like ⌃⌥); Esc cancels and **Default** goes back to Control + Option. A key needs Control or Command (Option plus a key types a character, and Command plus one key is left to apps), and a modifier-only shortcut needs at least two modifiers. Shortcuts macOS or another app already uses are refused, with the reason.
+- **Shortcut:** the **Push to talk** and **Dictate** shortcuts. Click **Record** and either press a key with modifiers (like ⇧⌘Space) or hold modifiers and let go (like ⌃⌥); Esc cancels. **Default** puts push to talk back on Control + Option; dictation is off until you record a shortcut, and **Clear** turns it off again. A key needs Control or Command (Option plus a key types a character, and Command plus one key is left to apps), and a modifier-only shortcut needs at least two modifiers. Shortcuts macOS or another app already uses are refused, with the reason, and so are two shortcuts where holding one would also start the other (like ⌃⌥ and ⌃⌥⇧).
 - **Voice:** the microphone OpenClicky listens to (with its live level while the tab is open); the **Language** it listens in, System default or any language your Mac can recognise on-device (add more in System Settings › Keyboard › Dictation; if one you picked is removed, OpenClicky goes back to System default and says so); **Custom words**, names and terms it should listen for (up to 92, the rest of Apple's limit of 100 after OpenClicky's own); the speaker it answers on, System default or a specific device; then the voice that speaks answers (offered for the listening language, so French is answered in a French voice, and the agent is asked to reply in the language you spoke) and its speed, and **Captions**, which shows the sentence being spoken at the bottom of the screen the cursor is on (off by default). If a device you picked isn't connected, OpenClicky uses the system default and says so until it's back. A voice you picked for another language comes back when you switch back to it. Switching speakers while OpenClicky is talking stops the sentence it's on. Better voices can be downloaded in System Settings › Accessibility › Spoken Content.
 - **Cursor:** **Always show cursor** (off: the cursor only appears while you ask), and **Show in screen recordings**, whether the cursor and panel show up in screenshots, screen recordings and screen sharing. An open pop-up menu or tooltip may still show up in a capture.
 
@@ -44,14 +44,24 @@ Click the agent's name in the Agent section to switch between Claude Code and Co
 4. The answer streams back and each sentence is spoken as soon as it's complete by the Mac's built-in speech synthesizer, on the speaker you picked.
 5. If the answer ends with a `[POINT:x,y:label]` tag, the cursor flies to that spot (on whichever screen it names) and points at it.
 
+### Dictate anywhere
+
+Hold your dictation shortcut in any app, speak, and let go: what you said is typed into the field that had focus when you pressed, without asking the agent. Pressing it stops anything OpenClicky is saying, so the microphone doesn't type its voice. While you speak the cursor shows its waveform with a pen. A quick tap does nothing.
+
+- **How it's typed:** OpenClicky puts the text on the clipboard and presses ⌘V for you (the V key your keyboard layout uses), once you've let go of every modifier key. It's one paste, so one Undo takes it out. A space is added after a word, and mid-sentence the recognizer's capital and full stop are dropped, when the app says what comes before the cursor.
+- **Your clipboard:** once the app has read the paste, OpenClicky puts back what was on your clipboard, unless something else changed the clipboard meanwhile. Only plain clipboard contents come back: a file an app only promised to provide (as some apps do when you copy a photo or an attachment) isn't restored. On macOS 15.4 and later this needs OpenClicky allowed to always read the clipboard, in System Settings › Privacy & Security; otherwise what you said stays on the clipboard after the paste. Clipboard managers are asked not to save the text passing through.
+- **When it can't paste:** if focus moved to another app or window, nothing could take text, you pressed a key before the paste, or the app didn't take the paste, the text is left on the clipboard (replacing what was there) and the cursor says "Copied. Press ⌘V to paste".
+- **Password fields** are refused: the cursor says "Can't dictate into password fields" and nothing is recorded.
+
 The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has its own tests (`swift test`).
 
 ## Privacy
 
-- **Screenshots** are only taken when you use the hotkey, plus one screenshot of the screen your cursor is on during the onboarding demo, after you press Start.
+- **Screenshots** are only taken when you use the push-to-talk hotkey (never for dictation), plus one screenshot of the screen your cursor is on during the onboarding demo, after you press Start.
 - Screenshots and your words go **only to the agent you chose**, through its CLI, under your own account. That vendor's own policies apply, including any analytics their CLI collects.
 - **Codex reads your global `~/.codex/AGENTS.md`** into every OpenClicky session, and Codex has no setting to leave it out. Instructions there can change how it answers.
-- **Key presses**: to tell push to talk apart from other shortcuts, OpenClicky notices that a key was pressed anywhere, never which key or what it typed.
+- **Key presses**: to tell push to talk apart from other shortcuts, and to hold back a dictation's paste once you start typing, OpenClicky notices that a key was pressed anywhere, never which key or what it typed.
+- **Dictation** reads, with Accessibility, which app and window has focus, whether the field is a password field, and up to 16 characters before the cursor (to space and capitalise the text). None of it is stored or logged.
 - **Speech** is recognised and spoken on your Mac.
 - OpenClicky has **no server, no telemetry and no keys**. The app itself makes no network requests.
 
