@@ -64,6 +64,9 @@ final class AgentSetupManager: ObservableObject {
     private var agentHarness: (any AgentHarness)?
     private var harnessStatusObservationTask: Task<Void, Never>?
     private var setupCheckTask: Task<Void, Never>?
+    /// The latest New chat, chained on the ones before it; `respond` waits
+    /// for it, so a turn never reaches the harness before it has forgotten.
+    private var pendingNewConversationTask: Task<Void, Never>?
     /// Finishes when every harness replaced so far has shut down (they shut
     /// down in the background, all at once), so quitting can wait for them.
     private var replacedHarnessesShutdownTask: Task<Void, Never>?
@@ -160,7 +163,10 @@ final class AgentSetupManager: ObservableObject {
     /// with no earlier exchanges.
     func startNewConversation() {
         guard let agentHarness else { return }
-        Task {
+        // Chained, so New chats clicked in a row reach the harness in order.
+        let previousNewConversationTask = pendingNewConversationTask
+        pendingNewConversationTask = Task {
+            await previousNewConversationTask?.value
             await agentHarness.startNewConversation()
         }
     }
@@ -178,6 +184,9 @@ final class AgentSetupManager: ObservableObject {
             await awaitedSetupCheckTask.value
             setupCheckTaskToAwait = setupCheckTask == awaitedSetupCheckTask ? nil : setupCheckTask
         }
+        // A message sent right after New chat must reach a harness that has
+        // already forgotten the old conversation.
+        await pendingNewConversationTask?.value
         guard let agentHarness else {
             throw AgentSetupError.agentNotReady(setupStatus)
         }
