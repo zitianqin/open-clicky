@@ -342,7 +342,7 @@ public actor JobStore {
     private static func isWorkingOnRoutineBrief(_ jobRecord: JobRecord) -> Bool {
         guard jobRecord.routineRun != nil, jobRecord.turnInProgress == .initialBrief else { return false }
         switch jobRecord.lifecycleState {
-        case .starting, .running, .needsYou:
+        case .starting, .running, .awaitingApproval:
             return true
         case .queued, .cancelling, .finished:
             return false

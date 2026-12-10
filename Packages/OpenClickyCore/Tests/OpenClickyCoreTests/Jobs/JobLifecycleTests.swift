@@ -44,11 +44,11 @@ struct JobLifecycleTests {
     }
 
     @Test func parallelApprovalRequestsWaitInOrderUntilAllAreAnswered() throws {
-        let needsYouState = try state(after: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("a")), .approvalRequested(approvalRequest("b"))])
-        #expect(needsYouState == .needsYou(pendingApprovalRequests: [approvalRequest("a"), approvalRequest("b")]))
+        let awaitingApprovalState = try state(after: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("a")), .approvalRequested(approvalRequest("b"))])
+        #expect(awaitingApprovalState == .awaitingApproval(pendingApprovalRequests: [approvalRequest("a"), approvalRequest("b")]))
 
-        let afterFirstAnswer = try needsYouState.applying(.approvalAnswered(requestID: "a"))
-        #expect(afterFirstAnswer == .needsYou(pendingApprovalRequests: [approvalRequest("b")]))
+        let afterFirstAnswer = try awaitingApprovalState.applying(.approvalAnswered(requestID: "a"))
+        #expect(afterFirstAnswer == .awaitingApproval(pendingApprovalRequests: [approvalRequest("b")]))
         #expect(throws: JobLifecycleTransitionError.unknownApprovalRequest(requestID: "a")) {
             try afterFirstAnswer.applying(.approvalAnswered(requestID: "a"))
         }
@@ -86,8 +86,8 @@ struct JobLifecycleTests {
     // The runner must deny every waiting request before it interrupts, so cancelling
     // (and force stopping) keeps their ids.
     @Test func cancellingWhileApprovalsWaitKeepsTheirIDsForTheRunnerToDeny() throws {
-        let needsYouState = try state(after: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("a")), .approvalRequested(approvalRequest("b"))])
-        let cancellingState = try needsYouState.applying(.cancelRequested)
+        let awaitingApprovalState = try state(after: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("a")), .approvalRequested(approvalRequest("b"))])
+        let cancellingState = try awaitingApprovalState.applying(.cancelRequested)
         #expect(cancellingState == .cancelling(pendingApprovalRequestIDs: ["a", "b"], forceStopRequested: false))
         #expect(try cancellingState.applying(.forceStopRequested) == .cancelling(pendingApprovalRequestIDs: ["a", "b"], forceStopRequested: true))
     }
@@ -119,7 +119,7 @@ struct JobLifecycleTests {
     @Test func everyUnlistedTransitionIsRejected() {
         let allStates: [JobLifecycleState] = [
             .queued, .starting, .running,
-            .needsYou(pendingApprovalRequests: [approvalRequest("a")]),
+            .awaitingApproval(pendingApprovalRequests: [approvalRequest("a")]),
             .cancelling(pendingApprovalRequestIDs: [], forceStopRequested: false), .cancelling(pendingApprovalRequestIDs: ["a"], forceStopRequested: true),
             .finished(outcome: .completed), .finished(outcome: .cancelled), .finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking)),
             .finished(outcome: .failed(reason: .couldNotStart(detail: "missing"))),
@@ -135,7 +135,7 @@ struct JobLifecycleTests {
             "queued slotGranted", "queued cancelRequested",
             "starting sessionStarted", "starting turnFinished(failed)", "starting turnFinished(interrupted)", "starting cancelRequested",
             "running approvalRequested", "running turnFinished(completed)", "running turnFinished(failed)", "running turnFinished(interrupted)", "running cancelRequested",
-            "needsYou approvalRequested", "needsYou approvalAnswered", "needsYou turnFinished(completed)", "needsYou turnFinished(failed)", "needsYou turnFinished(interrupted)", "needsYou cancelRequested",
+            "awaitingApproval approvalRequested", "awaitingApproval approvalAnswered", "awaitingApproval turnFinished(completed)", "awaitingApproval turnFinished(failed)", "awaitingApproval turnFinished(interrupted)", "awaitingApproval cancelRequested",
             "cancelling(false) turnFinished(completed)", "cancelling(false) turnFinished(failed)", "cancelling(false) turnFinished(interrupted)", "cancelling(false) forceStopRequested",
             "cancelling(true) turnFinished(completed)", "cancelling(true) turnFinished(failed)", "cancelling(true) turnFinished(interrupted)",
             "finished(completed) resumeRequested", "finished(cancelled) resumeRequested", "finished(interrupted) resumeRequested",
@@ -154,7 +154,7 @@ struct JobLifecycleTests {
         let interruptedWhileWorking = JobLifecycleState.finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking))
         let cancellingState = JobLifecycleState.cancelling(pendingApprovalRequestIDs: [], forceStopRequested: false)
         #expect(JobLifecycleState.running.recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == interruptedWhileWorking)
-        #expect(JobLifecycleState.needsYou(pendingApprovalRequests: [approvalRequest("a")]).recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == interruptedWhileWorking)
+        #expect(JobLifecycleState.awaitingApproval(pendingApprovalRequests: [approvalRequest("a")]).recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == interruptedWhileWorking)
         #expect(cancellingState.recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == .finished(outcome: .cancelled))
         #expect(JobLifecycleState.queued.recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == .queued)
         #expect(JobLifecycleState.finished(outcome: .completed).recoveredAfterAppLaunch(agentProcessMayBeUntracked: false) == .finished(outcome: .completed))
@@ -172,12 +172,30 @@ struct JobLifecycleTests {
         #expect(nonResumableFailure.recoveredAfterAppLaunch(agentProcessMayBeUntracked: true) == nonResumableFailure)
     }
 
+    // Records written by v0.5.0 and earlier name the approval state "needsYou"; they still
+    // load, and are written back under the current name.
+    @Test func aRecordWithTheLegacyApprovalStateKeyStillDecodes() throws {
+        let eventDate = Date(timeIntervalSince1970: 1_800_000_000)
+        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: eventDate)
+        for event in [JobLifecycleEvent.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("a"))] {
+            try jobRecord.applyLifecycleEvent(event, at: eventDate)
+        }
+        let encodedRecordText = String(decoding: try JSONEncoder().encode(jobRecord), as: UTF8.self)
+        #expect(encodedRecordText.contains(#""awaitingApproval":"#))
+        #expect(!encodedRecordText.contains(#""needsYou""#))
+
+        let legacyRecordText = encodedRecordText.replacingOccurrences(of: #""awaitingApproval":"#, with: #""needsYou":"#)
+        let decodedRecord = try JSONDecoder().decode(JobRecord.self, from: Data(legacyRecordText.utf8))
+        #expect(decodedRecord.lifecycleState == .awaitingApproval(pendingApprovalRequests: [approvalRequest("a")]))
+        #expect(!String(decoding: try JSONEncoder().encode(decodedRecord), as: UTF8.self).contains(#""needsYou""#))
+    }
+
     private static func shortName(_ lifecycleState: JobLifecycleState) -> String {
         switch lifecycleState {
         case .queued: "queued"
         case .starting: "starting"
         case .running: "running"
-        case .needsYou: "needsYou"
+        case .awaitingApproval: "awaitingApproval"
         case .cancelling(_, let forceStopRequested): "cancelling(\(forceStopRequested))"
         case .finished(.completed): "finished(completed)"
         case .finished(.failed(let failureReason)): failureReason.allowsResume ? "finished(failed, resumable)" : "finished(failed, not resumable)"

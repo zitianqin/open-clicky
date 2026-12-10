@@ -530,7 +530,7 @@ final class JobsModel: ObservableObject {
         let jobID = cardPresentation.jobID
         let isWorkingOrWaitingOnUser: Bool
         switch jobRecordsByJobID[jobID]?.lifecycleState {
-        case .running?, .needsYou?:
+        case .running?, .awaitingApproval?:
             isWorkingOrWaitingOnUser = true
         default:
             isWorkingOrWaitingOnUser = false

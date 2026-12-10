@@ -185,7 +185,7 @@ final class CompanionManager: ObservableObject {
         jobsModel.runRoutineNow(routineID, modelIdentifier: modelIdentifierForNewJobs)
     }
     /// Plays a sound and says a line when a job starts, finishes, fails,
-    /// needs the user or is cancelled, waiting while the user or a chat
+    /// waits for approval or is cancelled, holding back while the user or a chat
     /// answer has the floor (`isChatOrPressBusyForJobAnnouncements`).
     private(set) lazy var jobAnnouncer = JobAnnouncer(
         answerSpeechRouter: answerSpeechRouter,

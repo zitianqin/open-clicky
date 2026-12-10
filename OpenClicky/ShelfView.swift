@@ -41,7 +41,7 @@ private enum ShelfText {
         case .listening: return "Listening"
         case .thinking: return "Thinking"
         case .speaking: return "Speaking"
-        case .jobNeedsYou: return "A job needs you"
+        case .jobAwaitingApproval: return "A job is waiting for you"
         case .jobsWorking(let workingJobCount): return workingJobCount == 1 ? "1 job working" : "\(workingJobCount) jobs working"
         case nil: return "Idle"
         }
@@ -406,7 +406,7 @@ private struct ShelfPillButton: View {
                 ProgressView().controlSize(.mini).tint(DS.Colors.textSecondary)
             case .speaking:
                 Image(systemName: "speaker.wave.2.fill").foregroundColor(DS.Colors.overlayCursorBlue)
-            case .jobNeedsYou:
+            case .jobAwaitingApproval:
                 Circle().fill(DS.Colors.warning).frame(width: 8, height: 8)
             case .jobsWorking(let workingJobCount):
                 Text("\(workingJobCount)")

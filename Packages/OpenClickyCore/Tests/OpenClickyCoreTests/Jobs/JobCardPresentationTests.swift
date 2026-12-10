@@ -50,9 +50,9 @@ struct JobCardPresentationTests {
         #expect(card.status == .interrupted(requiresConfirmationBeforeResume: true))
     }
 
-    @Test func needsYouShowsTheFirstRequestAndHowManyWait() throws {
+    @Test func awaitingApprovalShowsTheFirstRequestAndHowManyWait() throws {
         let card = JobCardPresentation(jobRecord: try makeRecord(afterEvents: Self.running + [.approvalRequested(approvalRequest("first")), .approvalRequested(approvalRequest("second"))]))
-        #expect(card.status == .needsYou(firstPendingRequest: approvalRequest("first"), pendingRequestCount: 2))
+        #expect(card.status == .awaitingApproval(firstPendingRequest: approvalRequest("first"), pendingRequestCount: 2))
         #expect(card.actions == [.allowOnce(requestID: "first"), .deny(requestID: "first"), .cancel, .dismiss])
     }
 
@@ -72,27 +72,27 @@ struct JobCardPresentationTests {
         #expect(planProgress.currentStep?.text == "Step 2")
     }
 
-    // Needs you first, then working, then waiting, then finished; newest first within
+    // Awaiting approval first, then working, then waiting, then finished; newest first within
     // each; dismissed cards aren't stacked; past the limit they're counted.
     @Test func stackPutsTheMostUrgentFirstAndCountsTheRest() throws {
         let olderFinished = try makeRecord(title: "Older finished", afterEvents: Self.running + [.turnFinished(.completed)], at: creationDate + 1)
         let newerFinished = try makeRecord(title: "Newer finished", afterEvents: Self.running + [.turnFinished(.completed)], at: creationDate + 2)
         let waiting = try makeRecord(title: "Waiting", afterEvents: [])
         let working = try makeRecord(title: "Working", afterEvents: Self.running)
-        let needingYou = try makeRecord(title: "Needs you", afterEvents: Self.running + [.approvalRequested(approvalRequest("first"))])
+        let needingYou = try makeRecord(title: "Waiting for you", afterEvents: Self.running + [.approvalRequested(approvalRequest("first"))])
         var dismissed = try makeRecord(title: "Dismissed", afterEvents: Self.running)
         dismissed.isDismissed = true
 
         let (visibleCards, hiddenCardCount) = JobCardPresentation.cardStack(ofStackedCards: JobCardPresentation.stackedCards(from: [olderFinished, waiting, dismissed, newerFinished, working, needingYou]))
 
-        #expect(visibleCards.map(\.title) == ["Needs you", "Working", "Waiting"])
+        #expect(visibleCards.map(\.title) == ["Waiting for you", "Working", "Waiting"])
         #expect(hiddenCardCount == 2)
         let (allCards, _) = JobCardPresentation.cardStack(ofStackedCards: JobCardPresentation.stackedCards(from: [olderFinished, newerFinished]))
         #expect(allCards.map(\.title) == ["Newer finished", "Older finished"])
 
         // Expanded, the stack shows every card that isn't dismissed, in the same order.
         let expandedCards = JobCardPresentation.stackedCards(from: [olderFinished, waiting, dismissed, newerFinished, working, needingYou])
-        #expect(expandedCards.map(\.title) == ["Needs you", "Working", "Waiting", "Newer finished", "Older finished"])
+        #expect(expandedCards.map(\.title) == ["Waiting for you", "Working", "Waiting", "Newer finished", "Older finished"])
     }
 
     // A follow-up the chat agent sent on its own must be seen, so it brings a dismissed

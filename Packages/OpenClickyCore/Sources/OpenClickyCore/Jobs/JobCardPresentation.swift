@@ -71,11 +71,11 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
             stateLine = "Working"
             actions = workingActions
             planProgress = JobCardPlanProgress(planSteps: jobRecord.planSteps)
-        case .needsYou(let pendingApprovalRequests):
-            // Never empty (`JobLifecycleState.needsYou`); answered one at a time, oldest first.
+        case .awaitingApproval(let pendingApprovalRequests):
+            // Never empty (`JobLifecycleState.awaitingApproval`); answered one at a time, oldest first.
             let firstPendingRequest = pendingApprovalRequests[0]
-            status = .needsYou(firstPendingRequest: firstPendingRequest, pendingRequestCount: pendingApprovalRequests.count)
-            stateLine = "Needs you"
+            status = .awaitingApproval(firstPendingRequest: firstPendingRequest, pendingRequestCount: pendingApprovalRequests.count)
+            stateLine = "Waiting for you"
             actions = [.allowOnce(requestID: firstPendingRequest.requestID), .deny(requestID: firstPendingRequest.requestID), .cancel, .dismiss]
             planProgress = JobCardPlanProgress(planSteps: jobRecord.planSteps)
         case .cancelling(_, let forceStopRequested):
@@ -109,7 +109,7 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
         }
     }
 
-    // Every card to stack, most urgent first: needs you, then working (including
+    // Every card to stack, most urgent first: awaiting approval, then working (including
     // stopping), then waiting, then finished; newest first within each. Dismissed jobs
     // aren't stacked. An expanded stack shows them all.
     public static func stackedCards(from jobRecords: [JobRecord]) -> [JobCardPresentation] {
@@ -138,7 +138,7 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
         switch jobRecord.lifecycleState {
         case .queued:
             waitingOrRunningTurn = jobRecord.pendingTurn
-        case .starting, .running, .needsYou, .cancelling:
+        case .starting, .running, .awaitingApproval, .cancelling:
             waitingOrRunningTurn = jobRecord.turnInProgress
         case .finished:
             waitingOrRunningTurn = nil
@@ -150,7 +150,7 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     // Lower is more urgent.
     private static func stackUrgency(of lifecycleState: JobLifecycleState) -> Int {
         switch lifecycleState {
-        case .needsYou:
+        case .awaitingApproval:
             return 0
         case .starting, .running, .cancelling:
             return 1
@@ -373,7 +373,7 @@ public enum JobCardStatus: Hashable, Sendable {
     case waitingToStart
     case working
     // The card shows the first request in full, and "1 of n" when several wait.
-    case needsYou(firstPendingRequest: JobApprovalRequest, pendingRequestCount: Int)
+    case awaitingApproval(firstPendingRequest: JobApprovalRequest, pendingRequestCount: Int)
     case stopping(forceStopRequested: Bool)
     // Nil only if the record lost its final message.
     case done(finalMessage: JobFinalMessage?)

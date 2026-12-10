@@ -218,7 +218,7 @@ public struct JobRecallBlock: Hashable, Sendable {
             return "starting"
         case .running:
             return "working"
-        case .needsYou:
+        case .awaitingApproval:
             return "waiting for the user to approve something"
         case .cancelling:
             return "being cancelled"

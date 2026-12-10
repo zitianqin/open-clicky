@@ -1049,7 +1049,7 @@ private struct QuietDuringCallsSettingsRow: View {
 }
 
 /// "Job sounds" and "Speak job updates": what OpenClicky plays and says when
-/// a background job starts, finishes, fails, needs the user or is cancelled.
+/// a background job starts, finishes, fails, waits for approval or is cancelled.
 /// Their own view so they re-render when the announcer changes (SettingsView
 /// observes CompanionManager, which doesn't republish it).
 private struct JobAnnouncementSettingsRows: View {

@@ -139,7 +139,7 @@ struct RoutineRunAnnouncementAndCardTests {
     }
 
     // A MacBook's display sleeps after a couple of idle minutes: a routine's news waits
-    // for someone to be there, but the user's own jobs, needs-you included, still play.
+    // for someone to be there, but the user's own jobs, `awaitingApproval` included, still play.
     @Test func whileNobodyIsThereOnlyRoutineAnnouncementsWait() throws {
         let routineRunDone = try #require(try announcements(forRunAfter: [.slotGranted, .sessionStarted, .turnFinished(.completed)]).last ?? nil)
         #expect(routineRunDone.isAboutRoutine)
@@ -153,17 +153,17 @@ struct RoutineRunAnnouncementAndCardTests {
         try usersJob.applyLifecycleEvent(.sessionStarted, at: creationDate)
         let usersJobStarted = try #require(JobAnnouncement.forTransition(from: previousUsersJob, to: usersJob, isLaunchRecoveryOver: true))
         #expect(!usersJobStarted.isAboutRoutine)
-        let usersJobNeedsYou = JobAnnouncement(kind: .needsYou, jobID: JobID(uuid: UUID()), spokenLine: "“Report” needs you.")
+        let usersJobAwaitingApproval = JobAnnouncement(kind: .awaitingApproval, jobID: JobID(uuid: UUID()), spokenLine: "“Report” is waiting for you.")
 
         var announcementQueue = JobAnnouncementQueue()
         announcementQueue.add(routineRunDone)
         announcementQueue.add(usersJobStarted)
         announcementQueue.add(routinePaused)
-        announcementQueue.add(usersJobNeedsYou)
+        announcementQueue.add(usersJobAwaitingApproval)
 
         #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == usersJobStarted)
         _ = announcementQueue.finishPlaying()
-        #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == usersJobNeedsYou)
+        #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == usersJobAwaitingApproval)
         _ = announcementQueue.finishPlaying()
         #expect(announcementQueue.takeNext(isHoldingRoutineAnnouncements: true) == nil)
         // Someone is back: the routines' news plays, oldest first.

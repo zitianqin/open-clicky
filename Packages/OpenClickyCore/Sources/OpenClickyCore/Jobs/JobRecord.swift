@@ -71,7 +71,7 @@ public struct JobFinalMessage: Codable, Hashable, Sendable {
 // holding a level this version doesn't know (written by a newer one) doesn't decode, so
 // it is listed as unreadable rather than run with a guessed level.
 public enum JobAutonomyLevel: String, Codable, Hashable, Sendable, CaseIterable {
-    // Every request puts the job in needs-you until the user clicks Allow once or Deny.
+    // Every request puts the job in `awaitingApproval` until the user clicks Allow once or Deny.
     case askEachTime
     // Every request is refused at once, nobody is asked, and the job carries on without
     // it. The card lists what was refused (`JobRecord.latestTurnRefusals`).
@@ -80,7 +80,7 @@ public enum JobAutonomyLevel: String, Codable, Hashable, Sendable, CaseIterable 
     // there at all, and any other request is refused as under `denyAndCarryOn`. Search
     // queries are then the job's only way out, so a page it reads can't make it send its
     // folder to an address. It exists because a routine runs unattended: asking would leave
-    // it waiting in needs-you, and no web at all makes a briefing useless (FINDINGS §28).
+    // it waiting in `awaitingApproval`, and no web at all makes a briefing useless (FINDINGS §28).
     case searchWithoutAsking
 
     // What a new job gets until the user picks a level, and what a record saved before
@@ -105,7 +105,7 @@ public enum JobAutonomyLevel: String, Codable, Hashable, Sendable, CaseIterable 
 
     // The levels the routine editor offers, in menu order: every level, from no web to
     // searching without asking, then asking, which suits only a routine the user runs
-    // while at the Mac (an unattended run would wait in needs-you).
+    // while at the Mac (an unattended run would wait in `awaitingApproval`).
     public static let levelsForRoutines: [JobAutonomyLevel] = [.denyAndCarryOn, .searchWithoutAsking, .askEachTime]
 
     // A new routine's level until the user picks one: it runs unattended, so it neither
@@ -391,7 +391,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         let previousLifecycleState = lifecycleState
         lifecycleState = newLifecycleState
         switch newLifecycleState {
-        case .needsYou, .finished, .queued:
+        case .awaitingApproval, .finished, .queued:
             isDismissed = false
         case .starting, .running, .cancelling:
             break
@@ -461,7 +461,7 @@ extension JobRecord {
         if !attachedConnectors.isEmpty, !autonomyLevel.canHaveConnectors {
             throw DecodingError.dataCorruptedError(forKey: .attachedConnectors, in: container, debugDescription: "Autonomy level \(autonomyLevel.rawValue) can't have connectors")
         }
-        lifecycleState = try container.decode(JobLifecycleState.self, forKey: .lifecycleState)
+        lifecycleState = try JobLifecycleState.decodeAcceptingLegacyKey(from: container, forKey: .lifecycleState)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         codexThreadID = try container.decodeIfPresent(String.self, forKey: .codexThreadID)

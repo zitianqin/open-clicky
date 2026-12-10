@@ -175,9 +175,9 @@ struct ClaudeJobSessionTests {
         let session = harness.makeSession(for: fakeCLI)
 
         let (collector, collection, run) = await startRunning(session)
-        await collector.waitForUpdate(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } })
+        await collector.waitForUpdate(where: Self.isLifecycleState { if case .awaitingApproval = $0 { true } else { false } })
         let pendingRecord = try await harness.finalRecord()
-        guard case .needsYou(let pendingApprovalRequests) = pendingRecord.lifecycleState else {
+        guard case .awaitingApproval(let pendingApprovalRequests) = pendingRecord.lifecycleState else {
             Issue.record("The job should be waiting on the user")
             return
         }
@@ -231,7 +231,7 @@ struct ClaudeJobSessionTests {
         let answerLine = try #require(try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL).dropFirst().first)
         #expect(answerLine == ClaudeJobControlResponseLine.deny(requestID: "approval-1", message: ClaudeJobSession.autonomousApprovalDenialMessage))
         let updates = await collector.updates
-        #expect(!updates.contains(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } }))
+        #expect(!updates.contains(where: Self.isLifecycleState { if case .awaitingApproval = $0 { true } else { false } }))
         // Kept as refused as soon as it was denied, before the result arrived.
         #expect(updates.contains { update in
             guard case .recordChanged(let jobRecord) = update else { return false }
@@ -263,7 +263,7 @@ struct ClaudeJobSessionTests {
         let session = harness.makeSession(for: fakeCLI)
 
         let (collector, collection, run) = await startRunning(session)
-        await collector.waitForUpdate(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } })
+        await collector.waitForUpdate(where: Self.isLifecycleState { if case .awaitingApproval = $0 { true } else { false } })
         try await session.cancel()
         try await run.value
         await collection.value
@@ -433,7 +433,7 @@ struct ClaudeJobSessionTests {
         // Only the turn was sent: no approval was asked for, so none was answered.
         #expect(try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL).count == 1)
         let updates = await collector.updates
-        #expect(!updates.contains(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } }))
+        #expect(!updates.contains(where: Self.isLifecycleState { if case .awaitingApproval = $0 { true } else { false } }))
         let finalRecord = try await harness.finalRecord()
         #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
         #expect(finalRecord.latestTurnRefusals == JobTurnRefusals(refusedActions: []))
@@ -941,7 +941,7 @@ struct ClaudeJobSessionTests {
         #expect(finalRecord.lifecycleState == .finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking)))
         #expect(finalRecord.sessionProcess == nil)
         let updates = await collector.updates
-        #expect(!updates.contains(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } }))
+        #expect(!updates.contains(where: Self.isLifecycleState { if case .awaitingApproval = $0 { true } else { false } }))
     }
 
     // A CLI that ignores the interrupt, end-of-file and SIGTERM still can't hold up the
@@ -961,7 +961,7 @@ struct ClaudeJobSessionTests {
         let session = harness.makeSession(for: fakeCLI)
 
         let (collector, collection, run) = await startRunning(session)
-        await collector.waitForUpdate(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } })
+        await collector.waitForUpdate(where: Self.isLifecycleState { if case .awaitingApproval = $0 { true } else { false } })
         let quitStart = ContinuousClock.now
         await session.stopForAppQuit()
         try await run.value
@@ -996,8 +996,8 @@ struct ClaudeJobSessionTests {
         let session = harness.makeSession(for: fakeCLI)
 
         let (collector, collection, run) = await startRunning(session)
-        await collector.waitForUpdate(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } })
-        guard case .needsYou(let pendingApprovalRequests) = try await harness.finalRecord().lifecycleState else {
+        await collector.waitForUpdate(where: Self.isLifecycleState { if case .awaitingApproval = $0 { true } else { false } })
+        guard case .awaitingApproval(let pendingApprovalRequests) = try await harness.finalRecord().lifecycleState else {
             Issue.record("The job should be waiting on the user")
             return
         }

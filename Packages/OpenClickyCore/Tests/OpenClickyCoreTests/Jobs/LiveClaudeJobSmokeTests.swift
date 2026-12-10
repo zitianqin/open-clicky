@@ -144,7 +144,7 @@ struct LiveClaudeJobSmokeTests {
         #expect(finalRecord.sessionProcess == nil)
         // No card asked about it: `--restricted` refuses outright.
         #expect(!collectedUpdates.contains { update in
-            guard case .recordChanged(let jobRecord) = update, case .needsYou = jobRecord.lifecycleState else { return false }
+            guard case .recordChanged(let jobRecord) = update, case .awaitingApproval = jobRecord.lifecycleState else { return false }
             return true
         })
     }
