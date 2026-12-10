@@ -76,16 +76,13 @@ public enum DocumentTextExtraction {
     // Opens without following a link, checks the opened file is still the one checked, and
     // reads it (or only its first `byteLimit` bytes).
     static func readCheckedFile(at fileURL: URL, expectedIdentity: DocumentFileIdentity, byteLimit: Int?) throws(DocumentTextExtractionFailure) -> Data {
-        // A file evicted to iCloud after `resolve` would be downloaded by reading it, and
-        // OpenClicky makes no network requests of its own: this thread's reads fail rather
-        // than download (restored before returning, since the thread is shared), and the
-        // opened file's flags are checked again below.
-        let previousDatalessPolicy = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
-        guard previousDatalessPolicy >= 0,
-              setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
-        else { throw .unreadable(errnoCode: errno) }
-        defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, previousDatalessPolicy) }
+        // The opened file's flags are checked again below.
+        try DatalessFileReads.withoutDownloading(failure: { DocumentTextExtractionFailure.unreadable(errnoCode: $0) }) { () throws(DocumentTextExtractionFailure) in
+            try readOpenedCheckedFile(at: fileURL, expectedIdentity: expectedIdentity, byteLimit: byteLimit)
+        }
+    }
 
+    private static func readOpenedCheckedFile(at fileURL: URL, expectedIdentity: DocumentFileIdentity, byteLimit: Int?) throws(DocumentTextExtractionFailure) -> Data {
         // O_NONBLOCK so a FIFO swapped in after the check can't hold the open.
         let fileDescriptor = open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fileDescriptor >= 0 else {
@@ -323,5 +320,20 @@ public actor DocumentTextExtractionCache {
         if case .failure(let failure) = result, !failure.isSameForTheSameFile { return }
         latestFinishedKey = cacheKey
         latestFinishedResult = result
+    }
+}
+
+// A file evicted to iCloud (dataless) would be downloaded by reading it, and OpenClicky
+// makes no network requests of its own: `body`'s reads on this thread fail instead of
+// downloading. The thread's previous policy is restored before returning, since the
+// thread is shared. Callers still check `SF_DATALESS` on what they open.
+enum DatalessFileReads {
+    static func withoutDownloading<Value, Failure: Error>(failure: (Int32) -> Failure, _ body: () throws(Failure) -> Value) throws(Failure) -> Value {
+        let previousDatalessPolicy = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
+        guard previousDatalessPolicy >= 0,
+              setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+        else { throw failure(errno) }
+        defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, previousDatalessPolicy) }
+        return try body()
     }
 }

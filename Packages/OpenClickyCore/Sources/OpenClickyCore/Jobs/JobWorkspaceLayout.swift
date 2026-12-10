@@ -7,11 +7,14 @@ import Foundation
 //     memory.md   the agent's note to itself across turns
 //     skills/     copies of the skills enabled when the job was created, one folder each
 //                 (`JobSkillSnapshot`); absent when there were none
+//     attachments/ files copied in from the user's Mac (`JobAttachmentCopy`); made by the
+//                 first copy
 public struct JobWorkspace: Hashable, Sendable {
     static let outputFolderName = "output"
     static let temporaryFolderName = "tmp"
     static let memoryFileName = "memory.md"
     static let skillsFolderName = "skills"
+    static let attachmentsFolderName = "attachments"
 
     public let folderURL: URL
 

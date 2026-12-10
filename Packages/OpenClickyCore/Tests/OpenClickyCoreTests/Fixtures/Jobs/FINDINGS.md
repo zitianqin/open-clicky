@@ -660,3 +660,27 @@ the CLI wrote its sessions and caches under that scratch home, which was deleted
   list `/dev/fd`, not the configuration socket. So the CLI doesn't hand its fd 3 to the servers it starts, and nothing
   needs setting on its side; by then OpenClicky has also shut its end's writing down, so the socket would read as
   end-of-file anyway.
+
+# M5: Mac apps tools
+
+## 32. What the CLI sends a tools-only stdio server (S0 R2, recorded in S5) — measured
+Recorded 2026-12-11 with Claude Code 2.1.341 (`--model haiku`). Fixture: `../MacTools/claude-mcp-tools-only-server.jsonl`
+(every line the server read, tool-use ids scrubbed). A Python probe server, declaring only `capabilities.tools`, was
+the one `--mcp-config` server under the restricted lockdown (no `--safe-mode`), in a scratch job folder; it logged
+each line read and its pid, parent and cwd (no environment). Run 1 sent a `control_request` `initialize` and closed
+stdin (no model call); run 2 was one haiku turn calling two probe tools, with them pre-allowed by `--allowedTools`
+(a probe flag, never a job's).
+- **Handshake:** `server/discover` (id `"server-discover-probe-1"`, `_meta` naming protocol `2026-07-28`), answered
+  `-32601`; then `initialize` (id `0`, protocol `2025-11-25`, capabilities `roots: {listChanged}` and
+  `elicitation: {form, url}`, `clientInfo` claude-code); `notifications/initialized`; `tools/list` (id `1`). **No
+  `resources/list`** for a server that declares no resources (§15's canary declared them).
+- **`tools/call`** params carry `_meta` (`claudecode/toolUseId`, `progressToken`) beside `name` and `arguments`.
+- **Errors reach the model the same way:** a result with `isError: true` and a JSON-RPC `error` both arrived as a
+  `tool_result` with `is_error: true` and the text (the result's text, or the error's message). The MCP spec asks for
+  `isError` results for execution and input errors and JSON-RPC errors for unknown tools and malformed requests;
+  `MCPStdioServer` follows it.
+- **Process:** the server's parent is the `claude` binary itself (its pid's command), its process group the
+  launching process's (as §21), and its cwd the CLI's cwd, the job folder.
+
+**Design:** `MCPStdioServer` answers `server/discover` "method not found", echoes the protocol version the
+client asks for when it supports it (2025-11-25, 2025-06-18 or 2025-03-26) and answers 2025-11-25 to any other, declares tools only, ignores `_meta`, and handles requests one at a time.
