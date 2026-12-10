@@ -76,6 +76,12 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
     // routines.json's first version: a file without it decodes as nil.
     public var spendLimitPerTurnUSD: JobSpendLimit?
     public var activation: RoutineActivation
+    // The ready-made routine this one was added from, if any, so Settings stops offering
+    // to add it again while it exists, however the user has edited it since (the brief is
+    // meant to be filled in, so matching title and brief would offer it again after an
+    // edit). Nil for routines the user wrote and, by the synthesised decoding of an
+    // optional, for routines.json written before it existed.
+    public let createdFromTemplate: RoutineTemplateID?
     public let createdAt: Date
     public var updatedAt: Date
     // Every occurrence up to and including this date is spent and never runs: set to
@@ -97,6 +103,7 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
         autonomyLevel: JobAutonomyLevel,
         spendLimitPerTurnUSD: JobSpendLimit? = nil,
         activation: RoutineActivation,
+        createdFromTemplate: RoutineTemplateID? = nil,
         createdAt: Date
     ) {
         self.id = id
@@ -106,6 +113,7 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
         self.autonomyLevel = autonomyLevel
         self.spendLimitPerTurnUSD = spendLimitPerTurnUSD
         self.activation = activation
+        self.createdFromTemplate = createdFromTemplate
         self.createdAt = createdAt
         updatedAt = createdAt
         consumedThrough = createdAt
@@ -184,7 +192,7 @@ public struct JobRoutineRun: Codable, Hashable, Sendable {
 // A change the user makes to the routines (Settings; S6 adds voice), carried out by
 // `RoutineStore.apply(_:at:)` on `JobCenter.routineStore`.
 public enum RoutineChange: Hashable, Sendable {
-    case create(title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, spendLimitPerTurnUSD: JobSpendLimit?, activation: RoutineActivation)
+    case create(title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, spendLimitPerTurnUSD: JobSpendLimit?, activation: RoutineActivation, createdFromTemplate: RoutineTemplateID? = nil)
     case edit(RoutineID, title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, spendLimitPerTurnUSD: JobSpendLimit?)
     // Turn on: a routine awaiting confirmation, or a paused one.
     case turnOn(RoutineID)

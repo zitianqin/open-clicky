@@ -70,6 +70,10 @@ final class JobsModel: ObservableObject {
     /// Why the last action on a routine's Settings row (switch, Turn on,
     /// Delete, Run now) didn't work, until its next action there.
     @Published private(set) var routineActionFailureLineByRoutineID: [RoutineID: String] = [:]
+    /// Routines whose Run now is being started, from the click until the
+    /// center answers, so a second click finds the button disabled rather
+    /// than a refusal (`runAlreadyBeingStarted`).
+    @Published private(set) var routineIDsWithRunNowBeingStarted: Set<RoutineID> = []
     /// Job folders in the store that couldn't be read at launch.
     @Published private(set) var recordLoadFailures: [JobRecordLoadFailure] = []
     @Published private(set) var activityLineByJobID: [JobID: String] = [:]
@@ -312,25 +316,40 @@ final class JobsModel: ObservableObject {
         RoutineRunHistory.latestRun(ofRoutine: routineID, in: Array(jobRecordsByJobID.values))
     }
 
-    /// Whether Run now would be refused because a run of the routine is still
-    /// queued, working or waiting on the user (`JobCenter.runRoutineNow`'s own
-    /// rule, read from the same records), so the button can say so first.
-    func hasUnfinishedRun(ofRoutine routineID: RoutineID) -> Bool {
-        RoutineRunHistory.hasUnfinishedRun(ofRoutine: routineID, in: Array(jobRecordsByJobID.values))
+    /// Why Run now would be refused for the routine now, from the same rule
+    /// and records `JobCenter.runRoutineNow` refuses by, so the button can say
+    /// so first.
+    func runNowRefusal(of routineRecord: RoutineRecord) -> RoutineRunRefusal? {
+        RoutineRunHistory.runNowRefusal(of: routineRecord, in: Array(jobRecordsByJobID.values))
     }
 
     /// Why routines can't be changed or run, as one line for the Routines tab,
     /// or nil while they can: routines.json couldn't be read or saved, or jobs
-    /// are off (another copy of OpenClicky, an unreadable jobs folder). Not
-    /// before launch recovery has finished: that is a moment, not a problem.
+    /// are off (another copy of OpenClicky, an unreadable jobs folder). Never
+    /// a folder path (the store and center log it, privately), as in the
+    /// panel's Jobs section. Not before launch recovery has finished or
+    /// while quitting: those are moments, not problems.
     var routinesUnavailableLine: String? {
-        if let routinesTurnedOffReason {
-            return "Routines are off until OpenClicky restarts. \(routinesTurnedOffReason.description)."
+        switch routinesTurnedOffReason {
+        case .couldNotReadRoutinesFile(_, let detail)?:
+            return "Routines are off until OpenClicky restarts: the routines file couldn't be read. \(detail)"
+        case .saveFailed(let detail)?:
+            return "Routines are off until OpenClicky restarts: they couldn't be saved. \(detail)"
+        case .routinesNotLoaded?, .routineAlreadyExists?, .unknownRoutine?:
+            // The store turns routines off only for a file it can't read or save.
+            return "Routines are off until OpenClicky restarts."
+        case nil:
+            break
         }
-        if case .unavailable(let unavailableReason) = availability, unavailableReason != .notStartedYet {
-            return "Routines are off. \(unavailableReason.description)."
+        switch availability {
+        case .available, .unavailable(.notStartedYet), .unavailable(.quitting):
+            return nil
+        case .unavailable(.jobsFolderInUseByAnotherOpenClicky):
+            return "Routines are off while another copy of OpenClicky is open."
+        case .unavailable(.couldNotLockJobsFolder), .unavailable(.couldNotReadJobsFolder):
+            // Its detail can name paths; the center has logged it.
+            return "Routines are off: the jobs folder couldn't be opened."
         }
-        return nil
     }
 
     /// Whether the routine store takes changes and runs now: loaded, and not
@@ -366,8 +385,10 @@ final class JobsModel: ObservableObject {
     /// the skills enabled now, like any new job. A refusal is logged and shown
     /// on the row.
     func runRoutineNow(_ routineID: RoutineID, modelIdentifier: String) {
+        guard routineIDsWithRunNowBeingStarted.insert(routineID).inserted else { return }
         routineActionFailureLineByRoutineID[routineID] = nil
         Task {
+            defer { routineIDsWithRunNowBeingStarted.remove(routineID) }
             let skillsForNewRun = await skillsSettings.enabledSkillsForNewJob()
             let startOutcome = await jobCenter.runRoutineNow(routineID, modelIdentifier: modelIdentifier, skillsForNewRun: skillsForNewRun)
             if case .refused(let refusal) = startOutcome {

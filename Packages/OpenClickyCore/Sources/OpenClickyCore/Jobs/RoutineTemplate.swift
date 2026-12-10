@@ -11,6 +11,7 @@ import Foundation
 // so it is simply a routine that is off: the same switch as any paused routine turns it
 // on, and Run now works, so the user can try it before scheduling it.
 public struct RoutineTemplate: Hashable, Sendable {
+    public let id: RoutineTemplateID
     public let title: String
     public let brief: String
     public let schedule: RoutineSchedule
@@ -19,7 +20,13 @@ public struct RoutineTemplate: Hashable, Sendable {
     // The change that adds the template's routine, switched off. No spend limit: what a
     // run costs depends on the model and topics the user picks, so they set one in Edit.
     public var creationChange: RoutineChange {
-        .create(title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, spendLimitPerTurnUSD: nil, activation: .paused(reason: .byUser))
+        .create(title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, spendLimitPerTurnUSD: nil, activation: .paused(reason: .byUser), createdFromTemplate: id)
+    }
+
+    // Whether a routine added from this template is among `routineRecords`, so Settings
+    // offers it only while none is (deleting it offers it again).
+    public func hasBeenAdded(to routineRecords: some Sequence<RoutineRecord>) -> Bool {
+        routineRecords.contains { $0.createdFromTemplate == id }
     }
 
     // A short briefing each weekday morning: the day's main news on a few topics and the
@@ -28,6 +35,7 @@ public struct RoutineTemplate: Hashable, Sendable {
     // Weekdays at 8:00, when a working day usually starts. The topics and city are
     // placeholders in the brief: a run with no city skips the weather rather than guess.
     public static let morningBriefing = RoutineTemplate(
+        id: .morningBriefing,
         title: "Morning briefing",
         brief: """
             Put together my morning briefing.
@@ -43,13 +51,20 @@ public struct RoutineTemplate: Hashable, Sendable {
     )
 }
 
+// Names a ready-made routine on the routines made from it (`RoutineRecord.createdFromTemplate`).
+// Saved as its raw value; one this version doesn't know (a newer OpenClicky's) fails to
+// decode, so routines.json is then unreadable and routines stay off rather than read a
+// record partly, the same rule as an unknown autonomy level.
+public enum RoutineTemplateID: String, Codable, Hashable, Sendable {
+    case morningBriefing
+}
+
 extension RoutineTimeOfDay {
-    // 8:00, when a working day usually starts: the morning briefing's time and a new
-    // routine's until the user picks one.
+    // 8:00, when a working day usually starts: the morning briefing's time.
     static let morningBriefingTime = RoutineTimeOfDay(uncheckedHour: 8, minute: 0)
 
     // For constants only, whose values are known to be valid.
-    private init(uncheckedHour hour: Int, minute: Int) {
+    init(uncheckedHour hour: Int, minute: Int) {
         guard let timeOfDay = RoutineTimeOfDay(hour: hour, minute: minute) else {
             preconditionFailure("\(hour):\(minute) isn't a time of day")
         }

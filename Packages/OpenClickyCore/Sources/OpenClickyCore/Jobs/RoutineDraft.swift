@@ -26,13 +26,21 @@ public struct RoutineDraft: Hashable, Sendable {
     // A few runs in a working day: what Every N hours starts at until the user changes it.
     static let defaultHourInterval = RoutineHourInterval(uncheckedHours: 6)
 
+    // A blank routine's time until the user picks one: the hour most working days are
+    // under way, a starting point the picker moves from.
+    static let defaultTimeOfDayForNewRoutine = RoutineTimeOfDay(uncheckedHour: 9, minute: 0)
+
+    // The limit is in dollars, so cents are the finest amount that means anything; more
+    // decimal places are refused rather than rounded, so what's saved is what was typed.
+    static let maximumSpendLimitFractionDigits = 2
+
     // A new routine's draft: empty title and brief, daily at the morning briefing's time,
     // the routines' default level, no spend limit.
     public static let newRoutine = RoutineDraft(
         title: "",
         brief: "",
         repeatKind: .daily,
-        timeOfDay: RoutineTimeOfDay.morningBriefingTime,
+        timeOfDay: defaultTimeOfDayForNewRoutine,
         hourInterval: defaultHourInterval,
         autonomyLevel: JobAutonomyLevel.defaultLevelForRoutines,
         spendLimitText: ""
@@ -103,34 +111,84 @@ public struct RoutineDraft: Hashable, Sendable {
         return .success(ValidatedRoutineDraft(title: trimmedTitle, brief: trimmedBrief, schedule: schedule, autonomyLevel: autonomyLevel, spendLimitPerTurnUSD: spendLimitPerTurnUSD))
     }
 
-    // Reads a typed limit as a number in the user's locale ("2.50", "2,50"); empty or
-    // whitespace means no limit. Anything that isn't a number in that locale, or
-    // isn't more than zero (`JobSpendLimit`'s rule), is a problem, never guessed at.
+    // Reads a typed limit as plain digits with at most one of the locale's decimal
+    // separators ("2.50", "2,50"); empty or whitespace means no limit. Anything else
+    // (letters, grouping, a sign, two separators) is a problem, never guessed at, and so
+    // is an amount that isn't more than zero (`JobSpendLimit`'s rule) or has more decimal
+    // places than cents. Exact: the digits go straight into a `Decimal`, never through a
+    // `Double` (NumberFormatter reads "99,99" as 99.98999999999999, measured), and
+    // `Decimal.FormatStyle`'s parser is out too, since it reads "2.5x" as 2.5 (measured).
     static func spendLimit(fromText typedSpendLimitText: String, locale: Locale) -> Result<JobSpendLimit?, RoutineDraftProblem> {
         let trimmedSpendLimitText = typedSpendLimitText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedSpendLimitText.isEmpty {
             return .success(nil)
         }
-        // NumberFormatter rather than `Decimal.FormatStyle`'s parser: that one reads a
-        // number off the front and ignores the rest even when not lenient ("2.5x" read as
-        // 2.5, measured), and a limit must never be a guess at what was typed.
-        let wholeTextNumberFormatter = NumberFormatter()
-        wholeTextNumberFormatter.locale = locale
-        wholeTextNumberFormatter.numberStyle = .decimal
-        wholeTextNumberFormatter.generatesDecimalNumbers = true
-        wholeTextNumberFormatter.isLenient = false
-        guard let parsedAmount = (wholeTextNumberFormatter.number(from: trimmedSpendLimitText) as? NSDecimalNumber)?.decimalValue else {
+        guard let parsedAmount = exactAmount(ofPlainDecimalText: trimmedSpendLimitText, decimalSeparator: decimalSeparator(of: locale)) else {
             return .failure(.spendLimitUnreadable)
         }
         guard let spendLimit = JobSpendLimit(maximumUSD: parsedAmount) else {
             return .failure(.spendLimitNotMoreThanZero)
         }
+        guard fractionDigitCount(of: parsedAmount) <= maximumSpendLimitFractionDigits else {
+            return .failure(.spendLimitFinerThanCents)
+        }
         return .success(spendLimit)
     }
 
-    // A limit as the user's locale writes a number, read back by `spendLimit(fromText:)`.
+    // "12", "12.5" or ".5" (with `decimalSeparator` for "."), read exactly; nil for
+    // anything else: no sign, grouping, exponent, letters, non-ASCII digits, or a
+    // separator with nothing after it.
+    private static func exactAmount(ofPlainDecimalText plainDecimalText: String, decimalSeparator: String) -> Decimal? {
+        let separatedParts = plainDecimalText.split(separator: decimalSeparator, maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let wholeDigits = separatedParts[0]
+        let fractionDigits = separatedParts.count == 2 ? separatedParts[1] : nil
+        let isAsciiDigitsOnly = { (digits: String) in digits.unicodeScalars.allSatisfy { ("0"..."9").contains($0) } }
+        guard isAsciiDigitsOnly(wholeDigits) else { return nil }
+        if let fractionDigits {
+            guard !fractionDigits.isEmpty, isAsciiDigitsOnly(fractionDigits) else { return nil }
+        } else if wholeDigits.isEmpty {
+            return nil
+        }
+        let canonicalText = (wholeDigits.isEmpty ? "0" : wholeDigits) + "." + (fractionDigits ?? "0")
+        return Decimal(string: canonicalText, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    // The locale's decimal separator, "." if it has none.
+    private static func decimalSeparator(of locale: Locale) -> String {
+        locale.decimalSeparator ?? "."
+    }
+
+    // How many decimal places the amount needs (2.50 needs one): the fewest powers of ten
+    // that make it whole. Counted rather than read off `exponent`, which a `Decimal` need
+    // not keep free of trailing zeros. `Decimal` holds at most 38 digits, so the count
+    // stops there.
+    static func fractionDigitCount(of amount: Decimal) -> Int {
+        var scaledAmount = amount
+        for fractionDigitCount in 0..<maximumDecimalDigitCount {
+            if isWholeNumber(scaledAmount) {
+                return fractionDigitCount
+            }
+            scaledAmount *= 10
+        }
+        return maximumDecimalDigitCount
+    }
+
+    private static let maximumDecimalDigitCount = 38
+
+    private static func isWholeNumber(_ amount: Decimal) -> Bool {
+        var amountToRound = amount
+        var roundedAmount = Decimal()
+        NSDecimalRound(&roundedAmount, &amountToRound, 0, .plain)
+        return roundedAmount == amount
+    }
+
+    // A limit written the way `spendLimit(fromText:)` reads it back exactly: every
+    // decimal place it has (`Decimal`'s description: plain digits, ".", never rounded or
+    // grouped), with the locale's decimal separator. So one saved with more places than
+    // cents (a hand-edited file) shows them all, and the editor refuses it rather than
+    // saving a rounded limit.
     static func spendLimitText(of spendLimit: JobSpendLimit, locale: Locale) -> String {
-        spendLimit.maximumUSD.formatted(Decimal.FormatStyle(locale: locale).grouping(.never))
+        spendLimit.maximumUSD.description.replacingOccurrences(of: ".", with: decimalSeparator(of: locale))
     }
 }
 
@@ -160,6 +218,7 @@ public enum RoutineDraftProblem: Error, Hashable, Sendable, CustomStringConverti
     case briefMissing
     case spendLimitUnreadable
     case spendLimitNotMoreThanZero
+    case spendLimitFinerThanCents
 
     public var description: String {
         switch self {
@@ -171,6 +230,8 @@ public enum RoutineDraftProblem: Error, Hashable, Sendable, CustomStringConverti
             return "The limit must be a number of dollars."
         case .spendLimitNotMoreThanZero:
             return "The limit must be more than zero."
+        case .spendLimitFinerThanCents:
+            return "Use whole cents for the limit."
         }
     }
 }

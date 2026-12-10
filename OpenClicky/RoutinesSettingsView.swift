@@ -21,6 +21,9 @@ struct RoutinesSettingsTab: View {
     @State private var routineEditorSubject: RoutineEditorSubject?
     @State private var routinePendingDeletion: RoutineRecord?
     @State private var addMorningBriefingFailureLine: String?
+    /// From the click until the store answers, so a double-click can't add
+    /// two briefings.
+    @State private var isAddingMorningBriefing = false
 
     /// About three routine rows before the list scrolls, the same cap as the
     /// Skills list, so many routines can't grow the window past the bottom
@@ -47,11 +50,15 @@ struct RoutinesSettingsTab: View {
                 }
                 .accessibilityLabel("New routine")
 
-                SettingsSecondaryButton(title: "Add morning briefing", isEnabled: jobsModel.canChangeRoutines) {
-                    addMorningBriefing()
+                // Offered while no routine made from it exists, however that
+                // one was edited (`RoutineRecord.createdFromTemplate`).
+                if !RoutineTemplate.morningBriefing.hasBeenAdded(to: jobsModel.routinesOldestFirst) {
+                    SettingsSecondaryButton(title: "Add morning briefing", isEnabled: jobsModel.canChangeRoutines && !isAddingMorningBriefing) {
+                        addMorningBriefing()
+                    }
+                    .accessibilityLabel("Add morning briefing")
+                    .accessibilityHint("Adds it switched off, so you can edit it first")
                 }
-                .accessibilityLabel("Add morning briefing")
-                .accessibilityHint("Adds it switched off, so you can edit it first")
             }
 
             if let addMorningBriefingFailureLine {
@@ -98,7 +105,8 @@ struct RoutinesSettingsTab: View {
                         RoutineSettingsRow(
                             routineRecord: routineRecord,
                             latestRunRecord: jobsModel.latestRun(ofRoutine: routineRecord.id),
-                            hasUnfinishedRun: jobsModel.hasUnfinishedRun(ofRoutine: routineRecord.id),
+                            runNowRefusal: jobsModel.runNowRefusal(of: routineRecord),
+                            isRunNowBeingStarted: jobsModel.routineIDsWithRunNowBeingStarted.contains(routineRecord.id),
                             canChangeRoutines: jobsModel.canChangeRoutines,
                             isHighlighted: settingsWindowState.highlightedRoutineID == routineRecord.id,
                             actionFailureLine: jobsModel.routineActionFailureLineByRoutineID[routineRecord.id],
@@ -118,6 +126,11 @@ struct RoutinesSettingsTab: View {
                 scrollToHighlightedRoutine(with: scrollViewProxy)
             }
             .onChange(of: settingsWindowState.highlightedRoutineID) {
+                scrollToHighlightedRoutine(with: scrollViewProxy)
+            }
+            // The highlighted routine may arrive after the highlight is set
+            // (S6 sets it as the chat's routine is being saved).
+            .onChange(of: jobsModel.routinesOldestFirst.map(\.id)) {
                 scrollToHighlightedRoutine(with: scrollViewProxy)
             }
         }
@@ -141,8 +154,11 @@ struct RoutinesSettingsTab: View {
     }
 
     private func addMorningBriefing() {
+        guard !isAddingMorningBriefing else { return }
+        isAddingMorningBriefing = true
         addMorningBriefingFailureLine = nil
         Task {
+            defer { isAddingMorningBriefing = false }
             if let changeFailure = await jobsModel.applyRoutineChange(RoutineTemplate.morningBriefing.creationChange) {
                 addMorningBriefingFailureLine = changeFailure.description
             }
@@ -183,15 +199,16 @@ struct RoutineSettingsRowActions {
 private struct RoutineSettingsRow: View {
     let routineRecord: RoutineRecord
     let latestRunRecord: JobRecord?
-    let hasUnfinishedRun: Bool
+    /// Why Run now can't start a run now (`RoutineRunHistory.runNowRefusal`,
+    /// the rule `JobCenter` refuses by), or nil.
+    let runNowRefusal: RoutineRunRefusal?
+    let isRunNowBeingStarted: Bool
     let canChangeRoutines: Bool
     let isHighlighted: Bool
     let actionFailureLine: String?
     let actions: RoutineSettingsRowActions
 
     @Environment(\.accessibilityReduceMotion) private var isReduceMotionEnabled
-    @Environment(\.calendar) private var calendar
-    @Environment(\.locale) private var locale
 
     /// A brief longer than this scrolls inside the row rather than growing
     /// it, the same cap as a job card's long text.
@@ -229,6 +246,13 @@ private struct RoutineSettingsRow: View {
                     }
                 }
 
+                if let runNowDisabledLine {
+                    Text(runNowDisabledLine)
+                        .font(.system(size: 10))
+                        .foregroundColor(DS.Colors.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 if let actionFailureLine {
                     Text(actionFailureLine)
                         .font(.system(size: 10))
@@ -240,8 +264,7 @@ private struct RoutineSettingsRow: View {
                 HStack(spacing: 8) {
                     SettingsSecondaryButton(title: "Run now", isEnabled: isRunNowEnabled, action: actions.runNow)
                         .accessibilityLabel("Run \(shownTitle) now")
-                        .help(runNowDisabledReason ?? "")
-                        .accessibilityHint(runNowDisabledReason ?? "")
+                        .accessibilityHint(runNowDisabledLine ?? "")
                     SettingsSecondaryButton(title: "Edit", isEnabled: canChangeRoutines, action: actions.edit)
                         .accessibilityLabel("Edit \(shownTitle)")
                     SettingsSecondaryButton(title: "Delete", isEnabled: canChangeRoutines, action: actions.delete)
@@ -273,8 +296,10 @@ private struct RoutineSettingsRow: View {
         JobApprovalCardText.showingInvisibleScalars(in: routineRecord.title)
     }
 
+    /// The autoupdating calendar and locale, not SwiftUI's environment: the
+    /// locale's hour cycle carries the system's 24-hour setting.
     private var scheduleText: String {
-        routineRecord.schedule.displayText(calendar: calendar, locale: locale)
+        routineRecord.schedule.displayText(calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
     }
 
     /// Only the states the user must act on get a line; on and off are the
@@ -282,7 +307,7 @@ private struct RoutineSettingsRow: View {
     private var attentionLine: String? {
         switch routineRecord.activation {
         case .awaitingConfirmation:
-            return "Check what it does, then turn it on."
+            return "Check what it does, then turn it on to run it."
         case .paused(reason: .afterConsecutiveFailedRuns(let consecutiveFailedRunCount)):
             return "Paused after \(consecutiveFailedRunCount) failed runs in a row."
         case .enabled, .paused(reason: .byUser):
@@ -325,21 +350,20 @@ private struct RoutineSettingsRow: View {
         .accessibilityLabel("Instructions")
     }
 
-    /// Run now never runs a routine awaiting Turn on, nor beside its own
-    /// unfinished run (`JobCenter.runRoutineNow` refuses both); the button
-    /// says so rather than failing.
-    private var runNowDisabledReason: String? {
-        if routineRecord.activation == .awaitingConfirmation {
-            return "Turn it on first"
+    /// Why Run now is disabled, as a line under the row: a tooltip on a
+    /// disabled button may never show. None while it awaits Turn on, which the
+    /// attention line already says, or while starting, which takes a moment.
+    private var runNowDisabledLine: String? {
+        switch runNowRefusal {
+        case .runStillUnfinished?:
+            return "Run now waits for its last run to finish."
+        default:
+            return nil
         }
-        if hasUnfinishedRun {
-            return "Its last run hasn't finished"
-        }
-        return nil
     }
 
     private var isRunNowEnabled: Bool {
-        canChangeRoutines && runNowDisabledReason == nil
+        canChangeRoutines && runNowRefusal == nil && !isRunNowBeingStarted
     }
 
     /// The switch for on and off by the user; a button for the states that

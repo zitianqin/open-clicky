@@ -17,8 +17,6 @@ struct RoutineEditorView: View {
     @ObservedObject var jobsModel: JobsModel
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.calendar) private var calendar
-    @Environment(\.locale) private var locale
 
     @State private var draft: RoutineDraft
     /// Why the last Save didn't save: the draft's problem or the store's
@@ -50,14 +48,18 @@ struct RoutineEditorView: View {
                 .foregroundColor(DS.Colors.textPrimary)
                 .accessibilityAddTraits(.isHeader)
 
-            editorField(label: "Title") {
-                TextField("Title", text: $draft.title)
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
+            VStack(alignment: .leading, spacing: 4) {
+                hiddenCharactersLine(showing: draft.title)
+                editorField(label: "Title") {
+                    TextField("Title", text: $draft.title)
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 fieldLabel("Instructions")
+                hiddenCharactersLine(showing: draft.brief, keepingLineBreaks: true)
                 TextEditor(text: $draft.brief)
                     .font(.system(size: 12))
                     .scrollContentBackground(.hidden)
@@ -105,13 +107,13 @@ struct RoutineEditorView: View {
                     }
                     .accessibilityLabel("Autonomy")
                     .accessibilityValue(draft.autonomyLevel.settingsDisplayName)
-                    .accessibilityHint(Self.meaning(of: draft.autonomyLevel))
+                    .accessibilityHint(draft.autonomyLevel.settingsMeaning)
                 }
-                hintLine(Self.meaning(of: draft.autonomyLevel))
+                hintLine(draft.autonomyLevel.settingsMeaning)
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                editorField(label: "Limit per turn (about)") {
+                editorField(label: "Limit per turn") {
                     HStack(spacing: 4) {
                         Text("US$")
                             .font(.system(size: 12))
@@ -121,7 +123,7 @@ struct RoutineEditorView: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: Self.spendLimitFieldWidth)
                             .labelsHidden()
-                            .accessibilityLabel("Limit per turn, about, in US dollars")
+                            .accessibilityLabel("Limit per turn, in US dollars")
                     }
                 }
                 // The CLI checks the limit after each request (FINDINGS §29),
@@ -187,6 +189,10 @@ struct RoutineEditorView: View {
         }
     }
 
+    /// The editor's calendar: the user's own, following system changes, as
+    /// the schedule's words in the row do.
+    private var calendar: Calendar { .autoupdatingCurrent }
+
     /// The picker shows only the hour and minute of a date on a day that
     /// has every time of day; the draft keeps the `RoutineTimeOfDay`.
     private var timeOfDayDateBinding: Binding<Date> {
@@ -244,6 +250,23 @@ struct RoutineEditorView: View {
 
     // MARK: - Layout
 
+    /// The field's text with hidden characters shown as \u{…}, above it, only
+    /// when it has any: a title or brief pasted (or, from S6, written by the
+    /// chat agent) can carry characters the field draws as nothing.
+    @ViewBuilder
+    private func hiddenCharactersLine(showing fieldText: String, keepingLineBreaks: Bool = false) -> some View {
+        let shownText = JobApprovalCardText.showingInvisibleScalars(in: fieldText, keeping: keepingLineBreaks ? ["\n"] : [])
+        if shownText != fieldText {
+            Text("Hidden characters: \(shownText)")
+                .font(.system(size: 10))
+                .foregroundColor(DS.Colors.warning)
+                .lineLimit(4)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+    }
+
     private func editorField<Control: View>(label: String, @ViewBuilder control: () -> Control) -> some View {
         HStack(spacing: 10) {
             fieldLabel(label)
@@ -276,16 +299,6 @@ struct RoutineEditorView: View {
         case .daily: return "Every day"
         case .weekdays: return "Weekdays"
         case .everyHours: return "Every few hours"
-        }
-    }
-
-    /// What a run may do at the level: the names don't say which requests
-    /// they cover, and a routine runs while the user may be away.
-    private static func meaning(of autonomyLevel: JobAutonomyLevel) -> String {
-        switch autonomyLevel {
-        case .denyAndCarryOn: return "No web: a run carries on without it."
-        case .searchWithoutAsking: return "Searches the web without asking, and can't open pages."
-        case .askEachTime: return "A run waits for you before each web search or fetch."
         }
     }
 }

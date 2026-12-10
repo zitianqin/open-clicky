@@ -468,8 +468,8 @@ struct SettingsView: View {
 }
 
 /// The Autonomy row: how a new job treats what its agent must ask the user
-/// for (web searches and fetches). A job keeps the level it started with, so
-/// the hint says it's about new jobs. Its own view so it re-renders when the
+/// for (web searches and fetches); a job keeps the level it started with.
+/// Its own view so it re-renders when the
 /// jobs model changes (SettingsView observes CompanionManager, which doesn't
 /// republish it).
 private struct JobAutonomySettingsRow: View {
@@ -480,7 +480,7 @@ private struct JobAutonomySettingsRow: View {
         SettingsRow(
             systemImageName: "hand.raised",
             title: "Autonomy",
-            hintText: Self.hintText(for: selectedAutonomyLevel)
+            hintText: selectedAutonomyLevel.settingsMeaning
         ) {
             PanelMenu(selectedOptionDisplayName: selectedAutonomyLevel.settingsDisplayName) {
                 Picker("Autonomy", selection: Binding(
@@ -496,17 +496,7 @@ private struct JobAutonomySettingsRow: View {
             }
             .accessibilityLabel("Autonomy")
             .accessibilityValue(selectedAutonomyLevel.settingsDisplayName)
-            .accessibilityHint(Self.hintText(for: selectedAutonomyLevel))
-        }
-    }
-
-    /// What the level means for the next job: the menu's labels don't say
-    /// which requests they cover, or that running jobs keep their own level.
-    private static func hintText(for autonomyLevel: JobAutonomyLevel) -> String {
-        switch autonomyLevel {
-        case .askEachTime: return "New jobs ask you before each web search or fetch."
-        case .denyAndCarryOn: return "New jobs can't search or fetch the web, and carry on without it."
-        case .searchWithoutAsking: return "Searches the web without asking, and can't fetch pages."
+            .accessibilityHint(selectedAutonomyLevel.settingsMeaning)
         }
     }
 }
@@ -520,6 +510,17 @@ extension JobAutonomyLevel {
         case .denyAndCarryOn: return "Deny and carry on"
         // Routines only: never offered in the Jobs tab (`levelsForChatJobs`).
         case .searchWithoutAsking: return "Search without asking"
+        }
+    }
+
+    /// What a job at the level may do on the web, under its name in both
+    /// tabs: the names don't say which requests they cover. One verb for
+    /// pages throughout: fetch.
+    var settingsMeaning: String {
+        switch self {
+        case .askEachTime: return "Asks you before each web search or fetch."
+        case .denyAndCarryOn: return "Can't search or fetch the web, and carries on without it."
+        case .searchWithoutAsking: return "Searches the web without asking, and can't fetch pages."
         }
     }
 }
@@ -1176,7 +1177,7 @@ private struct MicrophoneLevelMeter: View {
 
 /// One tab in the settings window's tab bar: icon over title. The selected
 /// tab has a filled background; others brighten under the pointer.
-struct SettingsTabButton: View {
+private struct SettingsTabButton: View {
     let settingsTab: SettingsTab
     let isSelected: Bool
     let selectSettingsTab: () -> Void
@@ -1317,7 +1318,7 @@ private enum SettingsRowLayout {
 /// and an optional one-line hint under it. The icon and title are hidden
 /// from VoiceOver because each control carries its own accessibility label,
 /// so the row is read once, as the control.
-struct SettingsRow<Control: View>: View {
+private struct SettingsRow<Control: View>: View {
     let systemImageName: String
     let title: String
     var hintText: String? = nil
