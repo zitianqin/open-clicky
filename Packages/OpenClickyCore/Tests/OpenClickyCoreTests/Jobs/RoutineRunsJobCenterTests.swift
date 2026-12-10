@@ -118,7 +118,7 @@ struct RoutineRunsJobCenterTests {
         let startOutcomes = await withTaskGroup(of: RoutineRunStartOutcome.self) { racingStarts in
             for _ in 0..<8 {
                 racingStarts.addTask {
-                    await jobCenter.startRoutineRunIfDue(routineID: routineRecord.id, occurrence: occurrence, now: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "")
+                    await jobCenter.startRoutineRunIfDue(routineID: routineRecord.id, occurrence: occurrence, now: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "", skillsForNewRun: [])
                 }
             }
             return await racingStarts.reduce(into: []) { $0.append($1) }
@@ -127,7 +127,7 @@ struct RoutineRunsJobCenterTests {
         let runs = await harness.routineRuns(of: routineRecord.id)
         #expect(runs.count == 1)
         #expect(runs.first?.routineRun?.occurrence == occurrence)
-        #expect(await jobCenter.startRoutineRunIfDue(routineID: routineRecord.id, occurrence: occurrence, now: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "") == .refused(.occurrenceNotDue(occurrence)))
+        #expect(await jobCenter.startRoutineRunIfDue(routineID: routineRecord.id, occurrence: occurrence, now: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "", skillsForNewRun: []) == .refused(.occurrenceNotDue(occurrence)))
         await jobCenter.shutDown()
     }
 
@@ -140,7 +140,7 @@ struct RoutineRunsJobCenterTests {
         await harness.jobCenter.start()
         let (routineRecord, occurrence) = try await makeHourlyRoutine(on: harness.jobCenter)
 
-        let plan = await harness.jobCenter.runDueRoutines(at: occurrence.addingTimeInterval(60), calendar: .current, conditions: awakeAndOnline, modelIdentifier: "haiku")
+        let plan = await harness.jobCenter.runDueRoutines(at: occurrence.addingTimeInterval(60), calendar: .current, conditions: awakeAndOnline, modelIdentifier: "haiku", skillsForNewRuns: [])
         #expect(plan.decisions.map(\.action) == [.start(occurrence: occurrence)])
         #expect(plan.nextDeadline == occurrence.addingTimeInterval(3600))
         let run = try #require(await harness.routineRuns(of: routineRecord.id).first)
@@ -163,7 +163,7 @@ struct RoutineRunsJobCenterTests {
         defer { firstLaunch.remove() }
         await firstLaunch.jobCenter.start()
         let (routineRecord, occurrence) = try await makeHourlyRoutine(on: firstLaunch.jobCenter)
-        #expect(await firstLaunch.jobCenter.runDueRoutines(at: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "").decisions.map(\.action) == [.start(occurrence: occurrence)])
+        #expect(await firstLaunch.jobCenter.runDueRoutines(at: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "", skillsForNewRuns: []).decisions.map(\.action) == [.start(occurrence: occurrence)])
         await firstLaunch.watcher.waitUntil { records, _ in
             records.values.contains { $0.routineRun?.briefTurnOutcome != nil }
         }
@@ -192,17 +192,24 @@ struct RoutineRunsJobCenterTests {
         await harness.jobCenter.start()
         let (routineRecord, _) = try await makeHourlyRoutine(on: harness.jobCenter, activation: .awaitingConfirmation)
 
-        #expect(await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") == .refused(.awaitingTurnOn))
+        #expect(await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "", skillsForNewRun: []) == .refused(.awaitingTurnOn))
         try await harness.jobCenter.routineStore.apply(.turnOn(routineRecord.id), at: .now)
-        guard case .started(let jobID) = await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") else {
+        // A run is a new job, so it gets a copy of the skills enabled now.
+        let skillFolderURL = harness.scratchFolderURL.appending(path: "skills/notes", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: skillFolderURL, withIntermediateDirectories: true)
+        try Data("---\nname: notes\ndescription: Take notes.\n---\nBody.\n".utf8).write(to: skillFolderURL.appending(path: "SKILL.md"))
+        let notesSkill = try #require(SkillLibrary.scan(bundledSkillsFolderURL: nil, userSkillsFolderURL: skillFolderURL.deletingLastPathComponent()).skills.first)
+        guard case .started(let jobID) = await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "", skillsForNewRun: [notesSkill]) else {
             Issue.record("Run now should start a run once the routine is on")
             return
         }
-        #expect(await harness.jobCenter.store.record(for: jobID)?.routineRun == JobRoutineRun(routineID: routineRecord.id, occurrence: nil))
+        let runRecord = await harness.jobCenter.store.record(for: jobID)
+        #expect(runRecord?.routineRun == JobRoutineRun(routineID: routineRecord.id, occurrence: nil))
+        #expect(runRecord?.attachedSkills == [JobAttachedSkill(name: "notes", description: "Take notes.")])
         // Still queued: the resolver holds it.
-        #expect(await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") == .refused(.runStillUnfinished))
+        #expect(await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "", skillsForNewRun: []) == .refused(.runStillUnfinished))
         let deletedRoutineID = RoutineID(uuid: UUID())
-        #expect(await harness.jobCenter.runRoutineNow(deletedRoutineID, modelIdentifier: "") == .refused(.unknownRoutine(deletedRoutineID)))
+        #expect(await harness.jobCenter.runRoutineNow(deletedRoutineID, modelIdentifier: "", skillsForNewRun: []) == .refused(.unknownRoutine(deletedRoutineID)))
         await harness.jobCenter.shutDown()
     }
 
@@ -214,12 +221,12 @@ struct RoutineRunsJobCenterTests {
         await harness.jobCenter.start()
         let (routineRecord, occurrence) = try await makeHourlyRoutine(on: harness.jobCenter)
         for failedRunCount in 1...3 {
-            #expect(await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") != .refused(.runStillUnfinished))
+            #expect(await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "", skillsForNewRun: []) != .refused(.runStillUnfinished))
             await harness.watcher.waitUntil { records, _ in
                 records.values.filter { $0.routineRun?.briefTurnOutcome != nil }.count == failedRunCount
             }
         }
-        let plan = await harness.jobCenter.runDueRoutines(at: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "")
+        let plan = await harness.jobCenter.runDueRoutines(at: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "", skillsForNewRuns: [])
         #expect(plan.decisions.map(\.action) == [.pause(consecutiveFailedRunCount: 3, failureStreakResetAt: routineRecord.failureStreakResetAt)])
         #expect(plan.nextDeadline == nil)
         #expect(await harness.jobCenter.routineStore.routine(for: routineRecord.id)?.activation == .paused(reason: .afterConsecutiveFailedRuns(count: 3)))
@@ -241,7 +248,7 @@ struct RoutineRunsJobCenterTests {
 
         // Past the half-hour window, so the occurrence is missed and must be saved as spent.
         let missedLater = occurrence.addingTimeInterval(45 * 60)
-        #expect(await harness.jobCenter.runDueRoutines(at: missedLater, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "") == .nothingArmed)
+        #expect(await harness.jobCenter.runDueRoutines(at: missedLater, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "", skillsForNewRuns: []) == .nothingArmed)
         await harness.watcher.waitUntil { _, routinesTurnedOffReason in routinesTurnedOffReason != nil }
         guard case .saveFailed? = await harness.watcher.routinesTurnedOffReason else {
             Issue.record("Routines should be off because of the failed save")
@@ -249,8 +256,8 @@ struct RoutineRunsJobCenterTests {
         }
 
         try FileManager.default.setAttributes([.posixPermissions: fullOwnerPermissions], ofItemAtPath: harness.storeFolderURL.path)
-        #expect(await harness.jobCenter.runDueRoutines(at: missedLater, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "") == .nothingArmed)
-        guard case .refused(.routinesOff) = await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") else {
+        #expect(await harness.jobCenter.runDueRoutines(at: missedLater, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "", skillsForNewRuns: []) == .nothingArmed)
+        guard case .refused(.routinesOff) = await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "", skillsForNewRun: []) else {
             Issue.record("Run now should be refused while routines are off")
             return
         }
@@ -295,7 +302,7 @@ struct RoutineRunsJobCenterTests {
         let (routineRecord, _) = try await makeHourlyRoutine(on: harness.jobCenter)
         let jobCenter = harness.jobCenter
 
-        let runNow = Task { await jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "") }
+        let runNow = Task { await jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "", skillsForNewRun: []) }
         await startGate.waitUntilEntered()
         try await jobCenter.routineStore.apply(.edit(routineRecord.id, title: routineRecord.title, brief: "Sort the outbox folder instead.", schedule: routineRecord.schedule, autonomyLevel: routineRecord.autonomyLevel), at: .now)
         await startGate.open()
