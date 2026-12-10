@@ -7,39 +7,48 @@ import Foundation
 // audio: the next partial holds only the words since then, and the final result holds
 // only the last such segment (measured on macOS 27.2, M4 spike 1: a 319 s recording's
 // partials shrank from 1021 to 6, 942 to 3, 947 to 6, 954 to 1 and 942 to 3 characters
-// at 61, 121, 181, 241 and 301 s of audio, the same when fed faster than real time,
+// at 61, 121, 181, 241 and 301 s of fed audio, the same when fed faster than real time,
 // and the final text held only the last 18 s). Without this, any push to talk or
 // dictation longer than about a minute loses its start.
 //
-// Feed it every recognized text in order, partials and the final alike; `transcript`
-// is the committed segments plus the current one. A reset is told apart from the
-// recognizer revising its guess by how much text went away (see `isReset`).
+// Feed it every recognized text in order, partials and the final alike, with how much
+// audio the recognizer had been given by then; `transcript` is the committed segments
+// plus the current one. See `isReset` for how a reset is told apart from the recognizer
+// revising its guess.
 //
 // `SFTranscription.segments` timestamps might show the reset too, but they weren't
-// measured, so only the formatted text is used.
+// measured, so only the formatted text and the audio fed are used.
 public struct SegmentedTranscriptAccumulator: Equatable, Sendable {
-    // A reset leaves less than this share of the previous text. Every measured reset left
-    // under 1% (at most 6 of 942 characters); a revision rewrites a few words at the end
-    // of a text that keeps growing, so it never halves it.
-    static let maximumRemainingFractionAfterReset = 0.5
+    // The least audio, in seconds, between the start of a segment and a reset. The
+    // measured resets came every ~60 s of fed audio, never sooner, so before this much a
+    // shrink is always the recognizer revising its guess ("Um, so, uh, what I mean is" to
+    // "What I mean is"), however much it drops. Well under 60 s, so a reset arriving a
+    // little early, or detected a little late, is still caught.
+    static let minimumAudioSecondsBetweenResets: TimeInterval = 45
 
-    // A revision never took away more characters than this. The spike logged every
-    // partial that shrank by more than 20 characters, and across both 319 s runs (about
-    // 2,300 partials) the only ones were the ten resets, each dropping over 900.
-    static let maximumCharactersRemovedByRevision = 20
+    // The least share of the old words a revision keeps unchanged at the start. A
+    // revision rewrites the last few words ("marker three" to "marker 3."), so it keeps
+    // nearly all of them; a reset keeps none, or by chance its first word ("The" after
+    // "The weather…"), which a plain prefix check would read as continuing.
+    static let minimumShareOfWordsKeptByRevision = 0.5
 
     // Segments the recognizer finished before a reset, oldest first.
     public private(set) var committedSegments: [String] = []
     // The latest text of the segment being recognized now.
     public private(set) var currentSegmentText = ""
+    // How much audio had been fed when the current segment began.
+    private var audioSecondsFedAtCurrentSegmentStart: TimeInterval = 0
 
     public init() {}
 
-    // Takes the recognizer's latest text (a partial or the final) and returns the whole
-    // transcript so far.
-    public mutating func transcript(afterReceiving recognizedText: String) -> String {
-        if Self.isReset(from: currentSegmentText, to: recognizedText) {
+    // Takes the recognizer's latest text (a partial or the final) and the total audio
+    // fed to the recognizer so far, in seconds of audio (not wall-clock time, since audio
+    // can be fed faster than real time), and returns the whole transcript so far.
+    public mutating func transcript(afterReceiving recognizedText: String, audioSecondsFed: TimeInterval) -> String {
+        let audioSecondsInCurrentSegment = audioSecondsFed - audioSecondsFedAtCurrentSegmentStart
+        if Self.isReset(from: currentSegmentText, to: recognizedText, audioSecondsInCurrentSegment: audioSecondsInCurrentSegment) {
             committedSegments.append(currentSegmentText)
+            audioSecondsFedAtCurrentSegmentStart = audioSecondsFed
         }
         currentSegmentText = recognizedText
         return transcript
@@ -68,20 +77,24 @@ public struct SegmentedTranscriptAccumulator: Equatable, Sendable {
     }
 
     // Whether going from `previousText` to `newText` is the recognizer starting over
-    // rather than revising its guess. It must have lost more than half its length; then
-    // either the new text doesn't continue the old one, or more went away than a revision
-    // ever removes. The second covers a new segment whose first word happens to be the
-    // old one's ("I" after "I think…"). A short text revised down ("Hello there" to
-    // "Hello") stays one segment.
-    static func isReset(from previousText: String, to newText: String) -> Bool {
-        let previousCharacterCount = previousText.count
-        let newCharacterCount = newText.count
-        guard Double(newCharacterCount) < Double(previousCharacterCount) * maximumRemainingFractionAfterReset else {
+    // rather than revising its guess. Before `minimumAudioSecondsBetweenResets` of the
+    // segment it never is. After it, any text that is shorter and doesn't continue the
+    // old words is, whatever its length, so a short segment ("Let me see", then silence)
+    // is kept too. Continuing means the two texts start with the same words, at least
+    // `minimumShareOfWordsKeptByRevision` of the old ones. An empty text doesn't continue
+    // anything: losing a segment is worse than keeping a word the recognizer meant to
+    // drop.
+    static func isReset(from previousText: String, to newText: String, audioSecondsInCurrentSegment: TimeInterval) -> Bool {
+        guard audioSecondsInCurrentSegment >= minimumAudioSecondsBetweenResets,
+              newText.count < previousText.count else {
             return false
         }
-        let removedCharacterCount = previousCharacterCount - newCharacterCount
-        return removedCharacterCount > maximumCharactersRemovedByRevision
-            || !wordsOf(previousText).starts(with: wordsOf(newText))
+        let newWords = wordsOf(newText)
+        let previousWords = wordsOf(previousText)
+        let sharedLeadingWordCount = zip(previousWords, newWords).prefix { previousWord, newWord in previousWord == newWord }.count
+        let continuesPreviousText = sharedLeadingWordCount > 0
+            && Double(sharedLeadingWordCount) >= Double(previousWords.count) * minimumShareOfWordsKeptByRevision
+        return !continuesPreviousText
     }
 
     // Lowercased words without their punctuation, so a revision that only adds a

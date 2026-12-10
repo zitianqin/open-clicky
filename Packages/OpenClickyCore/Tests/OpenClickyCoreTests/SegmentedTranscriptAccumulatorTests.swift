@@ -2,7 +2,7 @@ import Testing
 @testable import OpenClickyCore
 
 // Sequences shaped like M4 spike 1's 319 s recording (scratchpad m4-spikes/s1-long-*.log),
-// where the on-device recognizer started over about every 60 s of audio.
+// where the on-device recognizer started over about every 60 s of fed audio.
 struct SegmentedTranscriptAccumulatorTests {
     // The spike's script: numbered sentences read one after another.
     private static let spokenSentences = [
@@ -29,77 +29,102 @@ struct SegmentedTranscriptAccumulatorTests {
         }.joined(separator: " ")
     }
 
+    // Feeds `partials` spread evenly over the audio from `startSecond` to `endSecond`.
+    private static func feed(
+        _ partials: [String],
+        from startSecond: Double,
+        to endSecond: Double,
+        into accumulator: inout SegmentedTranscriptAccumulator
+    ) -> String {
+        var latestTranscript = accumulator.transcript
+        for (partialIndex, partial) in partials.enumerated() {
+            let audioSecondsFed = startSecond + (endSecond - startSecond) * Double(partialIndex + 1) / Double(partials.count)
+            latestTranscript = accumulator.transcript(afterReceiving: partial, audioSecondsFed: audioSecondsFed)
+        }
+        return latestTranscript
+    }
+
     @Test func partialsThatGrowAreOneSegment() {
         var accumulator = SegmentedTranscriptAccumulator()
-        var latestTranscript = ""
-        for partial in Self.growingPartials(ofText: Self.firstSegmentText()) {
-            latestTranscript = accumulator.transcript(afterReceiving: partial)
-        }
+        let latestTranscript = Self.feed(Self.growingPartials(ofText: Self.firstSegmentText()), from: 0, to: 60, into: &accumulator)
         #expect(latestTranscript == Self.firstSegmentText())
         #expect(accumulator.committedSegments.isEmpty)
     }
 
-    // The spike's first reset: 1021 characters, then a 6-character partial.
+    // The spike's first reset: 1021 characters at 60.9 s of audio, then 6 characters.
     @Test func aShrinkToAFewCharactersKeepsTheEarlierSegment() {
         let firstSegment = Self.firstSegmentText()
         #expect(firstSegment.count > 900)
         var accumulator = SegmentedTranscriptAccumulator()
-        for partial in Self.growingPartials(ofText: firstSegment) {
-            _ = accumulator.transcript(afterReceiving: partial)
-        }
+        _ = Self.feed(Self.growingPartials(ofText: firstSegment), from: 0, to: 60.8, into: &accumulator)
 
-        #expect(accumulator.transcript(afterReceiving: "Please") == firstSegment + " Please")
+        #expect(accumulator.transcript(afterReceiving: "Please", audioSecondsFed: 60.9) == firstSegment + " Please")
         #expect(accumulator.committedSegments == [firstSegment])
 
         // The new segment then grows on its own.
-        #expect(accumulator.transcript(afterReceiving: "Please remember to send") == firstSegment + " Please remember to send")
+        #expect(accumulator.transcript(afterReceiving: "Please remember to send", audioSecondsFed: 62) == firstSegment + " Please remember to send")
     }
 
-    // A reset whose first word happens to be the old segment's first word still is one:
-    // far more went away than a revision ever removes.
+    // A reset whose first word happens to be the old segment's first word still is one.
     @Test func aNewSegmentStartingWithTheSameWordIsStillAReset() {
         let firstSegment = Self.firstSegmentText()
         var accumulator = SegmentedTranscriptAccumulator()
-        _ = accumulator.transcript(afterReceiving: firstSegment)
-        #expect(accumulator.transcript(afterReceiving: "The") == firstSegment + " The")
+        _ = accumulator.transcript(afterReceiving: firstSegment, audioSecondsFed: 60)
+        #expect(accumulator.transcript(afterReceiving: "The", audioSecondsFed: 61) == firstSegment + " The")
     }
 
-    // "marker three" becoming "marker 3" shortens the text a little: one segment.
+    // Before the gate even a large revision that doesn't continue the words is one segment.
+    @Test func anEarlyLargeRevisionIsNotAReset() {
+        var accumulator = SegmentedTranscriptAccumulator()
+        _ = accumulator.transcript(afterReceiving: "Um, so, uh, what I mean is, like", audioSecondsFed: 4)
+        #expect(accumulator.transcript(afterReceiving: "What I mean is", audioSecondsFed: 5) == "What I mean is")
+        #expect(accumulator.committedSegments.isEmpty)
+    }
+
+    // "marker three" becoming "marker 3" shortens the text a little: one segment, even
+    // past the gate, since it continues the old words.
     @Test func aRevisionThatShortensSlightlyIsNotAReset() {
-        let spokenText = Self.spokenSentences[0] + " marker three " + Self.spokenSentences[1]
-        let revisedText = Self.spokenSentences[0] + " marker 3. " + Self.spokenSentences[1]
+        let spokenText = Self.spokenSentences[0] + " " + Self.spokenSentences[1] + " marker three"
+        let revisedText = Self.spokenSentences[0] + " " + Self.spokenSentences[1] + " marker 3."
         #expect(revisedText.count < spokenText.count)
 
         var accumulator = SegmentedTranscriptAccumulator()
-        _ = accumulator.transcript(afterReceiving: spokenText)
-        #expect(accumulator.transcript(afterReceiving: revisedText) == revisedText)
+        _ = accumulator.transcript(afterReceiving: spokenText, audioSecondsFed: 50)
+        #expect(accumulator.transcript(afterReceiving: revisedText, audioSecondsFed: 51) == revisedText)
         #expect(accumulator.committedSegments.isEmpty)
     }
 
-    // A short text revised down to its first words continues it.
-    @Test func aShortTextRevisedToItsStartIsNotAReset() {
+    // A short segment followed by silence is caught once the gate has passed.
+    @Test func aShortSegmentIsCaughtAfterTheGate() {
         var accumulator = SegmentedTranscriptAccumulator()
-        _ = accumulator.transcript(afterReceiving: "Hello there")
-        #expect(accumulator.transcript(afterReceiving: "Hello") == "Hello")
-        #expect(accumulator.committedSegments.isEmpty)
+        _ = accumulator.transcript(afterReceiving: "Let me see", audioSecondsFed: 3)
+        #expect(accumulator.transcript(afterReceiving: "Okay", audioSecondsFed: 61) == "Let me see Okay")
+        #expect(accumulator.committedSegments == ["Let me see"])
+    }
+
+    // The gate counts from the last reset, not from the start of the recording.
+    @Test func theGateRestartsAtEachReset() {
+        let firstSegment = Self.firstSegmentText()
+        var accumulator = SegmentedTranscriptAccumulator()
+        _ = accumulator.transcript(afterReceiving: firstSegment, audioSecondsFed: 60)
+        _ = accumulator.transcript(afterReceiving: "Um, so, uh, what I mean is, like", audioSecondsFed: 61)
+        #expect(accumulator.transcript(afterReceiving: "What I mean is", audioSecondsFed: 70) == firstSegment + " What I mean is")
+        #expect(accumulator.committedSegments == [firstSegment])
     }
 
     // The spike's final held only the last segment; the transcript keeps every one.
-    @Test func theFinalAfterResetsKeepsEverySegment() {
+    @Test func theLogSequenceKeepsEverySegmentInTheFinal() {
         let segments = [
             Self.firstSegmentText(),
             Self.spokenSentences.joined(separator: " ") + " marker 24 the weather this morning was cold.",
             "And listen to the bird singing in the garden marker 58 " + Self.spokenSentences[4],
         ]
         var accumulator = SegmentedTranscriptAccumulator()
-        for segment in segments.dropLast() {
-            for partial in Self.growingPartials(ofText: segment) {
-                _ = accumulator.transcript(afterReceiving: partial)
-            }
-        }
+        _ = Self.feed(Self.growingPartials(ofText: segments[0]), from: 0, to: 60.8, into: &accumulator)
+        _ = Self.feed(Self.growingPartials(ofText: segments[1]), from: 60.9, to: 121, into: &accumulator)
         // The last segment begins with a one-character partial, as at the spike's 241 s.
-        _ = accumulator.transcript(afterReceiving: "A")
-        let finalTranscript = accumulator.transcript(afterReceiving: segments[2])
+        _ = accumulator.transcript(afterReceiving: "A", audioSecondsFed: 121.1)
+        let finalTranscript = accumulator.transcript(afterReceiving: segments[2], audioSecondsFed: 140)
         #expect(finalTranscript == segments.joined(separator: " "))
     }
 
@@ -107,23 +132,23 @@ struct SegmentedTranscriptAccumulatorTests {
     @Test func aFinalThatIsItselfAResetKeepsTheLastPartial() {
         let firstSegment = Self.firstSegmentText()
         var accumulator = SegmentedTranscriptAccumulator()
-        _ = accumulator.transcript(afterReceiving: firstSegment)
-        #expect(accumulator.transcript(afterReceiving: "Thank you.") == firstSegment + " Thank you.")
+        _ = accumulator.transcript(afterReceiving: firstSegment, audioSecondsFed: 60)
+        #expect(accumulator.transcript(afterReceiving: "Thank you.", audioSecondsFed: 61) == firstSegment + " Thank you.")
     }
 
     // An empty partial right after a reset neither adds a space nor loses the old text.
     @Test func anEmptyPartialAfterAResetKeepsTheOldText() {
         let firstSegment = Self.firstSegmentText()
         var accumulator = SegmentedTranscriptAccumulator()
-        _ = accumulator.transcript(afterReceiving: firstSegment)
-        #expect(accumulator.transcript(afterReceiving: "") == firstSegment)
-        #expect(accumulator.transcript(afterReceiving: "Next") == firstSegment + " Next")
+        _ = accumulator.transcript(afterReceiving: firstSegment, audioSecondsFed: 60)
+        #expect(accumulator.transcript(afterReceiving: "", audioSecondsFed: 61) == firstSegment)
+        #expect(accumulator.transcript(afterReceiving: "Next", audioSecondsFed: 62) == firstSegment + " Next")
     }
 
     @Test func segmentsInAScriptWithoutSpacesJoinWithoutOne() {
         let firstSegment = String(repeating: "今天天气很好我们去市场。", count: 10)
         var accumulator = SegmentedTranscriptAccumulator()
-        _ = accumulator.transcript(afterReceiving: firstSegment)
-        #expect(accumulator.transcript(afterReceiving: "然后") == firstSegment + "然后")
+        _ = accumulator.transcript(afterReceiving: firstSegment, audioSecondsFed: 60)
+        #expect(accumulator.transcript(afterReceiving: "然后", audioSecondsFed: 61) == firstSegment + "然后")
     }
 }

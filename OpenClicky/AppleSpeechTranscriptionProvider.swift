@@ -11,6 +11,7 @@
 import AVFoundation
 import Foundation
 import OpenClickyCore
+import os
 import Speech
 
 enum AppleSpeechTranscriptionProviderError: LocalizedError {
@@ -114,6 +115,10 @@ final class AppleSpeechTranscriptionSession: NSObject {
     /// through the accumulator, which keeps the segments before a reset.
     private var latestRecognizedText = ""
     private var segmentedTranscriptAccumulator = SegmentedTranscriptAccumulator()
+    /// Seconds of audio appended so far, which tell the accumulator when a
+    /// reset is possible. Audio arrives on the microphone tap's thread and
+    /// results on the recognizer's, so the total sits behind a lock.
+    private let audioSecondsFed = OSAllocatedUnfairLock<TimeInterval>(initialState: 0)
     private var hasRequestedFinalTranscript = false
     private var hasDeliveredFinalTranscript = false
 
@@ -146,6 +151,11 @@ final class AppleSpeechTranscriptionSession: NSObject {
 
     func appendAudioBuffer(_ audioBuffer: AVAudioPCMBuffer) {
         guard !hasRequestedFinalTranscript else { return }
+        let bufferSampleRate = audioBuffer.format.sampleRate
+        if bufferSampleRate > 0 {
+            let bufferAudioSeconds = TimeInterval(audioBuffer.frameLength) / bufferSampleRate
+            audioSecondsFed.withLock { audioSecondsFedSoFar in audioSecondsFedSoFar += bufferAudioSeconds }
+        }
         recognitionRequest.append(audioBuffer)
     }
 
@@ -166,7 +176,8 @@ final class AppleSpeechTranscriptionSession: NSObject {
     ) {
         if let result {
             latestRecognizedText = segmentedTranscriptAccumulator.transcript(
-                afterReceiving: result.bestTranscription.formattedString
+                afterReceiving: result.bestTranscription.formattedString,
+                audioSecondsFed: audioSecondsFed.withLock { audioSecondsFedSoFar in audioSecondsFedSoFar }
             )
             onTranscriptUpdate(latestRecognizedText)
 
