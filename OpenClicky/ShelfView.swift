@@ -190,6 +190,7 @@ struct ShelfView: View {
                 ForEach(shownEntries) { conversationEntry in
                     ShelfConversationEntryView(
                         conversationEntry: conversationEntry,
+                        isReadAloudAvailable: !isStopAvailable,
                         sendSuggestion: actions.sendSuggestion,
                         readAloud: actions.readAloud
                     )
@@ -344,6 +345,10 @@ private struct ShelfPillButton: View {
 /// it has finished, and its suggestions as buttons that send their text.
 private struct ShelfConversationEntryView: View {
     let conversationEntry: ConversationEntry
+    /// False while an answer is in flight (thinking, speaking, or shown
+    /// silently during a call, Read aloud's own included): Read aloud would
+    /// end it, so it waits until Stop or the answer's end.
+    let isReadAloudAvailable: Bool
     let sendSuggestion: (String) -> Void
     let readAloud: (ConversationEntry.ID) -> Void
 
@@ -376,7 +381,7 @@ private struct ShelfConversationEntryView: View {
                 HStack(spacing: 12) {
                     ShelfCopyButton(conversationEntryID: conversationEntry.id, answerText: conversationEntry.answerText)
                     // An answer that was spoken was already heard.
-                    if !conversationEntry.isAnswerSpoken && !conversationEntry.answerText.isEmpty {
+                    if isReadAloudAvailable && !conversationEntry.isAnswerSpoken && !conversationEntry.answerText.isEmpty {
                         JobCardTextButton(title: ShelfText.readAloud, accessibilityLabel: ShelfText.readAloudAccessibilityLabel) {
                             readAloud(conversationEntry.id)
                         }
