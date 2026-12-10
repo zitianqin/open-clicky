@@ -297,7 +297,8 @@ final class TextInsertionService {
     /// the main actor is busy reading the field and the clipboard; the HID
     /// system's time since its last key down is read right now, so the check
     /// just before ⌘V sees a key pressed during that work. Either counts.
-    /// Neither sees keys typed while secure input is on.
+    /// The watch can't see keys typed while secure input is on (measured);
+    /// whether the HID read can hasn't been measured.
     private var wasKeyPressedSinceRelease: Bool {
         if wasKeyDownSeenByKeyboardWatch {
             return true
