@@ -127,6 +127,18 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// push-to-talk press ends the answer instead. Cleared by `resumePlayback()`.
     private(set) var wasQueuedSpeechDroppedWhilePaused = false
 
+    /// Stops speech because the output lost it (the system stopped the engine,
+    /// the speaker changed, or playback failed), not because OpenClicky chose
+    /// to. Only this records `wasQueuedSpeechDroppedWhilePaused`: an answer
+    /// the app stops itself while paused (an agent error spoken in its place)
+    /// must still be heard once the press is cancelled.
+    private func stopSpeakingBecauseOutputLostIt() {
+        if isPlaybackPaused && speechPlaybackQueue.hasQueuedSpeech {
+            wasQueuedSpeechDroppedWhilePaused = true
+        }
+        stopSpeaking()
+    }
+
     /// The engine and player speech is playing through, bound to one speaker.
     /// Made when the first buffer needs playing and replaced when the speaker
     /// changes or the engine stops by itself.
@@ -217,9 +229,6 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// delivers and the completion handlers the player's `stop()` fires all
     /// belong to an older stop generation and are ignored.
     func stopSpeaking() {
-        if isPlaybackPaused && speechPlaybackQueue.hasQueuedSpeech {
-            wasQueuedSpeechDroppedWhilePaused = true
-        }
         let commandsAfterStopping = speechPlaybackQueue.stopAll()
         speechSynthesizer.stopSpeaking(at: .immediate)
         speechAudioOutput?.playerNode.stop()
@@ -285,7 +294,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
                     print("❌ LocalSpeechSynthesizer: couldn't play speech on the chosen speaker: \(error.localizedDescription)")
                     speechPlaybackFailureExplanation = "Couldn't play speech on \(speakerName): \(error.localizedDescription)"
                     discardSpeechAudioOutput()
-                    stopSpeaking()
+                    stopSpeakingBecauseOutputLostIt()
                     return
                 }
             case .speakingStarted:
@@ -434,7 +443,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
         print("🔈 LocalSpeechSynthesizer: the speech output stopped after an audio configuration change")
         discardSpeechAudioOutput()
         if speechPlaybackQueue.hasQueuedSpeech {
-            stopSpeaking()
+            stopSpeakingBecauseOutputLostIt()
         }
     }
 
@@ -452,7 +461,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
         guard let speechAudioOutput, speechAudioOutput.boundSpeaker != newSpeakerResolution.deviceToUse else { return }
         if speechPlaybackQueue.isSpeaking {
             print("🔈 LocalSpeechSynthesizer: speaker changed while speaking, stopping the current answer's speech")
-            stopSpeaking()
+            stopSpeakingBecauseOutputLostIt()
         }
         discardSpeechAudioOutput()
     }
