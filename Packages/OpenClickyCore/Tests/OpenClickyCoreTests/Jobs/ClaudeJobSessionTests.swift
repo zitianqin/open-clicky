@@ -38,7 +38,7 @@ struct ClaudeJobSessionTests {
             try FakeClaudeJobCLI(in: scratchFolderURL, scriptBody: scriptBody)
         }
 
-        func makeSession(for fakeCLI: FakeClaudeJobCLI) -> ClaudeJobSession {
+        func makeSession(for fakeCLI: FakeClaudeJobCLI, connectorSecretReader: FakeConnectorSecretReader = FakeConnectorSecretReader()) -> ClaudeJobSession {
             ClaudeJobSession(
                 jobID: jobRecord.id,
                 store: store,
@@ -49,7 +49,8 @@ struct ClaudeJobSessionTests {
                         "HOME": scratchFolderURL.path,
                         "USER": NSUserName(),
                         "OPENCLICKY_TEST_SECRET": "must not reach the job",
-                    ]
+                    ],
+                    connectorSecretReader: connectorSecretReader
                 )
             )
         }
@@ -480,7 +481,7 @@ struct ClaudeJobSessionTests {
         let session = ClaudeJobSession(
             jobID: harness.jobRecord.id,
             store: storeInsideJobFolder,
-            configuration: .init(executableURL: fakeCLI.executableURL, resolvedEnvironment: ["PATH": "/usr/bin:/bin", "HOME": harness.scratchFolderURL.path, "USER": NSUserName()])
+            configuration: .init(executableURL: fakeCLI.executableURL, resolvedEnvironment: ["PATH": "/usr/bin:/bin", "HOME": harness.scratchFolderURL.path, "USER": NSUserName()], connectorSecretReader: FakeConnectorSecretReader())
         )
 
         try await session.run()
@@ -552,7 +553,7 @@ struct ClaudeJobSessionTests {
     // Each is something a lockdown flag keeps out (FINDINGS M2 §13, §20): a session that
     // reports one isn't the job's locked-down session.
     @Test(.timeLimit(.minutes(1)), arguments: [
-        (#""mcp_servers":[]"#, #""mcp_servers":[{"name":"openclicky-canary","status":"connected"}]"#, "MCP servers: openclicky-canary"),
+        (#""mcp_servers":[]"#, #""mcp_servers":[{"name":"openclicky-canary","status":"connected"}]"#, "MCP servers that weren't attached: openclicky-canary"),
         (#""skills":[]"#, #""skills":["oc-skills:canary-note"]"#, "skills: oc-skills:canary-note"),
         (#""slash_commands":[]"#, #""slash_commands":["loop"]"#, "slash commands: loop"),
         (#""additional_directories":[]"#, #""additional_directories":["/Users/someone"]"#, "folders beyond the job's: /Users/someone"),

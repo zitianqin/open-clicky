@@ -269,7 +269,7 @@ final class JobsModel: ObservableObject {
         } else {
             skillsForNewJob = []
         }
-        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skillsForNewJob: skillsForNewJob, userWords: userWords)
+        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skillsForNewJob: skillsForNewJob, connectorsForNewJob: [], userWords: userWords)
         switch jobDirectiveOutcome {
         case .started:
             return JobDirectiveHandling(lineToSay: nil, createdRoutineID: nil)
@@ -303,7 +303,7 @@ final class JobsModel: ObservableObject {
     /// (`enabledSkillsForNewRuns`) before the conditions, so the folder scan
     /// doesn't sit between reading "awake" and starting a run.
     func runDueRoutines(at now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String, skillsForNewRuns: [LibrarySkill]) async -> RoutineRunPlan {
-        await jobCenter.runDueRoutines(at: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier, skillsForNewRuns: skillsForNewRuns)
+        await jobCenter.runDueRoutines(at: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier, skillsForNewRuns: skillsForNewRuns, connectorsForNewRuns: [])
     }
 
     /// The skills a routine run started now gets: a run is a new job, so the
@@ -410,7 +410,7 @@ final class JobsModel: ObservableObject {
         Task {
             defer { routineIDsWithRunNowBeingStarted.remove(routineID) }
             let skillsForNewRun = await skillsSettings.enabledSkillsForNewJob()
-            let startOutcome = await jobCenter.runRoutineNow(routineID, modelIdentifier: modelIdentifier, skillsForNewRun: skillsForNewRun)
+            let startOutcome = await jobCenter.runRoutineNow(routineID, modelIdentifier: modelIdentifier, skillsForNewRun: skillsForNewRun, connectorsForNewRun: [])
             if case .refused(let refusal) = startOutcome {
                 Self.logger.error("Routine \(routineID.shortID.rawValue, privacy: .public)'s Run now was refused: \(refusal.description, privacy: .private)")
                 routineActionFailureLineByRoutineID[routineID] = refusal.description
@@ -748,7 +748,7 @@ final class JobsModel: ObservableObject {
         do {
             switch try await claudeCode.checkSetup(executableURL: executableURL, environment: environment) {
             case .ready:
-                return .success(ClaudeJobSession.Configuration(executableURL: executableURL, resolvedEnvironment: environment))
+                return .success(ClaudeJobSession.Configuration(executableURL: executableURL, resolvedEnvironment: environment, connectorSecretReader: ConnectorSecretKeychain()))
             case .notLoggedIn:
                 return .failure(JobAgentUnavailableError(detail: "\(claudeCode.displayName) isn't logged in. \(claudeCode.loginHint)"))
             case .needsUpdate(let installedVersion, let minimumTestedVersion):

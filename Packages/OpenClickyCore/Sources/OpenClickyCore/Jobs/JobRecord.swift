@@ -223,6 +223,13 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // instructions list (`JobSkillSnapshot`). Fixed for the job's life, like the copies.
     // Empty when it's missing from an older record.
     public let attachedSkills: [JobAttachedSkill]
+    // The connectors enabled when the job was created (only for `askEachTime` jobs,
+    // `JobConnector.attachable`), without secrets: every turn starts exactly these, and
+    // reads their secrets from the Keychain as it starts (`ClaudeJobMCPConfiguration`).
+    // Fixed for the job's life, so a connector added later never reaches it, and one
+    // removed since fails its next turn (its secret is gone) rather than vanishing. Empty
+    // when it's missing from an older record.
+    public let attachedConnectors: [JobConnector]
     public private(set) var lifecycleState: JobLifecycleState
     public let createdAt: Date
     public private(set) var updatedAt: Date
@@ -280,7 +287,8 @@ public struct JobRecord: Codable, Hashable, Sendable {
         autonomyLevel: JobAutonomyLevel,
         createdAt: Date,
         routineRun: JobRoutineRun? = nil,
-        attachedSkills: [JobAttachedSkill] = []
+        attachedSkills: [JobAttachedSkill] = [],
+        attachedConnectors: [JobConnector] = []
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.id = id
@@ -291,6 +299,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.autonomyLevel = autonomyLevel
         self.routineRun = routineRun
         self.attachedSkills = attachedSkills
+        self.attachedConnectors = attachedConnectors
         lifecycleState = .queued
         self.createdAt = createdAt
         updatedAt = createdAt
@@ -432,11 +441,18 @@ extension JobRecord {
         routineRun = try container.decodeIfPresent(JobRoutineRun.self, forKey: .routineRun)
         // Added with skills. Records from before them had none.
         attachedSkills = try container.decodeIfPresent([JobAttachedSkill].self, forKey: .attachedSkills) ?? []
+        // Added with connectors. Records from before them had none.
+        attachedConnectors = try container.decodeIfPresent([JobConnector].self, forKey: .attachedConnectors) ?? []
         // Only a routine's run may hold a routine-only level (`JobCenter.startNewJob`
         // refuses any other). A record that does anyway was edited or written wrongly, so
         // it is unreadable rather than run with a grant nobody set up.
         if autonomyLevel.isRoutineOnly, routineRun == nil {
             throw DecodingError.dataCorruptedError(forKey: .autonomyLevel, in: container, debugDescription: "Autonomy level \(autonomyLevel.rawValue) is only for routine runs, and this job isn't one")
+        }
+        // Connectors go only to jobs that ask before every call (`JobConnector.attachable`);
+        // at any other level every MCP call would run or be refused without the user.
+        if !attachedConnectors.isEmpty, JobConnector.attachable(attachedConnectors, toJobAt: autonomyLevel).isEmpty {
+            throw DecodingError.dataCorruptedError(forKey: .attachedConnectors, in: container, debugDescription: "Autonomy level \(autonomyLevel.rawValue) can't have connectors")
         }
         lifecycleState = try container.decode(JobLifecycleState.self, forKey: .lifecycleState)
         createdAt = try container.decode(Date.self, forKey: .createdAt)

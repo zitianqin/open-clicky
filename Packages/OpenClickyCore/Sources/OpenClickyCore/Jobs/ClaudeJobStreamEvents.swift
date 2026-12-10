@@ -84,9 +84,15 @@ struct ClaudeJobSystemInitialization: Sendable, Equatable, Decodable {
         let path: String
     }
 
-    // An MCP server the session connected to, or tried to.
+    // An MCP server the session connected to, or tried to. Status "connected" when it
+    // started, "failed" when it didn't answer in time or exited (FINDINGS M2 §15, §22);
+    // optional so that a plain job's empty list never depends on it, and a connector job
+    // treats a missing status as not connected.
     struct MCPServer: Sendable, Equatable, Decodable {
+        static let connectedStatus = "connected"
+
         let name: String
+        let status: String?
     }
 
     // The folder the CLI runs in, as it resolved it (`/private/tmp/…` for `/tmp/…`).
@@ -210,21 +216,22 @@ struct ClaudeJobCanUseToolRequest: Sendable, Equatable {
     let description: String?
     let input: JobJSONValue
 
-    // The card's request; its target is read from the input (`JobApprovalTarget.ofClaudeToolCall`).
-    var approvalRequest: JobApprovalRequest {
+    // The card's request; its target is read from the input, or for a connector's tool
+    // from the job's connectors (`JobApprovalTarget.ofClaudeToolCall`).
+    func approvalRequest(attachedConnectors: [JobConnector]) -> JobApprovalRequest {
         JobApprovalRequest(
             requestID: requestID,
             toolName: toolName,
             displayName: displayName ?? toolName,
             inputSummary: description ?? "",
             toolInput: input,
-            target: .ofClaudeToolCall(toolName: toolName, toolInput: input)
+            target: .ofClaudeToolCall(toolName: toolName, toolInput: input, attachedConnectors: attachedConnectors)
         )
     }
 
     // The request as a refused action, for a request denied without asking.
-    var refusedAction: JobRefusedAction {
-        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: input))
+    func refusedAction(attachedConnectors: [JobConnector]) -> JobRefusedAction {
+        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: input, attachedConnectors: attachedConnectors))
     }
 }
 
@@ -234,7 +241,11 @@ extension JobApprovalTarget {
     // carry data out), `file_path` for the file tools, `path` for Glob and Grep (refused
     // without asking when outside the job folder, FINDINGS §10), `command` for a shell
     // tool (none is enabled for jobs, but a request for one must still show the command).
-    static func ofClaudeToolCall(toolName: String, toolInput: JobJSONValue) -> JobApprovalTarget {
+    // A connector's tool shows the connector's name and the tool; its input is shown raw.
+    static func ofClaudeToolCall(toolName: String, toolInput: JobJSONValue, attachedConnectors: [JobConnector]) -> JobApprovalTarget {
+        if let attachedConnector = attachedConnectors.first(where: { toolName.hasPrefix($0.toolNamePrefix) }) {
+            return .connectorTool(connectorName: attachedConnector.displayName, toolName: String(toolName.dropFirst(attachedConnector.toolNamePrefix.count)))
+        }
         if ClaudeJobToolName(rawValue: toolName) == .webFetch, let url = toolInput[field: "url"]?.asString {
             return .url(url)
         }
@@ -257,8 +268,8 @@ struct JobRefusedToolUse: Sendable, Hashable, Decodable {
     let toolName: String
     let toolInput: JobJSONValue
 
-    var refusedAction: JobRefusedAction {
-        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: toolInput))
+    func refusedAction(attachedConnectors: [JobConnector]) -> JobRefusedAction {
+        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: toolInput, attachedConnectors: attachedConnectors))
     }
 
     private enum CodingKeys: String, CodingKey {

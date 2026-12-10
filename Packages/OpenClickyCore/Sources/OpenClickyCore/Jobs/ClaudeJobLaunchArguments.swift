@@ -190,21 +190,36 @@ enum ClaudeJobLaunchArguments {
         }
         // An empty model leaves the choice to the CLI's own default.
         let modelArguments = jobRecord.modelIdentifier.isEmpty ? [] : ["--model", jobRecord.modelIdentifier]
-        return ClaudeLockdownArguments.arguments + [
+        let hasConnectors = !jobRecord.attachedConnectors.isEmpty
+        let lockdownArguments = hasConnectors ? ClaudeLockdownArguments.argumentsWithoutSafeMode : ClaudeLockdownArguments.arguments
+        return lockdownArguments + [
             "--tools", ClaudeJobToolName.requestedTools(for: jobRecord.autonomyLevel).map(\.rawValue).joined(separator: ","),
             "--permission-mode", permissionMode,
         ] + permissionPromptArguments(for: jobRecord.autonomyLevel) + [
             // Passed again on every turn: it holds every turn and after a resume (FINDINGS §5).
             "--json-schema", finalMessageSchemaJSON,
-            "--append-system-prompt", jobInstructions(attachedSkills: jobRecord.attachedSkills),
-        ] + sessionArguments + modelArguments + spendLimitArguments(for: jobRecord)
+            "--append-system-prompt", jobInstructions(attachedSkills: jobRecord.attachedSkills, attachedConnectors: jobRecord.attachedConnectors),
+        ] + connectorArguments(for: jobRecord) + sessionArguments + modelArguments + spendLimitArguments(for: jobRecord)
+    }
+
+    // For a job with connectors: the configuration read from fd 3 (`ClaudeJobMCPConfiguration`,
+    // re-sent every turn) and the MCP resource tools taken away, since they read connector
+    // data without asking (FINDINGS M2 §16). Both flags take several values, so each is
+    // followed by another flag, never by a value of something else.
+    static func connectorArguments(for jobRecord: JobRecord) -> [String] {
+        guard !jobRecord.attachedConnectors.isEmpty else { return [] }
+        return [
+            "--mcp-config", ClaudeJobMCPConfiguration.configurationPath,
+            "--disallowedTools", ClaudeJobMCPConfiguration.resourceToolNames.joined(separator: ","),
+        ]
     }
 
     // The job's environment: the allowlisted variables from the environment the CLI was
     // found with, and the job's own tmp/ as TMPDIR.
     static func environment(
         inheritingFrom resolvedEnvironment: [String: String],
-        workspace: JobWorkspace
+        workspace: JobWorkspace,
+        hasConnectors: Bool
     ) throws(ClaudeJobLaunchError) -> [String: String] {
         var jobEnvironment: [String: String] = [:]
         for variableName in requiredInheritedEnvironmentVariableNames {
@@ -217,6 +232,11 @@ enum ClaudeJobLaunchArguments {
             jobEnvironment[variableName] = resolvedEnvironment[variableName]
         }
         jobEnvironment[temporaryDirectoryEnvironmentVariableName] = workspace.temporaryFolderURL.path
+        // Every connector inherits this environment (FINDINGS M2 §17), so only the startup
+        // bound goes in it, never a connector's own values.
+        if hasConnectors {
+            jobEnvironment[ClaudeJobMCPConfiguration.serverStartupTimeoutEnvironmentVariableName] = String(ClaudeJobMCPConfiguration.serverStartupTimeoutMilliseconds)
+        }
         return jobEnvironment
     }
 
@@ -279,9 +299,27 @@ enum ClaudeJobLaunchArguments {
     }()
 
     // Appended to Claude Code's own system prompt (which describes its tools): the base
-    // instructions, then the job's skills, if it has any. Sent on every turn, from the
-    // record, so every turn lists the same skills.
-    static func jobInstructions(attachedSkills: [JobAttachedSkill]) -> String {
+    // instructions, then the job's skills and connectors, if it has any. Sent on every
+    // turn, from the record, so every turn lists the same ones.
+    static func jobInstructions(attachedSkills: [JobAttachedSkill], attachedConnectors: [JobConnector]) -> String {
+        var instructionLines = [skillsInstructionLines(attachedSkills: attachedSkills)]
+        if !attachedConnectors.isEmpty {
+            instructionLines.append(connectorsInstructions)
+            instructionLines.append(contentsOf: attachedConnectors.map { attachedConnector in
+                "- \(attachedConnector.displayName): tools named \(attachedConnector.toolNamePrefix)…"
+            })
+        }
+        return instructionLines.joined(separator: "\n")
+    }
+
+    // How a job uses the user's connectors. The names are the user's own; the tools come
+    // from the program they added, and every call waits for the user's answer.
+    static let connectorsInstructions = """
+        Connectors: the user added these programs as tools for jobs. Every call to one asks the user first and waits, \
+        so call one only when the job needs it, and never just to look around.
+        """
+
+    private static func skillsInstructionLines(attachedSkills: [JobAttachedSkill]) -> String {
         guard !attachedSkills.isEmpty else { return baseJobInstructions }
         let skillIndexLines = attachedSkills.map { attachedSkill in
             "- \(attachedSkill.name) (\(attachedSkill.skillFileRelativePath)): \(attachedSkill.description)"

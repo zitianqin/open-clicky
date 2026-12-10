@@ -48,7 +48,10 @@ public enum JobApprovalTarget: Codable, Hashable, Sendable {
     case files(paths: [String])
     // The address a fetch would read, in full: its query can carry data out.
     case url(String)
-    // The CLI names no command, path or address for this tool (WebSearch, MCP tools…).
+    // A tool of one of the job's connectors (`mcp__<server>__<tool>`), named by the
+    // connector's display name from the job's record, never by text the server sent.
+    case connectorTool(connectorName: String, toolName: String)
+    // The CLI names no command, path or address for this tool (WebSearch…).
     case unspecified
 }
 

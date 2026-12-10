@@ -527,6 +527,14 @@ private struct JobApprovalRequestView: View {
                         .foregroundColor(DS.Colors.textTertiary)
                 }
             }
+            // `.mcp.json`, `.claude/…` and `.git/config` can make later runs start servers,
+            // hooks or commands, so such a write says so before its details.
+            if let toolConfigurationWriteNotice = approvalCardText.toolConfigurationWriteNotice {
+                Text(toolConfigurationWriteNotice)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(DS.Colors.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !approvalCardText.inputSummary.isEmpty {
                 Text(approvalCardText.inputSummary)
                     .font(.system(size: 11))

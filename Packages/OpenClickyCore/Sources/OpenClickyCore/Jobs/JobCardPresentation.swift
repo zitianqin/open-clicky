@@ -173,6 +173,16 @@ public struct JobApprovalCardText: Hashable, Sendable {
     // The tool's input as pretty-printed JSON with sorted keys, so the same input always
     // reads the same. Its own line breaks and tabs are kept.
     public let rawInputText: String
+    // Set when the request would write a file Claude Code reads as its own configuration
+    // in the job folder (`.mcp.json`, anything under `.claude/`, `.git/config`). The CLI
+    // asks for these even under acceptEdits (FINDINGS M2 §19) and ignores them under
+    // `--restricted`, so Deny is the safe answer; the card says what the write is.
+    public let toolConfigurationWriteNotice: String?
+
+    static let toolConfigurationWriteNoticeText = "Tool configuration write: this file can change what Claude Code or git runs. Deny unless the job needs it."
+    static let toolConfigurationFolderName = ".claude"
+    static let toolConfigurationFileName = ".mcp.json"
+    static let gitConfigurationPathComponents = [".git", "config"]
 
     // The line breaks and tabs of pretty-printed JSON, which lay it out rather than hide
     // anything; a string's own line breaks and tabs are already escaped by the encoder.
@@ -187,6 +197,18 @@ public struct JobApprovalCardText: Hashable, Sendable {
             Self.showingInvisibleScalars(in: targetLine)
         }
         rawInputText = Self.showingInvisibleScalars(in: Self.prettyPrintedJSON(approvalRequest.toolInput), keeping: Self.jsonLayoutScalars)
+        toolConfigurationWriteNotice = Self.isToolConfigurationWrite(approvalRequest.target) ? Self.toolConfigurationWriteNoticeText : nil
+    }
+
+    // Whether any path is `.mcp.json`, inside a `.claude` folder, or a `.git/config`.
+    static func isToolConfigurationWrite(_ approvalTarget: JobApprovalTarget) -> Bool {
+        guard case .files(let paths) = approvalTarget else { return false }
+        return paths.contains { path in
+            let pathComponents = path.split(separator: "/").map(String.init)
+            return pathComponents.contains(toolConfigurationFolderName)
+                || pathComponents.last == toolConfigurationFileName
+                || Array(pathComponents.suffix(gitConfigurationPathComponents.count)) == gitConfigurationPathComponents
+        }
     }
 
     // Replaces every format (Cf), control (Cc), line separator (Zl) and paragraph
@@ -219,6 +241,8 @@ public struct JobApprovalCardText: Hashable, Sendable {
             return paths
         case .url(let address):
             return [hostLine(for: address), address]
+        case .connectorTool(let connectorName, let toolName):
+            return ["Connector: \(connectorName)", "Tool: \(toolName)"]
         case .unspecified:
             return []
         }

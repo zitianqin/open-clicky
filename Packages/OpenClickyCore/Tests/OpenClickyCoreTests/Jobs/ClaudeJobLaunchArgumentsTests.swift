@@ -121,7 +121,8 @@ struct ClaudeJobLaunchArgumentsTests {
         let workspace = JobWorkspace(folderURL: URL(fileURLWithPath: "/tmp/agent/trip-abcdefgh", isDirectory: true))
         let jobEnvironment = try ClaudeJobLaunchArguments.environment(
             inheritingFrom: ["PATH": "/usr/bin", "HOME": "/Users/someone", "USER": "someone", "LANG": "en_AU.UTF-8", "GITHUB_TOKEN": "secret", "TMPDIR": "/var/folders/x"],
-            workspace: workspace
+            workspace: workspace,
+            hasConnectors: false
         )
         #expect(jobEnvironment == ["PATH": "/usr/bin", "HOME": "/Users/someone", "USER": "someone", "LANG": "en_AU.UTF-8", "TMPDIR": workspace.temporaryFolderURL.path])
     }
@@ -129,7 +130,7 @@ struct ClaudeJobLaunchArgumentsTests {
     // Measured: without USER the CLI reports "Not logged in".
     @Test func missingUserFailsBeforeSpawning() {
         #expect(throws: ClaudeJobLaunchError.missingEnvironmentVariable(name: "USER")) {
-            try ClaudeJobLaunchArguments.environment(inheritingFrom: ["PATH": "/usr/bin", "HOME": "/Users/someone"], workspace: JobWorkspace(folderURL: URL(fileURLWithPath: "/tmp/job")))
+            try ClaudeJobLaunchArguments.environment(inheritingFrom: ["PATH": "/usr/bin", "HOME": "/Users/someone"], workspace: JobWorkspace(folderURL: URL(fileURLWithPath: "/tmp/job")), hasConnectors: false)
         }
     }
 
