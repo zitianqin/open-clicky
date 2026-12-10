@@ -16,7 +16,6 @@ public enum JobCenterEvent: Hashable, Sendable {
     // Stream-only notes from a running job (see `JobSessionUpdate`).
     case activityChanged(JobID, activityLine: String)
     case requestedToolsUnavailable(JobID, toolNames: [String])
-    case toolUsesRefused(JobID, [JobRefusedToolUse])
 }
 
 // What became of a JOB directive.
@@ -284,20 +283,27 @@ public actor JobCenter {
 
     // MARK: Chat
 
-    // The fenced "your jobs" block for the next chat turn's context. Empty while jobs
-    // are unavailable. Throws only if a job can't be encoded as JSON.
-    public func makeRecallBlock() async throws -> JobRecallBlock {
+    // The fenced "your jobs" block for the next chat turn's context, with what a job
+    // started now may do (`newJobAutonomyLevel`, the level the turn's directive will
+    // pass). Empty while jobs are unavailable. Throws only if a job can't be encoded as JSON.
+    public func makeRecallBlock(newJobAutonomyLevel: JobAutonomyLevel) async throws -> JobRecallBlock {
         guard await availabilityAfterLaunchRecovery() == .available else {
-            return try JobRecallBlock(jobRecordsMostRecentFirst: [])
+            return .empty
         }
-        return try JobRecallBlock(jobRecordsMostRecentFirst: await store.recordsMostRecentFirst())
+        return try JobRecallBlock(jobRecordsMostRecentFirst: await store.recordsMostRecentFirst(), newJobAutonomyLevel: newJobAutonomyLevel)
     }
 
     // Carries out a chat reply's JOB directive. `chatAgentKind` is the agent the chat
-    // turn ran on, and `modelIdentifier` the model a new job uses (the chat's saved
-    // choice for Claude Code, empty for the CLI's default). A refusal is logged; the
+    // turn ran on, `modelIdentifier` the model a new job uses (the chat's saved choice
+    // for Claude Code, empty for the CLI's default) and `autonomyLevel` the setting a new
+    // job is created with; a follow-up keeps the job's own. A refusal is logged; the
     // caller speaks its `spokenLine`.
-    public func handle(_ parsedDirective: Result<JobDirective, JobDirectiveRejection>, chatAgentKind: AgentKind, modelIdentifier: String) async -> JobDirectiveOutcome {
+    public func handle(
+        _ parsedDirective: Result<JobDirective, JobDirectiveRejection>,
+        chatAgentKind: AgentKind,
+        modelIdentifier: String,
+        autonomyLevel: JobAutonomyLevel
+    ) async -> JobDirectiveOutcome {
         let route = JobDirectiveRouting.route(
             parsedDirective,
             chatAgentKind: chatAgentKind,
@@ -307,7 +313,7 @@ public actor JobCenter {
         let outcome: JobDirectiveOutcome
         switch route {
         case .startNew(let title, let brief):
-            outcome = await startNewJob(title: title, brief: brief, modelIdentifier: modelIdentifier)
+            outcome = await startNewJob(title: title, brief: brief, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel)
         case .queueFollowUp(let jobID, let followUpText):
             outcome = await queueFollowUp(followUpText, to: jobID)
         case .cancel(let jobID):
@@ -326,7 +332,7 @@ public actor JobCenter {
         return outcome
     }
 
-    private func startNewJob(title: String, brief: String, modelIdentifier: String) async -> JobDirectiveOutcome {
+    private func startNewJob(title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel) async -> JobDirectiveOutcome {
         let jobID = await store.makeNewJobID()
         let workspace: JobWorkspace
         do {
@@ -334,7 +340,7 @@ public actor JobCenter {
         } catch {
             return .refused(.couldNotStartJob(detail: error.description))
         }
-        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, createdAt: .now)
+        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now)
         do {
             try await store.create(newJobRecord)
         } catch {
@@ -568,8 +574,6 @@ public actor JobCenter {
             eventsContinuation.yield(.activityChanged(jobID, activityLine: activityLine))
         case .requestedToolsUnavailable(let toolNames):
             eventsContinuation.yield(.requestedToolsUnavailable(jobID, toolNames: toolNames))
-        case .toolUsesRefused(let refusedToolUses):
-            eventsContinuation.yield(.toolUsesRefused(jobID, refusedToolUses))
         }
     }
 

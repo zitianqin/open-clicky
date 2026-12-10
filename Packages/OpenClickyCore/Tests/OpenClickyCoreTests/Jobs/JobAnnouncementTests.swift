@@ -6,7 +6,7 @@ struct JobAnnouncementTests {
     private let eventDate = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func makeQueuedRecord(title: String = "Trip plan") -> JobRecord {
-        JobRecord(id: JobID(uuid: UUID()), title: title, brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", createdAt: eventDate)
+        JobRecord(id: JobID(uuid: UUID()), title: title, brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: eventDate)
     }
 
     private func approvalRequest(_ requestID: String) -> JobApprovalRequest {
@@ -263,7 +263,7 @@ struct JobAnnouncementQueueTests {
     }
 
     private func runningRecord(_ jobID: JobID) throws -> JobRecord {
-        var jobRecord = JobRecord(id: jobID, title: "Trip plan", brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+        var jobRecord = JobRecord(id: jobID, title: "Trip plan", brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: Date(timeIntervalSince1970: 1_800_000_000))
         try jobRecord.applyLifecycleEvent(.slotGranted, at: jobRecord.createdAt)
         try jobRecord.applyLifecycleEvent(.sessionStarted, at: jobRecord.createdAt)
         return jobRecord

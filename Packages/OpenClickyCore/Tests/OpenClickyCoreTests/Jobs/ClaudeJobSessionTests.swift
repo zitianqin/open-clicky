@@ -10,7 +10,7 @@ struct ClaudeJobSessionTests {
         let jobRecord: JobRecord
         let workspace: JobWorkspace
 
-        static func make() async throws -> Harness {
+        static func make(autonomyLevel: JobAutonomyLevel = .askEachTime) async throws -> Harness {
             let scratchFolderURL = FileManager.default.temporaryDirectory
                 .appending(path: "openclicky-claude-job-session-\(UUID().uuidString)", directoryHint: .isDirectory)
             let storeRootURL = scratchFolderURL.appending(path: "store", directoryHint: .isDirectory)
@@ -18,7 +18,7 @@ struct ClaudeJobSessionTests {
             let store = JobStore(rootDirectoryURL: storeRootURL, agentFolderURL: agentFolderURL)
             let jobID = JobID(uuid: UUID())
             let workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: "Hello file", inAgentFolder: agentFolderURL)
-            let jobRecord = JobRecord(id: jobID, title: "Hello file", brief: "Write hello.", agentKind: .claudeCode, modelIdentifier: "haiku", createdAt: .now)
+            let jobRecord = JobRecord(id: jobID, title: "Hello file", brief: "Write hello.", agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: autonomyLevel, createdAt: .now)
             try await store.create(jobRecord)
             return Harness(scratchFolderURL: scratchFolderURL, storeRootURL: storeRootURL, store: store, jobRecord: jobRecord, workspace: workspace)
         }
@@ -195,6 +195,53 @@ struct ClaudeJobSessionTests {
             toolInput: .object(["file_path": .string("\(workingDirectoryPath)/output/hello.txt"), "content": .string("hi"), "mode": .integer(100)])
         )
         #expect(answerLine == expectedAnswer)
+    }
+
+    // Under deny and carry on the CLI has no approval surface. A request that arrives
+    // anyway is denied at once, never asked (the job never needs the user), and kept as
+    // refused; the turn's result then lists every refusal of the turn.
+    @Test(.timeLimit(.minutes(1)))
+    func strayApprovalRequestUnderDenyAndCarryOnIsDeniedAtOnce() async throws {
+        let harness = try await Harness.make(autonomyLevel: .denyAndCarryOn)
+        defer { harness.remove() }
+        let workingDirectoryPath = harness.reportedWorkingDirectoryPath
+        let refusedFilePath = "\(workingDirectoryPath)/output/hello.txt"
+        let resultListingTheDenial = FakeClaudeJobCLI.successfulResult(spokenSummary: "Done.").replacingOccurrences(
+            of: #""permission_denials":[]"#,
+            with: #""permission_denials":[{"tool_name":"Write","tool_use_id":"toolu_1","tool_input":{"file_path":"\#(refusedFilePath)","content":"hi"}},{"tool_name":"WebSearch","tool_use_id":"toolu_2","tool_input":{"query":"q"}}]"#
+        )
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization()),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.canUseToolRequest(requestID: "approval-1", filePath: refusedFilePath)),
+            #"read -r answer_line; log_line "$answer_line""#,
+            FakeClaudeJobCLI.emit(resultListingTheDenial),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (collector, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        #expect(try fakeCLI.loggedArgument(after: "--permission-prompts") == "none")
+        #expect(!(try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL)).contains("--permission-prompt-tool"))
+        let answerLine = try #require(try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL).dropFirst().first)
+        #expect(answerLine == ClaudeJobControlResponseLine.deny(requestID: "approval-1", message: ClaudeJobSession.autonomousApprovalDenialMessage))
+        let updates = await collector.updates
+        #expect(!updates.contains(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } }))
+        // Kept as refused as soon as it was denied, before the result arrived.
+        #expect(updates.contains { update in
+            guard case .recordChanged(let jobRecord) = update else { return false }
+            return jobRecord.latestTurnRefusals == JobTurnRefusals(refusedActions: [JobRefusedAction(toolName: "Write", target: .files(paths: [refusedFilePath]))])
+        })
+
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
+        #expect(finalRecord.latestFinalMessage?.spokenSummary == "Done.")
+        #expect(finalRecord.latestTurnRefusals == JobTurnRefusals(refusedActions: [
+            JobRefusedAction(toolName: "Write", target: .files(paths: [refusedFilePath])),
+            JobRefusedAction(toolName: "WebSearch", target: .unspecified),
+        ]))
     }
 
     @Test(.timeLimit(.minutes(1)))

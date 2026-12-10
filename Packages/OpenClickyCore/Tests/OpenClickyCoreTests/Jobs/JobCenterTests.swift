@@ -54,7 +54,7 @@ struct JobCenterTests {
                     if availability == .available {
                         hadLoadedRecordsWhenAvailable = hasLoadedRecords
                     }
-                case .recordsFailedToLoad, .activityChanged, .requestedToolsUnavailable, .toolUsesRefused:
+                case .recordsFailedToLoad, .activityChanged, .requestedToolsUnavailable:
                     break
                 }
                 let currentSnapshot = snapshot
@@ -184,8 +184,8 @@ struct JobCenterTests {
         return collector
     }
 
-    private func startJob(titled title: String, on jobCenter: JobCenter) async throws -> JobID {
-        let outcome = await jobCenter.handle(.success(.start(title: title, brief: "Write \(title).")), chatAgentKind: .claudeCode, modelIdentifier: "")
+    private func startJob(titled title: String, autonomyLevel: JobAutonomyLevel = .askEachTime, on jobCenter: JobCenter) async throws -> JobID {
+        let outcome = await jobCenter.handle(.success(.start(title: title, brief: "Write \(title).")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: autonomyLevel)
         guard case .started(let jobID) = outcome else {
             throw UnexpectedDirectiveOutcome(outcome: outcome)
         }
@@ -299,6 +299,34 @@ struct JobCenterTests {
         await jobCenter.shutDown()
     }
 
+    // A job keeps the autonomy level it was started with: a follow-up sent while the
+    // setting says otherwise runs the next turn without an approval surface all the same.
+    @Test(.timeLimit(.minutes(1)))
+    func jobKeepsItsAutonomyLevelAcrossAFollowUp() async throws {
+        let harness = try Harness.make()
+        defer { harness.remove() }
+        let jobCenter = harness.makeJobCenter()
+        let collector = startCollecting(jobCenter)
+        await jobCenter.start()
+
+        let jobID = try await startJob(titled: "Report", autonomyLevel: .denyAndCarryOn, on: jobCenter)
+        await collector.waitUntil { $0.isAnswering(jobID) }
+        #expect(try harness.fakeCLI.loggedArgument(after: "--permission-prompts") == "none")
+        try await jobCenter.cancel(jobID)
+        await collector.waitUntil { $0.lifecycleState(of: jobID) == .finished(outcome: .cancelled) }
+
+        let outcome = await jobCenter.handle(.success(.continueJob(jobID.shortID, followUpText: "Add a summary.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime)
+        #expect(outcome == .followUpQueued(jobID))
+        await collector.waitUntil { snapshot in
+            snapshot.lifecycleState(of: jobID) == .running && snapshot.recordsByJobID[jobID]?.unansweredTurn == nil
+        }
+        #expect(try harness.launchCount() == 2)
+        #expect(try harness.fakeCLI.loggedArgument(after: "--permission-prompts") == "none")
+        #expect(!(try harness.fakeCLI.loggedLines(at: harness.fakeCLI.argumentsLogURL)).contains("--permission-prompt-tool"))
+        #expect(await jobCenter.store.record(for: jobID)?.autonomyLevel == .denyAndCarryOn)
+        await jobCenter.shutDown()
+    }
+
     // Regression: a job cancelled after its agent had answered came back from Resume with
     // no turn to run, and sat queued for good. It now runs again and is told to carry on.
     @Test(.timeLimit(.minutes(1)))
@@ -332,7 +360,7 @@ struct JobCenterTests {
         let harness = try Harness.make()
         defer { harness.remove() }
         let earlierLaunchStore = JobStore(rootDirectoryURL: harness.storeRootURL, agentFolderURL: harness.agentFolderURL)
-        let codexJobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .codex, modelIdentifier: "", createdAt: .now)
+        let codexJobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .codex, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: .now)
         try await earlierLaunchStore.create(codexJobRecord)
 
         let jobCenter = harness.makeJobCenter()
@@ -397,7 +425,7 @@ struct JobCenterTests {
         // Past the trap, so SIGTERM can't end it.
         _ = leftoverCLI.standardOutputReader.availableData
         let earlierLaunchStore = JobStore(rootDirectoryURL: harness.storeRootURL, agentFolderURL: harness.agentFolderURL)
-        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", createdAt: .now)
+        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: .now)
         _ = try JobWorkspaceLayout.createWorkspace(forJobID: jobRecord.id, title: jobRecord.title, inAgentFolder: harness.agentFolderURL)
         try await earlierLaunchStore.create(jobRecord)
         try await earlierLaunchStore.applyLifecycleEvent(.slotGranted, to: jobRecord.id, at: .now)
@@ -411,7 +439,7 @@ struct JobCenterTests {
         let jobCenter = harness.makeJobCenter(leftoverGracePeriod: .milliseconds(300))
         let collector = startCollecting(jobCenter)
         await jobCenter.start()
-        let outcome = await jobCenter.handle(.success(.continueJob(jobRecord.id.shortID, followUpText: "Add a summary.")), chatAgentKind: .claudeCode, modelIdentifier: "")
+        let outcome = await jobCenter.handle(.success(.continueJob(jobRecord.id.shortID, followUpText: "Add a summary.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime)
 
         #expect(outcome == .followUpQueued(jobRecord.id))
         #expect(leftoverCLI.hasExited || SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: leftoverCLI.processIdentifier) == nil)
@@ -436,7 +464,7 @@ struct JobCenterTests {
         let secondJobCenter = harness.makeJobCenter()
         let secondCollector = startCollecting(secondJobCenter)
         await secondJobCenter.start()
-        let outcome = await secondJobCenter.handle(.success(.start(title: "Another", brief: "Write it.")), chatAgentKind: .claudeCode, modelIdentifier: "")
+        let outcome = await secondJobCenter.handle(.success(.start(title: "Another", brief: "Write it.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime)
 
         let expectedReason = JobsUnavailableReason.jobsFolderInUseByAnotherOpenClicky(path: harness.storeRootURL.path)
         #expect(outcome == .refused(.jobsUnavailable(expectedReason)))
@@ -461,13 +489,13 @@ struct JobCenterTests {
 
         let jobCenter = harness.makeJobCenter()
         await jobCenter.start()
-        let outcome = await jobCenter.handle(.success(.start(title: "Report", brief: "Write it.")), chatAgentKind: .claudeCode, modelIdentifier: "")
+        let outcome = await jobCenter.handle(.success(.start(title: "Report", brief: "Write it.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime)
 
         guard case .refused(.jobsUnavailable(.couldNotReadJobsFolder(let path, _))) = outcome else {
             Issue.record("Expected an unreadable jobs folder, got \(outcome)")
             return
         }
         #expect(path == harness.storeRootURL.path)
-        #expect(try await jobCenter.makeRecallBlock().promptText.isEmpty)
+        #expect(try await jobCenter.makeRecallBlock(newJobAutonomyLevel: .denyAndCarryOn).promptText.isEmpty)
     }
 }

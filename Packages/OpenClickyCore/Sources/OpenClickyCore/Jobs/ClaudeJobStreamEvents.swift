@@ -182,36 +182,56 @@ struct ClaudeJobCanUseToolRequest: Sendable, Equatable {
     let description: String?
     let input: JobJSONValue
 
-    // The card's request. The target comes from the tool's input: WebFetch's `url` in
-    // full (query included, since a query can carry data out), `file_path` for the file
-    // tools, `command` for a shell tool (none is enabled for jobs in M1, but a request
-    // for one must still show the command).
+    // The card's request; its target is read from the input (`JobApprovalTarget.ofClaudeToolCall`).
     var approvalRequest: JobApprovalRequest {
-        let target: JobApprovalTarget
-        if ClaudeJobToolName(rawValue: toolName) == .webFetch, let url = input[field: "url"]?.asString {
-            target = .url(url)
-        } else if let filePath = input[field: "file_path"]?.asString {
-            target = .files(paths: [filePath])
-        } else if let commandLine = input[field: "command"]?.asString {
-            target = .command(commandLine: commandLine, workingDirectoryPath: nil)
-        } else {
-            target = .unspecified
-        }
-        return JobApprovalRequest(
+        JobApprovalRequest(
             requestID: requestID,
             toolName: toolName,
             displayName: displayName ?? toolName,
             inputSummary: description ?? "",
             toolInput: input,
-            target: target
+            target: .ofClaudeToolCall(toolName: toolName, toolInput: input)
         )
+    }
+
+    // The request as a refused action, for a request denied without asking.
+    var refusedAction: JobRefusedAction {
+        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: input))
     }
 }
 
-// A tool call the CLI refused during the turn: outside the job folder, or denied by the user.
-public struct JobRefusedToolUse: Sendable, Hashable, Decodable {
-    public let toolName: String
-    public let toolInput: JobJSONValue
+extension JobApprovalTarget {
+    // What a Claude tool call would act on, read from its input, for approval requests and
+    // refused actions alike: WebFetch's `url` in full (query included, since a query can
+    // carry data out), `file_path` for the file tools, `path` for Glob and Grep (refused
+    // without asking when outside the job folder, FINDINGS §10), `command` for a shell
+    // tool (none is enabled for jobs, but a request for one must still show the command).
+    static func ofClaudeToolCall(toolName: String, toolInput: JobJSONValue) -> JobApprovalTarget {
+        if ClaudeJobToolName(rawValue: toolName) == .webFetch, let url = toolInput[field: "url"]?.asString {
+            return .url(url)
+        }
+        if let filePath = toolInput[field: "file_path"]?.asString {
+            return .files(paths: [filePath])
+        }
+        if let searchedPath = toolInput[field: "path"]?.asString {
+            return .files(paths: [searchedPath])
+        }
+        if let commandLine = toolInput[field: "command"]?.asString {
+            return .command(commandLine: commandLine, workingDirectoryPath: nil)
+        }
+        return .unspecified
+    }
+}
+
+// One entry of a turn result's `permission_denials` (FINDINGS §3): a tool call the CLI
+// refused during the turn.
+struct JobRefusedToolUse: Sendable, Hashable, Decodable {
+    let toolName: String
+    let toolInput: JobJSONValue
+
+    var refusedAction: JobRefusedAction {
+        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: toolInput))
+    }
 
     private enum CodingKeys: String, CodingKey {
         case toolName = "tool_name"

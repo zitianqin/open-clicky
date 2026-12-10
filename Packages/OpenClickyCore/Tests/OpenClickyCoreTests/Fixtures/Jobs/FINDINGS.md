@@ -228,6 +228,22 @@ Cancel keeps the interrupt at every stage after the spawn, before init included.
 conversation found" clears `establishedClaudeSessionID` and fails the turn as resumable (`agentConversationNotFound`),
 so the next turn starts a new session with the brief (Claude Code deletes old sessions, so a late follow-up can hit this).
 
+## 13. M3: the job argv with `--permission-prompts none` (deny and carry on)
+Recorded 2026-12-10, Claude Code 2.1.341, `--model haiku`, with the argv `ClaudeJobLaunchArguments` builds for a
+`denyAndCarryOn` job: identical to §10's but `--permission-prompts none` in place of `--permission-prompt-tool stdio`.
+Fixture: `claude-job-deny-and-carry-on` (one turn: WebFetch, WebSearch, then a Write in `output/`).
+- **Nothing reaches the host.** No `control_request` at all. WebFetch and WebSearch were each denied at once: a
+  `system/permission_denied` event (`decision_reason`: "no approval surface in this session; permission request denied
+  automatically"), then an error tool_result telling the model not to retry and to carry on.
+- **The mode and lockdown are unchanged.** `system/init` reports `permissionMode` `acceptEdits` and the same tools as
+  §10; init says nothing about the approval surface. The in-folder Write ran without asking.
+- **`result.permission_denials`** lists both denials with their full `tool_input`; the turn ended `success` with its
+  structured final message (which said what was blocked).
+
+**Design:** `denyAndCarryOn` swaps only the approval flag. The lockdown check stays the same for both levels; since
+init can't show the approval surface, a `can_use_tool` that arrives anyway is denied unasked. The card's refusals come
+from `permission_denials`, read through the same target parsing as approvals.
+
 ## Safety notes from running the probes
 - **Codex `notify` recursion.** Each app-server turn ran the user's own `notify` hook from `~/.codex/config.toml`,
   which chained into the Computer Use client's `turn-ended --previous-notify` and back, about 2,000 processes

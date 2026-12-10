@@ -38,6 +38,7 @@ struct JobStoreTests {
             brief: "Plan three days in Kyoto.",
             agentKind: .claudeCode,
             modelIdentifier: "sonnet",
+            autonomyLevel: .askEachTime,
             createdAt: createdAt ?? creationDate
         )
     }
@@ -96,6 +97,54 @@ struct JobStoreTests {
         let reloadedStore = makeStore(in: temporaryFolderURL)
         #expect(try await reloadedStore.loadRecordsFromDisk().isEmpty)
         #expect(await reloadedStore.record(for: jobRecord.id) == jobRecord)
+    }
+
+    // A record saved before autonomy levels and kept refusals existed has neither field:
+    // it still loads, as a job that asks each time and was refused nothing. A record with
+    // both round-trips without a schema change.
+    @Test func recordsFromBeforeAutonomyLevelsStillLoad() throws {
+        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Trip plan", brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .denyAndCarryOn, createdAt: creationDate)
+        jobRecord.latestTurnRefusals = JobTurnRefusals(refusedActions: [JobRefusedAction(toolName: "WebFetch", target: .url("https://example.com"))])
+        let encodedRecordData = try JSONEncoder().encode(jobRecord)
+        #expect(try JobStore.decodeRecord(from: encodedRecordData) == jobRecord)
+
+        var olderRecordObject = try #require(try JSONSerialization.jsonObject(with: encodedRecordData) as? [String: Any])
+        #expect(olderRecordObject.removeValue(forKey: "autonomyLevel") != nil)
+        #expect(olderRecordObject.removeValue(forKey: "latestTurnRefusals") != nil)
+        let olderRecord = try JobStore.decodeRecord(from: try JSONSerialization.data(withJSONObject: olderRecordObject))
+        #expect(olderRecord.autonomyLevel == .askEachTime)
+        #expect(olderRecord.latestTurnRefusals == .none)
+        #expect(olderRecord.id == jobRecord.id)
+        #expect(olderRecord.schemaVersion == JobRecord.currentSchemaVersion)
+    }
+
+    // The refusals are the latest turn's: a new turn starting clears the last one's.
+    @Test func newTurnClearsTheLastTurnsRefusals() throws {
+        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Trip plan", brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .denyAndCarryOn, createdAt: creationDate)
+        try jobRecord.applyLifecycleEvent(.slotGranted, at: creationDate)
+        try jobRecord.applyLifecycleEvent(.sessionStarted, at: creationDate)
+        jobRecord.latestTurnRefusals = JobTurnRefusals(refusedActions: [JobRefusedAction(toolName: "WebSearch", target: .unspecified)])
+        try jobRecord.applyLifecycleEvent(.turnFinished(.completed), at: creationDate)
+        #expect(jobRecord.latestTurnRefusals.refusedActionCount == 1)
+        try jobRecord.applyLifecycleEvent(.resumeRequested, at: creationDate)
+        #expect(jobRecord.latestTurnRefusals.refusedActionCount == 1)
+        try jobRecord.applyLifecycleEvent(.slotGranted, at: creationDate)
+        #expect(jobRecord.latestTurnRefusals == .none)
+    }
+
+    // Bounded: past the cap only the count grows.
+    @Test func refusalsKeepTheFirstOnesAndTheTrueCount() {
+        let refusedActionCount = JobTurnRefusals.maximumKeptRefusedActionCount + 5
+        let refusedActions = (0..<refusedActionCount).map { refusedActionIndex in
+            JobRefusedAction(toolName: "WebFetch", target: .url("https://example.com/\(refusedActionIndex)"))
+        }
+        var appendedRefusals = JobTurnRefusals.none
+        refusedActions.forEach { appendedRefusals.append($0) }
+        let turnRefusals = JobTurnRefusals(refusedActions: refusedActions)
+        #expect(appendedRefusals == turnRefusals)
+        #expect(turnRefusals.keptRefusedActions == Array(refusedActions.prefix(JobTurnRefusals.maximumKeptRefusedActionCount)))
+        #expect(turnRefusals.refusedActionCount == refusedActionCount)
+        #expect(turnRefusals.hiddenRefusedActionCount == 5)
     }
 
     @Test func illegalTransitionsAreTypedAndChangeNothing() async throws {
@@ -616,7 +665,7 @@ struct JobStoreTests {
             .appending(path: workspace.folderURL.lastPathComponent.uppercased(), directoryHint: .isDirectory)
             .appending(path: "store", directoryHint: .isDirectory)
         let store = JobStore(rootDirectoryURL: storeRootURL, agentFolderURL: agentFolderURL(in: temporaryFolderURL))
-        try await store.create(JobRecord(id: jobID, title: "Trip plan", brief: "b", agentKind: .claudeCode, modelIdentifier: "sonnet", createdAt: creationDate))
+        try await store.create(JobRecord(id: jobID, title: "Trip plan", brief: "b", agentKind: .claudeCode, modelIdentifier: "sonnet", autonomyLevel: .askEachTime, createdAt: creationDate))
 
         await #expect(throws: JobStoreError.storeFolderInsideWorkspace(workspacePath: workspace.folderURL.path)) {
             try await store.workspace(for: jobID)

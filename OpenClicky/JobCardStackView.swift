@@ -78,6 +78,7 @@ struct JobCardView: View {
 
     @State private var isBriefExpanded = false
     @State private var isDetailsExpanded = false
+    @State private var isRefusalsExpanded = false
     /// Resume on a job that was interrupted while its agent was starting
     /// first shows a warning and "Resume anyway".
     @State private var isResumeWarningShown = false
@@ -99,6 +100,10 @@ struct JobCardView: View {
             }
 
             statusContent
+
+            if let refusals = presentation.refusals {
+                refusalsDisclosure(refusals: refusals)
+            }
 
             ForEach(turnNoteLines, id: \.self) { turnNoteLine in
                 Text(turnNoteLine)
@@ -236,9 +241,6 @@ struct JobCardView: View {
         if !jobCardContent.turnNotes.unavailableToolNames.isEmpty {
             turnNoteLines.append("Unavailable: \(jobCardContent.turnNotes.unavailableToolNames.joined(separator: ", "))")
         }
-        if !jobCardContent.turnNotes.refusedToolNames.isEmpty {
-            turnNoteLines.append("Refused: \(jobCardContent.turnNotes.refusedToolNames.joined(separator: ", "))")
-        }
         return turnNoteLines
     }
 
@@ -367,6 +369,62 @@ struct JobCardView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Refusals
+
+    /// What the latest turn was refused (outside the job folder, denied by
+    /// the user, or denied unasked under "Deny and carry on"), in any state:
+    /// the count, then each action and its target, escaped by the package so
+    /// a hidden character can't fake a host or path. Its own disclosure
+    /// rather than inside Details, since a failed, stopped or running card
+    /// has no Details.
+    private func refusalsDisclosure(refusals: JobCardRefusals) -> some View {
+        let refusedActionCountText = refusals.refusedActionCount == 1 ? "1 action" : "\(refusals.refusedActionCount) actions"
+        return VStack(alignment: .leading, spacing: 4) {
+            JobCardTextButton(
+                title: isRefusalsExpanded ? "Hide refused" : "Refused \(refusals.refusedActionCount)",
+                accessibilityLabel: isRefusalsExpanded
+                    ? "Hide the refused actions of \(presentation.title)"
+                    : "Show the \(refusedActionCountText) refused for \(presentation.title)"
+            ) {
+                isRefusalsExpanded.toggle()
+            }
+            if isRefusalsExpanded {
+                JobCardCappedScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("The job wasn't allowed to do these, so they weren't done.")
+                            .font(.system(size: 11))
+                            .foregroundColor(DS.Colors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(Array(refusals.refusedActionTexts.enumerated()), id: \.offset) { _, refusedActionText in
+                            refusedActionRow(refusedActionText: refusedActionText)
+                        }
+                        if refusals.hiddenRefusedActionCount > 0 {
+                            Text("and \(refusals.hiddenRefusedActionCount) more")
+                                .font(.system(size: 10))
+                                .foregroundColor(DS.Colors.textTertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func refusedActionRow(refusedActionText: JobRefusedActionCardText) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(refusedActionText.toolName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(DS.Colors.textPrimary)
+            ForEach(Array(refusedActionText.targetLines.enumerated()), id: \.offset) { _, targetLine in
+                Text(targetLine)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(DS.Colors.textSecondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func outputFileRow(reportedPath: String) -> some View {

@@ -25,6 +25,9 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     // The user's follow-up while it waits or runs. A follow-up can be queued by the chat
     // agent alone (its directive names the job), so the card shows what was sent.
     public let followUpMessage: String?
+    // What the latest turn was refused, shown in any state so the user sees what the job
+    // couldn't do. Nil when nothing was.
+    public let refusals: JobCardRefusals?
     // When the job last changed state, for a relative time ("2 min ago").
     public let lifecycleStateChangedAt: Date
     public let isDismissed: Bool
@@ -39,6 +42,7 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
         lifecycleStateChangedAt = jobRecord.updatedAt
         isDismissed = jobRecord.isDismissed
         followUpMessage = Self.followUpMessage(waitingOrRunningIn: jobRecord)
+        refusals = JobCardRefusals(turnRefusals: jobRecord.latestTurnRefusals)
 
         let workingActions: [JobCardAction] = [.cancel, .dismiss]
         switch jobRecord.lifecycleState {
@@ -203,7 +207,7 @@ public struct JobApprovalCardText: Hashable, Sendable {
         return shownText
     }
 
-    private static func unescapedTargetLines(for approvalTarget: JobApprovalTarget) -> [String] {
+    static func unescapedTargetLines(for approvalTarget: JobApprovalTarget) -> [String] {
         switch approvalTarget {
         case .command(let commandLine, let workingDirectoryPath):
             return [commandLine] + (workingDirectoryPath.map { ["in \($0)"] } ?? [])
@@ -286,6 +290,41 @@ public struct JobApprovalCardText: Hashable, Sendable {
             return String(decoding: try rawInputEncoder.encode(toolInput), as: UTF8.self)
         } catch {
             return "Couldn't show the input: \(error.localizedDescription)"
+        }
+    }
+}
+
+// A card's "Refused" section: how many actions the latest turn was refused, and each kept
+// one as the card shows it.
+public struct JobCardRefusals: Hashable, Sendable {
+    public let refusedActionCount: Int
+    public let refusedActionTexts: [JobRefusedActionCardText]
+    // Refused past the kept ones (`JobTurnRefusals.maximumKeptRefusedActionCount`).
+    public let hiddenRefusedActionCount: Int
+
+    // Nil when the turn was refused nothing.
+    init?(turnRefusals: JobTurnRefusals) {
+        guard turnRefusals.refusedActionCount > 0 else { return nil }
+        refusedActionCount = turnRefusals.refusedActionCount
+        refusedActionTexts = turnRefusals.keptRefusedActions.map(JobRefusedActionCardText.init(refusedAction:))
+        hiddenRefusedActionCount = turnRefusals.hiddenRefusedActionCount
+    }
+}
+
+// A refused action's text as the card shows it, escaped like an approval request's
+// (`JobApprovalCardText`): the target came from the agent, which may be repeating a web
+// page, so hidden characters can't make it read as another host or path.
+public struct JobRefusedActionCardText: Hashable, Sendable {
+    public let toolName: String
+    // For an address, its host (or that it has none the card can read) above the full
+    // address; for files, each path; for a command, the command. Empty when the CLI names
+    // no target (WebSearch).
+    public let targetLines: [String]
+
+    public init(refusedAction: JobRefusedAction) {
+        toolName = JobApprovalCardText.showingInvisibleScalars(in: refusedAction.toolName)
+        targetLines = JobApprovalCardText.unescapedTargetLines(for: refusedAction.target).map { targetLine in
+            JobApprovalCardText.showingInvisibleScalars(in: targetLine)
         }
     }
 }

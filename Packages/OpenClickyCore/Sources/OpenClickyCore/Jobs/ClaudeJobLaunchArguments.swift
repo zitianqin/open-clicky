@@ -83,13 +83,28 @@ enum ClaudeJobLaunchError: Error, Hashable, Sendable, CustomStringConvertible {
 // 2.1.340 in stage 0 (Tests/OpenClickyCoreTests/Fixtures/Jobs/FINDINGS.md).
 enum ClaudeJobLaunchArguments {
     // In-folder edits run without asking; `--restricted` refuses anything outside the
-    // folder outright (FINDINGS §2). What is left (WebFetch, WebSearch) asks the host
-    // on every call: nothing is pre-allowed, and no answer covers a later call.
+    // folder outright (FINDINGS §2). What is left (WebFetch, WebSearch) needs an answer on
+    // every call: nothing is pre-allowed, and no answer covers a later call. The same for
+    // every autonomy level, so no level runs with more allowed by itself than another;
+    // `system/init` must report it (`ClaudeJobSession`'s lockdown check).
     static let permissionMode = "acceptEdits"
 
-    // The hidden flag that routes permission prompts to the host as `can_use_tool`
-    // control requests; `--permission-prompts host` alone sends nothing (FINDINGS §3).
-    static let permissionPromptToolValue = "stdio"
+    // How the requests `permissionMode` leaves are answered, per autonomy level. Only
+    // these flags differ between levels.
+    // - askEachTime: the hidden flag that routes them to the host as `can_use_tool`
+    //   control requests, which the card asks the user about; `--permission-prompts host`
+    //   alone sends nothing (FINDINGS §3).
+    // - denyAndCarryOn: no approval surface, so the CLI denies each request at once, tells
+    //   the model to carry on without it, and lists it in `result.permission_denials`
+    //   (FINDINGS §3, §13). No stdio permission tool, so nothing reaches the host.
+    static func permissionPromptArguments(for autonomyLevel: JobAutonomyLevel) -> [String] {
+        switch autonomyLevel {
+        case .askEachTime:
+            return ["--permission-prompt-tool", "stdio"]
+        case .denyAndCarryOn:
+            return ["--permission-prompts", "none"]
+        }
+    }
 
     // The only variables passed on. USER is needed for the keychain lookup, or the CLI
     // reports "Not logged in" (FINDINGS, probe layout). Nothing else from the user's
@@ -111,7 +126,7 @@ enum ClaudeJobLaunchArguments {
         return ClaudeLockdownArguments.arguments + [
             "--tools", ClaudeJobToolName.requestedTools.map(\.rawValue).joined(separator: ","),
             "--permission-mode", permissionMode,
-            "--permission-prompt-tool", permissionPromptToolValue,
+        ] + permissionPromptArguments(for: jobRecord.autonomyLevel) + [
             // Passed again on every turn: it holds every turn and after a resume (FINDINGS §5).
             "--json-schema", finalMessageSchemaJSON,
             "--append-system-prompt", jobInstructions,

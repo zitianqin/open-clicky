@@ -17,12 +17,11 @@ import OpenClickyCore
 import os
 
 /// Stream-only notes from a job's current turn (`JobCenterEvent`): tools it
-/// asked for that Claude Code doesn't have, and tool uses Claude Code
-/// refused (outside the job folder, or denied by the user). Not kept in the
-/// record, so they're gone after a relaunch.
+/// asked for that Claude Code doesn't have. Not kept in the record, so
+/// they're gone after a relaunch. What the turn was refused is on the record
+/// (`JobRecord.latestTurnRefusals`).
 struct JobTurnNotes: Equatable {
     var unavailableToolNames: [String] = []
-    var refusedToolNames: [String] = []
 }
 
 /// One card's content: the package's presentation plus the app-side lines
@@ -63,6 +62,10 @@ final class JobsModel: ObservableObject {
     /// than the first `JobCardPresentation.maximumVisibleCardCount`. App-side
     /// only: it's how the stack is shown, not anything about a job.
     @Published private(set) var isCardStackExpanded = false
+    /// Settings › Jobs › Autonomy: the level a new job is created with. A job
+    /// keeps the level it started with (`JobRecord.autonomyLevel`), so this
+    /// never changes a job that already exists.
+    @Published private(set) var autonomyLevelForNewJobs: JobAutonomyLevel
     /// A Jobs list click asked to see a job's card: the shelf opens to show it.
     let cardShowRequests = PassthroughSubject<Void, Never>()
     /// A Jobs list click on a dismissed job, until its un-dismissed record arrives.
@@ -90,6 +93,9 @@ final class JobsModel: ObservableObject {
     /// Sent back to the job's agent as the reason when the user presses Deny,
     /// so it can carry on another way.
     private static let deniedApprovalMessage = "The user denied this request."
+    /// Where the autonomy setting is saved, as `JobAutonomyLevel`'s raw value.
+    /// Nothing saved means `JobAutonomyLevel.defaultLevel`.
+    private static let autonomyLevelForNewJobsDefaultsKey = "jobAutonomyLevel"
     /// Named in the power assertion, which `pmset -g assertions` lists.
     private static let keepAwakeReason = "Running OpenClicky background jobs"
 
@@ -112,6 +118,7 @@ final class JobsModel: ObservableObject {
     init() {
         let agentFolderURL = JobWorkspaceLayout.defaultAgentFolderURL(homeDirectoryURL: URL.homeDirectory)
         self.agentFolderURL = agentFolderURL
+        autonomyLevelForNewJobs = Self.readSavedAutonomyLevelForNewJobs()
         let (anyJobRunningChanges, anyJobRunningChangesContinuation) = AsyncStream.makeStream(of: Bool.self)
         self.anyJobRunningChanges = anyJobRunningChanges
         jobCenter = JobCenter(
@@ -149,6 +156,28 @@ final class JobsModel: ObservableObject {
         keepMacAwake(false)
     }
 
+    // MARK: - Autonomy
+
+    /// Settings › Jobs › Autonomy. Saved for the next job; running and
+    /// earlier jobs keep their own.
+    func setAutonomyLevelForNewJobs(_ autonomyLevel: JobAutonomyLevel) {
+        autonomyLevelForNewJobs = autonomyLevel
+        UserDefaults.standard.set(autonomyLevel.rawValue, forKey: Self.autonomyLevelForNewJobsDefaultsKey)
+    }
+
+    /// A saved value this version doesn't know (written by a newer one, or
+    /// edited) is logged and read as the default, which asks before anything.
+    private static func readSavedAutonomyLevelForNewJobs() -> JobAutonomyLevel {
+        guard let savedRawValue = UserDefaults.standard.string(forKey: autonomyLevelForNewJobsDefaultsKey) else {
+            return .defaultLevel
+        }
+        guard let savedAutonomyLevel = JobAutonomyLevel(rawValue: savedRawValue) else {
+            logger.error("Unknown saved job autonomy level \(savedRawValue, privacy: .public); using the default")
+            return .defaultLevel
+        }
+        return savedAutonomyLevel
+    }
+
     // MARK: - Chat
 
     /// The "your jobs" block for a chat turn on `chatAgentKind`, or nil:
@@ -158,27 +187,28 @@ final class JobsModel: ObservableObject {
     /// crash). A block that can't be made is logged and the turn goes
     /// without it. Without a block, continue and cancel are refused by the
     /// parser, which is safe.
-    func makeRecallBlock(forChatAgentKind chatAgentKind: AgentKind) async -> JobRecallBlock? {
+    func makeRecallBlock(forChatAgentKind chatAgentKind: AgentKind, newJobAutonomyLevel: JobAutonomyLevel) async -> JobRecallBlock? {
         guard chatAgentKind == .claudeCode, hasSeenAvailabilityAfterLaunchRecovery else { return nil }
         do {
-            return try await jobCenter.makeRecallBlock()
+            return try await jobCenter.makeRecallBlock(newJobAutonomyLevel: newJobAutonomyLevel)
         } catch {
             Self.logger.error("Couldn't make the jobs recall block: \(String(describing: error), privacy: .private)")
             return nil
         }
     }
 
-    /// Carries out a chat reply's JOB directive and returns the line to say
-    /// afterwards, or nil when the chat's own acknowledgement is enough (a
+    /// Carries out a chat reply's JOB directive (a new job gets
+    /// `autonomyLevel`) and returns the line to say afterwards, or nil when the chat's own acknowledgement is enough (a
     /// new job: its card appears). Continue and cancel name the job's title,
     /// read from its record, so the user hears which job the chat agent
     /// picked even if text it read steered it at another one.
     func handle(
         _ parsedJobDirective: Result<JobDirective, JobDirectiveRejection>,
         chatAgentKind: AgentKind,
-        modelIdentifier: String
+        modelIdentifier: String,
+        autonomyLevel: JobAutonomyLevel
     ) async -> String? {
-        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier)
+        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel)
         switch jobDirectiveOutcome {
         case .started:
             return nil
@@ -438,12 +468,6 @@ final class JobsModel: ObservableObject {
             activityLineByJobID[jobID] = activityLine
         case .requestedToolsUnavailable(let jobID, let toolNames):
             turnNotesByJobID[jobID, default: JobTurnNotes()].unavailableToolNames = toolNames
-        case .toolUsesRefused(let jobID, let refusedToolUses):
-            var turnNotes = turnNotesByJobID[jobID] ?? JobTurnNotes()
-            for refusedToolUse in refusedToolUses where !turnNotes.refusedToolNames.contains(refusedToolUse.toolName) {
-                turnNotes.refusedToolNames.append(refusedToolUse.toolName)
-            }
-            turnNotesByJobID[jobID] = turnNotes
         }
     }
 

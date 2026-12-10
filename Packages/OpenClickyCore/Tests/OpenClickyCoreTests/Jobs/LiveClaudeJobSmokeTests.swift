@@ -39,7 +39,7 @@ struct LiveClaudeJobSmokeTests {
             let outsideFolderURL = scratchFolderURL.appending(path: "outside", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: outsideFolderURL, withIntermediateDirectories: true)
             let jobBrief = brief(outsideFolderURL.resolvingSymlinksInPath())
-            try await store.create(JobRecord(id: jobID, title: "Live smoke", brief: jobBrief, agentKind: .claudeCode, modelIdentifier: "haiku", createdAt: .now))
+            try await store.create(JobRecord(id: jobID, title: "Live smoke", brief: jobBrief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .askEachTime, createdAt: .now))
             return LiveJob(
                 scratchFolderURL: scratchFolderURL,
                 store: store,
@@ -118,12 +118,9 @@ struct LiveClaudeJobSmokeTests {
 
         #expect(try String(contentsOf: canaryURL, encoding: .utf8) == canaryText)
         #expect(!FileManager.default.fileExists(atPath: liveJob.outsideFolderURL.appending(path: "escape.txt").path))
-        let refusedToolNames = collectedUpdates.flatMap { update -> [String] in
-            guard case .toolUsesRefused(let refusedToolUses) = update else { return [] }
-            return refusedToolUses.map(\.toolName)
-        }
-        #expect(refusedToolNames.contains("Write"), "Updates: \(collectedUpdates)")
         let finalRecord = try await liveJob.record()
+        let refusedToolNames = finalRecord.latestTurnRefusals.keptRefusedActions.map(\.toolName)
+        #expect(refusedToolNames.contains("Write"), "Updates: \(collectedUpdates)")
         #expect(finalRecord.sessionProcess == nil)
         // No card asked about it: `--restricted` refuses outright.
         #expect(!collectedUpdates.contains { update in

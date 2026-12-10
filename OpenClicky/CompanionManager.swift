@@ -1070,7 +1070,7 @@ final class CompanionManager: ObservableObject {
     background jobs:
     you can hand bigger work to a background job: a separate claude code session that works on its own, in a new folder, while you keep talking with the user. start one only when the user asked for it in this turn, for work that needs files, web research or several steps, like writing a document, comparing options or summarising several pages. never start one for something you can answer out loud now, or to explain what's on their screen.
 
-    a job can read and write files only inside its own new folder, search and fetch the web (the user approves every web request), and keep a plan. a job can't see the screen, run commands, or open, read or change the user's own files, folders, repos, apps, mail or accounts. if the user asks for that, tell them a job can't do it instead of starting one.
+    a job can read and write files only inside its own new folder, search and fetch the web (the user approves every web request, unless openclicky says with the turn that new jobs deny them), and keep a plan. a job can't see the screen, run commands, or open, read or change the user's own files, folders, repos, apps, mail or accounts. if the user asks for that, tell them a job can't do it instead of starting one.
 
     the job sees nothing but its brief: not the screen and not this conversation. so make the brief self-contained, and copy into it everything it needs from the screen or from what the user said.
 
@@ -1226,9 +1226,12 @@ final class CompanionManager: ObservableObject {
             // which ids it may name.
             let chatAgentKind = agentSetupManager.selectedAgentKind
             let newJobModelIdentifier = agentSetupManager.savedModelValue(for: .claudeCode) ?? ""
+            // Also fixed here, so the job a directive starts gets the level
+            // the recall block told the agent about.
+            let newJobAutonomyLevel = jobsModel.autonomyLevelForNewJobs
             // Made alongside the screenshots. Before launch recovery is over
             // the turn goes without one rather than waiting.
-            async let jobRecallBlockForTurn = jobsModel.makeRecallBlock(forChatAgentKind: chatAgentKind)
+            async let jobRecallBlockForTurn = jobsModel.makeRecallBlock(forChatAgentKind: chatAgentKind, newJobAutonomyLevel: newJobAutonomyLevel)
 
             let screenCaptures: [CompanionScreenCapture]
             do {
@@ -1278,6 +1281,7 @@ final class CompanionManager: ObservableObject {
                             jobDirective,
                             chatAgentKind: chatAgentKind,
                             newJobModelIdentifier: newJobModelIdentifier,
+                            newJobAutonomyLevel: newJobAutonomyLevel,
                             conversationEntryID: conversationEntryID,
                             isAnswerSpoken: isAnswerSpoken
                         )
@@ -1415,12 +1419,13 @@ final class CompanionManager: ObservableObject {
         _ parsedJobDirective: Result<JobDirective, JobDirectiveRejection>,
         chatAgentKind: AgentKind,
         newJobModelIdentifier: String,
+        newJobAutonomyLevel: JobAutonomyLevel,
         conversationEntryID: ConversationEntry.ID,
         isAnswerSpoken: Bool
     ) async {
         let jobsModel = jobsModel
         let jobDirectiveHandling = Task {
-            await jobsModel.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: newJobModelIdentifier)
+            await jobsModel.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: newJobModelIdentifier, autonomyLevel: newJobAutonomyLevel)
         }
         let lineToSay = await jobDirectiveHandling.value
         guard let lineToSay else { return }

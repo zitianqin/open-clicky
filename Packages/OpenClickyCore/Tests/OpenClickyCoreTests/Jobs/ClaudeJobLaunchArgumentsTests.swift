@@ -9,6 +9,7 @@ struct ClaudeJobLaunchArgumentsTests {
         brief: "Plan three days in Kyoto.",
         agentKind: .claudeCode,
         modelIdentifier: "haiku",
+        autonomyLevel: .askEachTime,
         createdAt: Date(timeIntervalSince1970: 1_800_000_000)
     )
 
@@ -76,7 +77,7 @@ struct ClaudeJobLaunchArgumentsTests {
     }
 
     @Test func emptyModelLeavesTheChoiceToTheCLI() {
-        let defaultModelRecord = JobRecord(id: jobRecord.id, title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", createdAt: .now)
+        let defaultModelRecord = JobRecord(id: jobRecord.id, title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: .now)
         #expect(!ClaudeJobLaunchArguments.arguments(for: defaultModelRecord, sessionChoice: .startNewSession(sessionID: "s")).contains("--model"))
     }
 
@@ -127,5 +128,38 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(Set(schemaProperties.keys) == Set(finalMessageFields.keys))
         #expect(Set(requiredFieldNames.compactMap(\.stringValue)) == Set(finalMessageFields.keys))
         #expect(schema["additionalProperties"] == .bool(false))
+    }
+
+    // The two autonomy levels differ only in how requests are answered: the same mode,
+    // tools, lockdown and prompt otherwise, so neither starts with more allowed than the
+    // other, and neither ever bypasses permissions.
+    @Test func autonomyLevelsDifferOnlyInWhoAnswersRequests() {
+        let denyingJobRecord = JobRecord(id: jobRecord.id, title: jobRecord.title, brief: jobRecord.brief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .denyAndCarryOn, createdAt: jobRecord.createdAt)
+        let askingArguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"))
+        let denyingArguments = ClaudeJobLaunchArguments.arguments(for: denyingJobRecord, sessionChoice: .startNewSession(sessionID: "s"))
+
+        #expect(value(of: "--permission-prompt-tool", in: askingArguments) == "stdio")
+        #expect(!askingArguments.contains("--permission-prompts"))
+        #expect(value(of: "--permission-prompts", in: denyingArguments) == "none")
+        #expect(!denyingArguments.contains("--permission-prompt-tool"))
+
+        let askingArgumentsWithoutPromptFlags = askingArguments.filter { !["--permission-prompt-tool", "stdio"].contains($0) }
+        let denyingArgumentsWithoutPromptFlags = denyingArguments.filter { !["--permission-prompts", "none"].contains($0) }
+        #expect(askingArgumentsWithoutPromptFlags == denyingArgumentsWithoutPromptFlags)
+        for arguments in [askingArguments, denyingArguments] {
+            #expect(value(of: "--permission-mode", in: arguments) == "acceptEdits")
+            #expect(!arguments.contains { $0.localizedCaseInsensitiveContains("bypass") || $0.localizedCaseInsensitiveContains("dangerously") })
+        }
+    }
+
+    // The deny-and-carry-on command line is the one recorded against the real CLI
+    // (FINDINGS §13), apart from the executable's path.
+    @Test func denyAndCarryOnArgumentsAreTheRecordedOnes() throws {
+        let recordedArgumentsData = try Data(contentsOf: FixtureTranscript.fixtureURL("Jobs/claude-job-deny-and-carry-on.argv.json"))
+        let recordedArguments = try JSONDecoder().decode([String].self, from: recordedArgumentsData)
+        let recordedSessionID = try #require(value(of: "--session-id", in: recordedArguments))
+        let denyingJobRecord = JobRecord(id: jobRecord.id, title: jobRecord.title, brief: jobRecord.brief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .denyAndCarryOn, createdAt: jobRecord.createdAt)
+        let arguments = ClaudeJobLaunchArguments.arguments(for: denyingJobRecord, sessionChoice: .startNewSession(sessionID: recordedSessionID))
+        #expect(Array(recordedArguments.dropFirst()) == arguments)
     }
 }

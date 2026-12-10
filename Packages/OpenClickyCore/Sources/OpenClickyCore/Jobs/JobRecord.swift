@@ -60,6 +60,74 @@ public struct JobFinalMessage: Codable, Hashable, Sendable {
     }
 }
 
+// How a job treats what its agent must ask the user for: WebFetch, WebSearch and
+// anything else its permission mode doesn't allow by itself. Snapshotted onto the record
+// when the job is created (`JobRecord.autonomyLevel`), so changing the setting never
+// changes a job that already exists, its follow-ups or its resumes. The levels differ
+// only in who answers a request: both run with the same permission mode, tools and
+// `--restricted` lockdown (`ClaudeJobLaunchArguments`), and neither maps to Claude's
+// bypassPermissions or Codex's danger-full-access. Claude jobs only for now: Codex jobs
+// don't exist yet.
+public enum JobAutonomyLevel: String, Codable, Hashable, Sendable, CaseIterable {
+    // Every request puts the job in needs-you until the user clicks Allow once or Deny.
+    case askEachTime
+    // Every request is refused at once, nobody is asked, and the job carries on without
+    // it. The card lists what was refused (`JobRecord.latestTurnRefusals`).
+    case denyAndCarryOn
+
+    // What a new job gets until the user picks a level, and what a record saved before
+    // levels existed reads as: the behaviour those jobs ran with.
+    public static let defaultLevel: JobAutonomyLevel = .askEachTime
+}
+
+// A tool call the job's CLI refused during a turn: outside the job folder
+// (`--restricted`), denied by the user, or denied at once under `denyAndCarryOn`. Kept as
+// the tool and what it would have acted on, read the way approval requests are
+// (`JobApprovalTarget.ofClaudeToolCall`), never the whole input: a refused Write carries
+// the file's contents.
+public struct JobRefusedAction: Codable, Hashable, Sendable {
+    public let toolName: String
+    public let target: JobApprovalTarget
+
+    public init(toolName: String, target: JobApprovalTarget) {
+        self.toolName = toolName
+        self.target = target
+    }
+}
+
+// What the job's latest turn was refused, in the order it happened (Claude's
+// `result.permission_denials`, FINDINGS §3). Bounded: an agent that keeps retrying a
+// refused call can't grow the record or the card without limit; the count stays true.
+public struct JobTurnRefusals: Codable, Hashable, Sendable {
+    // Enough to show everything a turn was kept from doing in any ordinary job (a few
+    // fetches or searches); past it the card says how many more there were.
+    public static let maximumKeptRefusedActionCount = 20
+
+    // The first `maximumKeptRefusedActionCount` refused actions.
+    public private(set) var keptRefusedActions: [JobRefusedAction]
+    // Every refused action of the turn, kept or not.
+    public private(set) var refusedActionCount: Int
+
+    public static let none = JobTurnRefusals(refusedActions: [])
+
+    public init(refusedActions: [JobRefusedAction]) {
+        keptRefusedActions = Array(refusedActions.prefix(Self.maximumKeptRefusedActionCount))
+        refusedActionCount = refusedActions.count
+    }
+
+    // Refused actions past the kept ones. Never negative, even for an edited record.
+    public var hiddenRefusedActionCount: Int {
+        max(0, refusedActionCount - keptRefusedActions.count)
+    }
+
+    mutating func append(_ refusedAction: JobRefusedAction) {
+        if keptRefusedActions.count < Self.maximumKeptRefusedActionCount {
+            keptRefusedActions.append(refusedAction)
+        }
+        refusedActionCount += 1
+    }
+}
+
 // A running CLI process, identified well enough to survive an OpenClicky crash: a
 // process id alone can be reused by an unrelated process, so the kernel's start time
 // is stored with it. Microseconds since 1970, as the kernel reports it, so the value
@@ -109,6 +177,11 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public let agentKind: JobAgentKind
     // The model value passed to the CLI.
     public let modelIdentifier: String
+    // The autonomy setting when the job was created. Every turn of the job uses it, so a
+    // follow-up or a resume can do neither more nor less than the job was started with
+    // and the card has shown. Read as `askEachTime` from a record saved before levels
+    // existed.
+    public let autonomyLevel: JobAutonomyLevel
     public private(set) var lifecycleState: JobLifecycleState
     public let createdAt: Date
     public private(set) var updatedAt: Date
@@ -148,6 +221,10 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public var planSteps: [JobPlanStep]
     public var latestFinalMessage: JobFinalMessage?
     public var usage: JobUsage?
+    // What the latest turn was refused. Cleared when a new turn starts (the slot grant),
+    // set from the turn's result; under `denyAndCarryOn` a stray approval request adds to
+    // it as it is denied. Empty when it's missing from an older record.
+    public internal(set) var latestTurnRefusals: JobTurnRefusals
     // Set by Dismiss (allowed in any state): the card stack hides the job. Cleared when
     // the job needs the user again: it asks for an approval, finishes, or is queued again
     // (a Resume or follow-up). See `setLifecycleState`.
@@ -159,6 +236,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         brief: String,
         agentKind: JobAgentKind,
         modelIdentifier: String,
+        autonomyLevel: JobAutonomyLevel,
         createdAt: Date
     ) {
         schemaVersion = Self.currentSchemaVersion
@@ -167,6 +245,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.brief = brief
         self.agentKind = agentKind
         self.modelIdentifier = modelIdentifier
+        self.autonomyLevel = autonomyLevel
         lifecycleState = .queued
         self.createdAt = createdAt
         updatedAt = createdAt
@@ -179,6 +258,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         planSteps = []
         latestFinalMessage = nil
         usage = nil
+        latestTurnRefusals = .none
         isDismissed = false
     }
 
@@ -252,6 +332,10 @@ public struct JobRecord: Codable, Hashable, Sendable {
         case .starting, .running, .cancelling:
             break
         }
+        // A new turn starts: the last turn's refusals are over, as the activity line is.
+        if previousLifecycleState == .queued, newLifecycleState == .starting {
+            latestTurnRefusals = .none
+        }
         if previousLifecycleState == .queued, newLifecycleState != .queued, let leavingTurn = pendingTurn {
             unansweredTurn = leavingTurn
             turnInProgress = leavingTurn
@@ -267,5 +351,37 @@ public struct JobRecord: Codable, Hashable, Sendable {
             pendingTurn = nil
         }
         updatedAt = changeDate
+    }
+}
+
+// Decoding by hand only so that fields added after schema version 1 shipped decode with
+// a default when an older record lacks them (see `currentSchemaVersion`): no version
+// bump, and existing records keep loading. Encoding stays synthesized.
+extension JobRecord {
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        id = try container.decode(JobID.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        brief = try container.decode(String.self, forKey: .brief)
+        agentKind = try container.decode(JobAgentKind.self, forKey: .agentKind)
+        modelIdentifier = try container.decode(String.self, forKey: .modelIdentifier)
+        // Added with the autonomy setting. Records from before it ran every job asking.
+        autonomyLevel = try container.decodeIfPresent(JobAutonomyLevel.self, forKey: .autonomyLevel) ?? .askEachTime
+        lifecycleState = try container.decode(JobLifecycleState.self, forKey: .lifecycleState)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        codexThreadID = try container.decodeIfPresent(String.self, forKey: .codexThreadID)
+        establishedClaudeSessionID = try container.decodeIfPresent(String.self, forKey: .establishedClaudeSessionID)
+        sessionProcess = try container.decodeIfPresent(JobSessionProcess.self, forKey: .sessionProcess)
+        pendingTurn = try container.decodeIfPresent(JobTurn.self, forKey: .pendingTurn)
+        unansweredTurn = try container.decodeIfPresent(JobTurn.self, forKey: .unansweredTurn)
+        turnInProgress = try container.decodeIfPresent(JobTurn.self, forKey: .turnInProgress)
+        planSteps = try container.decode([JobPlanStep].self, forKey: .planSteps)
+        latestFinalMessage = try container.decodeIfPresent(JobFinalMessage.self, forKey: .latestFinalMessage)
+        usage = try container.decodeIfPresent(JobUsage.self, forKey: .usage)
+        // Added with the autonomy setting; before it, refusals weren't kept.
+        latestTurnRefusals = try container.decodeIfPresent(JobTurnRefusals.self, forKey: .latestTurnRefusals) ?? .none
+        isDismissed = try container.decode(Bool.self, forKey: .isDismissed)
     }
 }

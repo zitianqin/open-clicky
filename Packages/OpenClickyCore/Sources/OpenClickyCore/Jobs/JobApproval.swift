@@ -38,11 +38,13 @@ public struct JobApprovalRequest: Codable, Hashable, Sendable {
     }
 }
 
-// What an approval request would act on, as far as the CLI says; the card shows it.
+// What an approval request (or a refused action) would act on, as far as the CLI says;
+// the card shows it.
 public enum JobApprovalTarget: Codable, Hashable, Sendable {
     // A shell command, with the folder it runs in when the CLI reports one.
     case command(commandLine: String, workingDirectoryPath: String?)
-    // The files a write or edit would change. A Codex file change can touch several.
+    // The files a write or edit would change, or the file or folder a read or search
+    // would look at. A Codex file change can touch several.
     case files(paths: [String])
     // The address a fetch would read, in full: its query can carry data out.
     case url(String)

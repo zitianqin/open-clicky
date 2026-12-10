@@ -6,7 +6,7 @@ struct JobDirectiveRoutingTests {
     private let eventDate = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func makeRecord(afterEvents events: [JobLifecycleEvent]) throws -> JobRecord {
-        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", createdAt: eventDate)
+        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: eventDate)
         for event in events {
             try jobRecord.applyLifecycleEvent(event, at: eventDate)
         }
