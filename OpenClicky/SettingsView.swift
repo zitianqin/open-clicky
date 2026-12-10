@@ -58,7 +58,7 @@ struct SettingsView: View {
     @ObservedObject var globalShortcutMonitor: GlobalShortcutMonitor
     /// Owned by SettingsWindowController, which cancels a recording when the
     /// window closes or stops being key.
-    @ObservedObject var pushToTalkShortcutRecorder: PushToTalkShortcutRecorder
+    @ObservedObject var shortcutRecorder: ShortcutRecorder
     /// Replays the onboarding tour; the window controller also closes this
     /// window so the tour isn't hidden behind it.
     let replayOnboarding: () -> Void
@@ -162,60 +162,87 @@ struct SettingsView: View {
 
     // MARK: - Shortcut
 
-    /// The push-to-talk shortcut, a Record button that captures a new one
-    /// (Cancel while recording) and Default, which goes back to ⌃⌥. The hint
-    /// line says how to record, or why a shortcut was refused or isn't
-    /// being listened for.
+    /// One row per shortcut purpose: push to talk, then dictation. Each has
+    /// its shortcut, a Record button that captures a new one (Cancel while
+    /// recording) and a reset button: Default goes back to ⌃⌥ for push to
+    /// talk, Clear turns dictation off. The hint line says how to record, or
+    /// why a shortcut was refused or isn't being listened for.
     private var shortcutSettingsTab: some View {
         VStack(alignment: .leading, spacing: 2) {
-            SettingsRow(
-                systemImageName: "keyboard",
-                title: "Push to talk",
-                hintText: shortcutHintText,
-                isHintAFailure: !pushToTalkShortcutRecorder.isRecording
-            ) {
-                HStack(spacing: 8) {
-                    PushToTalkShortcutField(
-                        pushToTalkShortcut: globalShortcutMonitor.pushToTalkShortcut,
-                        isRecording: pushToTalkShortcutRecorder.isRecording,
-                        heldModifierKeysWhileRecording: pushToTalkShortcutRecorder.heldModifierKeysWhileRecording
-                    )
-
-                    SettingsSecondaryButton(
-                        title: pushToTalkShortcutRecorder.isRecording ? "Cancel" : "Record",
-                        isEnabled: true
-                    ) {
-                        if pushToTalkShortcutRecorder.isRecording {
-                            pushToTalkShortcutRecorder.cancelRecording()
-                        } else {
-                            pushToTalkShortcutRecorder.startRecording()
-                        }
-                    }
-                    .accessibilityLabel(pushToTalkShortcutRecorder.isRecording ? "Cancel recording" : "Record a new push-to-talk shortcut")
-
-                    SettingsSecondaryButton(
-                        title: "Default",
-                        isEnabled: globalShortcutMonitor.pushToTalkShortcut != .defaultShortcut
-                    ) {
-                        pushToTalkShortcutRecorder.resetToDefaultShortcut()
-                    }
-                    .accessibilityLabel("Reset push-to-talk shortcut to default")
-                }
+            ForEach(ShortcutPurpose.allCases, id: \.self) { shortcutPurpose in
+                shortcutSettingsRow(for: shortcutPurpose)
             }
         }
-        // Leaving the tab ends a recording, so the old shortcut isn't left
+        // Leaving the tab ends a recording, so the old shortcuts aren't left
         // switched off with nothing on screen saying so.
         .onDisappear {
-            pushToTalkShortcutRecorder.cancelRecording()
+            shortcutRecorder.cancelRecording()
         }
     }
 
-    private var shortcutHintText: String? {
-        if pushToTalkShortcutRecorder.isRecording {
-            return "Press a key with modifiers, or hold modifiers and let go. Esc cancels."
+    private func shortcutSettingsRow(for shortcutPurpose: ShortcutPurpose) -> some View {
+        let isRecordingThisPurpose = shortcutRecorder.recordingPurpose == shortcutPurpose
+        let boundShortcut = globalShortcutMonitor.shortcutsByPurpose[shortcutPurpose]
+        let hintText = shortcutHintText(for: shortcutPurpose)
+        return SettingsRow(
+            systemImageName: shortcutPurpose.settingsSystemImageName,
+            title: shortcutPurpose.settingsTitle,
+            hintText: hintText.text,
+            isHintAFailure: hintText.isFailure
+        ) {
+            HStack(spacing: 8) {
+                ShortcutField(
+                    shortcut: boundShortcut,
+                    shortcutPurpose: shortcutPurpose,
+                    isRecording: isRecordingThisPurpose,
+                    heldModifierKeysWhileRecording: shortcutRecorder.heldModifierKeysWhileRecording
+                )
+
+                SettingsSecondaryButton(
+                    title: isRecordingThisPurpose ? "Cancel" : "Record",
+                    isEnabled: true
+                ) {
+                    if isRecordingThisPurpose {
+                        shortcutRecorder.cancelRecording()
+                    } else {
+                        shortcutRecorder.startRecording(for: shortcutPurpose)
+                    }
+                }
+                .accessibilityLabel(isRecordingThisPurpose ? "Cancel recording" : "Record a new \(shortcutPurpose.displayName) shortcut")
+
+                SettingsSecondaryButton(
+                    title: shortcutPurpose.defaultShortcut == nil ? "Clear" : "Default",
+                    isEnabled: boundShortcut != shortcutPurpose.defaultShortcut
+                ) {
+                    shortcutRecorder.resetShortcutToDefault(for: shortcutPurpose)
+                }
+                .accessibilityLabel(
+                    shortcutPurpose.defaultShortcut == nil
+                        ? "Turn off the \(shortcutPurpose.displayName) shortcut"
+                        : "Reset the \(shortcutPurpose.displayName) shortcut to default"
+                )
+            }
         }
-        return pushToTalkShortcutRecorder.lastRejectionExplanation
-            ?? globalShortcutMonitor.pushToTalkListeningFailureExplanation
+    }
+
+    /// How to record while recording; otherwise why the last change was
+    /// refused or the shortcut isn't being listened for; otherwise, for
+    /// dictation only, what its shortcut does, since "Dictate" alone doesn't
+    /// say where the words go.
+    private func shortcutHintText(for shortcutPurpose: ShortcutPurpose) -> (text: String?, isFailure: Bool) {
+        if shortcutRecorder.recordingPurpose == shortcutPurpose {
+            return ("Press a key with modifiers, or hold modifiers and let go. Esc cancels.", false)
+        }
+        if let failureExplanation = shortcutRecorder.lastRejectionExplanationsByPurpose[shortcutPurpose]
+            ?? globalShortcutMonitor.listeningFailureExplanationsByPurpose[shortcutPurpose] {
+            return (failureExplanation, true)
+        }
+        switch shortcutPurpose {
+        case .pushToTalk:
+            return (nil, false)
+        case .dictation:
+            return ("Hold it and speak to type into the focused field.", false)
+        }
     }
 
     // MARK: - Voice
@@ -903,12 +930,29 @@ private struct SettingsTabButton: View {
 
 // MARK: - Shortcut field
 
-/// The push-to-talk shortcut as macOS draws it (⌃⌥, ⇧⌘Space). While
-/// recording it shows the modifiers held so far, outlined in the accent
-/// colour. It only displays: the Record button beside it is the control, so
-/// it keeps the arrow cursor and has no hover state.
-private struct PushToTalkShortcutField: View {
-    let pushToTalkShortcut: PushToTalkShortcut
+private extension ShortcutPurpose {
+    var settingsTitle: String {
+        switch self {
+        case .pushToTalk: return "Push to talk"
+        case .dictation: return "Dictate"
+        }
+    }
+
+    var settingsSystemImageName: String {
+        switch self {
+        case .pushToTalk: return "keyboard"
+        case .dictation: return "text.cursor"
+        }
+    }
+}
+
+/// A purpose's shortcut as macOS draws it (⌃⌥, ⇧⌘Space), or "Off" for an
+/// unbound one. While recording it shows the modifiers held so far, outlined
+/// in the accent colour. It only displays: the Record button beside it is
+/// the control, so it keeps the arrow cursor and has no hover state.
+private struct ShortcutField: View {
+    let shortcut: PushToTalkShortcut?
+    let shortcutPurpose: ShortcutPurpose
     let isRecording: Bool
     let heldModifierKeysWhileRecording: Set<PushToTalkModifierKey>
 
@@ -933,7 +977,7 @@ private struct PushToTalkShortcutField: View {
                     .stroke(isRecording ? DS.Colors.accent : DS.Colors.borderSubtle, lineWidth: 1)
             )
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Push-to-talk shortcut")
+            .accessibilityLabel("\(shortcutPurpose.settingsTitle) shortcut")
             .accessibilityValue(accessibilityValueText)
     }
 
@@ -942,19 +986,23 @@ private struct PushToTalkShortcutField: View {
     }
 
     private var isShowingPlaceholder: Bool {
-        isRecording && heldModifierKeysWhileRecording.isEmpty
+        isRecording ? heldModifierKeysWhileRecording.isEmpty : shortcut == nil
     }
 
     private var fieldText: String {
-        if isShowingPlaceholder { return "Press keys" }
-        if isRecording { return heldModifiersShortcut.displayTextForCurrentKeyboardLayout }
-        return pushToTalkShortcut.displayTextForCurrentKeyboardLayout
+        if isRecording {
+            return heldModifierKeysWhileRecording.isEmpty ? "Press keys" : heldModifiersShortcut.displayTextForCurrentKeyboardLayout
+        }
+        return shortcut?.displayTextForCurrentKeyboardLayout ?? "Off"
     }
 
     private var accessibilityValueText: String {
-        if isShowingPlaceholder { return "Recording, press keys" }
-        if isRecording { return "Recording, \(heldModifiersShortcut.spokenTextForCurrentKeyboardLayout)" }
-        return pushToTalkShortcut.spokenTextForCurrentKeyboardLayout
+        if isRecording {
+            return heldModifierKeysWhileRecording.isEmpty
+                ? "Recording, press keys"
+                : "Recording, \(heldModifiersShortcut.spokenTextForCurrentKeyboardLayout)"
+        }
+        return shortcut?.spokenTextForCurrentKeyboardLayout ?? "Off"
     }
 }
 

@@ -52,10 +52,6 @@ final class GlobalShortcutMonitor: ObservableObject {
         shortcutsByPurpose[.pushToTalk] ?? .defaultShortcut
     }
 
-    var pushToTalkListeningFailureExplanation: String? {
-        listeningFailureExplanationsByPurpose[.pushToTalk]
-    }
-
 
     /// The tap for every modifier-only shortcut. `observesKeyPresses` says
     /// whether it got `keyDown` too (see `installModifierOnlyEventTap`), and
@@ -172,6 +168,21 @@ final class GlobalShortcutMonitor: ObservableObject {
 
         Self.saveShortcut(candidateShortcut, for: shortcutPurpose)
         shortcutsByPurpose[shortcutPurpose] = candidateShortcut
+        updateListeners()
+        return nil
+    }
+
+    /// Goes back to the purpose's default: ⌃⌥ for push to talk (checked like
+    /// any new shortcut, since dictation may use keys that clash with it),
+    /// and unbound for dictation, which is always allowed. Returns why it was
+    /// refused, or nil.
+    func resetShortcutToDefault(for shortcutPurpose: ShortcutPurpose) -> PushToTalkShortcutRejection? {
+        if let defaultShortcut = shortcutPurpose.defaultShortcut {
+            return changeShortcut(for: shortcutPurpose, to: defaultShortcut)
+        }
+        guard shortcutsByPurpose[shortcutPurpose] != nil else { return nil }
+        UserDefaults.standard.removeObject(forKey: Self.userDefaultsKey(for: shortcutPurpose))
+        shortcutsByPurpose[shortcutPurpose] = nil
         updateListeners()
         return nil
     }

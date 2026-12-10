@@ -34,14 +34,14 @@ final class SettingsWindowState: ObservableObject {
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let companionManager: CompanionManager
     private let launchAtLoginManager = LaunchAtLoginManager()
-    private let pushToTalkShortcutRecorder: PushToTalkShortcutRecorder
+    private let shortcutRecorder: ShortcutRecorder
     private let settingsWindowState = SettingsWindowState()
     private var settingsWindow: NSWindow?
     private var microphoneLevelMeterVisibilityCancellable: AnyCancellable?
 
     init(companionManager: CompanionManager) {
         self.companionManager = companionManager
-        self.pushToTalkShortcutRecorder = PushToTalkShortcutRecorder(
+        self.shortcutRecorder = ShortcutRecorder(
             globalShortcutMonitor: companionManager.globalShortcutMonitor
         )
         super.init()
@@ -125,13 +125,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     /// A shortcut recording only captures keys while this window is key, so
     /// it ends when the window loses focus or closes (for example when the
-    /// menu bar panel opens), rather than leaving push-to-talk switched off.
+    /// menu bar panel opens), rather than leaving the shortcuts switched off.
     func windowDidResignKey(_ notification: Notification) {
-        pushToTalkShortcutRecorder.cancelRecording()
+        shortcutRecorder.cancelRecording()
     }
 
     func windowWillClose(_ notification: Notification) {
-        pushToTalkShortcutRecorder.cancelRecording()
+        shortcutRecorder.cancelRecording()
         settingsWindowState.isSettingsWindowVisible = false
     }
 
@@ -145,7 +145,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             speechRecognitionSettings: companionManager.speechRecognitionSettings,
             buddyDictationManager: companionManager.buddyDictationManager,
             globalShortcutMonitor: companionManager.globalShortcutMonitor,
-            pushToTalkShortcutRecorder: pushToTalkShortcutRecorder,
+            shortcutRecorder: shortcutRecorder,
             replayOnboarding: { [weak self] in
                 self?.replayOnboardingAndCloseSettingsWindow()
             }
