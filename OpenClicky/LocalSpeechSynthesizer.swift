@@ -120,6 +120,13 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// let the next sentence play while the user is still talking.
     private var isPlaybackPaused = false
 
+    /// True once speech queued before or during a pause was thrown away
+    /// while paused (the system stopped the speaker, as AirPods do when the
+    /// microphone starts, or the speaker changed). Resuming would then play
+    /// the rest of the answer with its middle missing, so a cancelled
+    /// push-to-talk press ends the answer instead. Cleared by `resumePlayback()`.
+    private(set) var wasQueuedSpeechDroppedWhilePaused = false
+
     /// The engine and player speech is playing through, bound to one speaker.
     /// Made when the first buffer needs playing and replaced when the speaker
     /// changes or the engine stops by itself.
@@ -210,6 +217,9 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// delivers and the completion handlers the player's `stop()` fires all
     /// belong to an older stop generation and are ignored.
     func stopSpeaking() {
+        if isPlaybackPaused && speechPlaybackQueue.hasQueuedSpeech {
+            wasQueuedSpeechDroppedWhilePaused = true
+        }
         let commandsAfterStopping = speechPlaybackQueue.stopAll()
         speechSynthesizer.stopSpeaking(at: .immediate)
         speechAudioOutput?.playerNode.stop()
@@ -232,6 +242,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     func resumePlayback() {
         guard isPlaybackPaused else { return }
         isPlaybackPaused = false
+        wasQueuedSpeechDroppedWhilePaused = false
         if let speechAudioOutput, speechAudioOutput.audioEngine.isRunning, !speechAudioOutput.playerNode.isPlaying {
             speechAudioOutput.playerNode.play()
         }

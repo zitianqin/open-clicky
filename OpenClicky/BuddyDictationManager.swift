@@ -17,11 +17,12 @@ import Speech
 /// Why push-to-talk couldn't start listening, or stopped listening. Reported to
 /// the caller so the hotkey is never a silent no-op; the panel shows the same
 /// problem. `audioCaptureFailed` is also reported mid-recording when the
-/// microphone goes away.
+/// microphone goes away, and `speechRecognitionFailed` only mid-recording.
 enum DictationStartFailure: Equatable {
     case microphoneOrSpeechRecognitionPermissionMissing
     case onDeviceRecognitionUnavailable
     case audioCaptureFailed
+    case speechRecognitionFailed
 }
 
 /// Why the microphone's input format can't be tapped. Dictation reports it as
@@ -578,7 +579,15 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             )
         } else {
             print("❌ Buddy dictation error: \(error)")
+            // While the shortcut is still held the recording stopped under
+            // the user, so it's reported like a microphone that went away.
+            // After the release with nothing heard there's nothing to say.
+            let wasRecording = isRecordingFromKeyboardShortcut
+            let reportDictationFailure = draftCallbacks?.reportDictationFailure
             cancelCurrentDictation(preserveDraftText: false)
+            if wasRecording {
+                reportDictationFailure?(.speechRecognitionFailed)
+            }
         }
     }
 

@@ -128,6 +128,11 @@ final class CompanionManager: ObservableObject {
     /// recording was still finishing leaves it false, so its end is ignored
     /// too and can't cancel that recording.
     private var isPushToTalkPressInProgress = false
+    /// Why listening failed (or stopped) during the push-to-talk press in
+    /// progress. Kept until the press ends, because only its end says
+    /// whether it was push to talk: held or tapped speaks it, cancelled
+    /// (⌃⌥ plus an arrow) drops it without a word.
+    private var pushToTalkListeningFailureAwaitingPressEnd: DictationStartFailure?
     /// Scheduled hide for transient cursor mode — cancelled if the user
     /// speaks again before the delay elapses.
     private var transientHideTask: Task<Void, Never>?
@@ -482,8 +487,10 @@ final class CompanionManager: ObservableObject {
             .sink { [weak self] isRecording, isFinalizing, isPreparing in
                 guard let self else { return }
                 // Recording shows over everything, including an answer that
-                // a push-to-talk press paused: the user is talking now.
-                if isRecording {
+                // a push-to-talk press paused: the user is talking now. A
+                // press whose listening failed keeps showing it too, until
+                // the press ends and says whether to speak the failure.
+                if isRecording || self.pushToTalkListeningFailureAwaitingPressEnd != nil {
                     self.voiceState = .listening
                     return
                 }
@@ -594,6 +601,7 @@ final class CompanionManager: ObservableObject {
     private func beginPushToTalkPress() {
         guard !buddyDictationManager.isDictationInProgress else { return }
         isPushToTalkPressInProgress = true
+        pushToTalkListeningFailureAwaitingPressEnd = nil
 
         // Cancel any pending transient hide so the overlay stays visible
         transientHideTask?.cancel()
@@ -630,6 +638,8 @@ final class CompanionManager: ObservableObject {
     /// working on is replaced by the new question.
     private func finishPushToTalkPress() {
         guard isPushToTalkPressInProgress else { return }
+        let listeningFailureDuringPress = pushToTalkListeningFailureAwaitingPressEnd
+        pushToTalkListeningFailureAwaitingPressEnd = nil
         endPushToTalkPressByReplacingTheAnswerInFlight()
 
         // Cancel the pending start task in case the user released the shortcut
@@ -639,17 +649,24 @@ final class CompanionManager: ObservableObject {
         pendingKeyboardShortcutStartTask?.cancel()
         pendingKeyboardShortcutStartTask = nil
         buddyDictationManager.stopPushToTalkFromKeyboardShortcut()
+
+        if let listeningFailureDuringPress {
+            speakDictationStartFailure(listeningFailureDuringPress)
+        }
     }
 
-    /// Listening couldn't start, or stopped, so nothing will be heard. If the
-    /// press is still held it ends here, as a real press (its release is then
-    /// ignored): the answer is ended and the problem is spoken straight away,
-    /// rather than waiting behind paused speech.
+    /// Listening couldn't start, or stopped, so nothing will be heard. During
+    /// a press the failure waits for the press to end (see
+    /// `pushToTalkListeningFailureAwaitingPressEnd`); the first one is kept.
+    /// Otherwise (the press already ended) it's spoken straight away.
     private func pushToTalkListeningFailed(_ dictationStartFailure: DictationStartFailure) {
-        if isPushToTalkPressInProgress {
-            endPushToTalkPressByReplacingTheAnswerInFlight()
+        guard isPushToTalkPressInProgress else {
+            speakDictationStartFailure(dictationStartFailure)
+            return
         }
-        speakDictationStartFailure(dictationStartFailure)
+        if pushToTalkListeningFailureAwaitingPressEnd == nil {
+            pushToTalkListeningFailureAwaitingPressEnd = dictationStartFailure
+        }
     }
 
     private func endPushToTalkPressByReplacingTheAnswerInFlight() {
@@ -668,16 +685,28 @@ final class CompanionManager: ObservableObject {
         cancelOnboardingSequence()
     }
 
-    /// The press was part of another shortcut: nothing heard is sent, and
-    /// the answer that was playing carries on from where it paused.
+    /// The press was part of another shortcut: nothing heard is sent, a
+    /// listening failure during it isn't spoken, and the answer that was
+    /// playing carries on from where it paused. If some of that answer's
+    /// speech was thrown away during the pause, carrying on would skip its
+    /// middle, so the answer ends instead.
     private func cancelPushToTalkPress() {
         guard isPushToTalkPressInProgress else { return }
         isPushToTalkPressInProgress = false
+        pushToTalkListeningFailureAwaitingPressEnd = nil
 
         pendingKeyboardShortcutStartTask?.cancel()
         pendingKeyboardShortcutStartTask = nil
         buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
+        if localSpeechSynthesizer.wasQueuedSpeechDroppedWhilePaused {
+            endInFlightVoiceInteraction()
+        }
         localSpeechSynthesizer.resumePlayback()
+
+        // When listening had already failed no recording ends here, so
+        // nothing else moves the cursor off listening.
+        voiceState = voiceStateOfAnswerInFlight
+        scheduleTransientHideIfNeeded()
     }
 
     // MARK: - Companion Prompt
@@ -956,6 +985,8 @@ final class CompanionManager: ObservableObject {
             spokenErrorMessage = "Turn on Dictation and download your language in System Settings, then try again."
         case .audioCaptureFailed:
             spokenErrorMessage = "I couldn't start the microphone. Try again in a moment."
+        case .speechRecognitionFailed:
+            spokenErrorMessage = "Speech recognition stopped while you were talking. Try again in a moment."
         }
         speakErrorMessage(spokenErrorMessage)
         finishCurrentResponse()

@@ -46,7 +46,6 @@ struct ShortcutTapGestureDetectorTests {
         // Pressed at zero, so the release time is exactly the duration (no rounding).
         #expect(gestures([.press(at: 0), .release(at: Self.longestTap)]) == [.pressBegan, .tapped])
         #expect(gestures([.press(at: 0), .release(at: Self.longestTap + 0.001)]) == [.pressBegan, .holdConfirmed])
-        #expect(Self.longestTap + 0.001 < Self.doubleTapInterval)
     }
 
     @Test func aSecondPressWithinTheIntervalOfATapIsADoubleTap() {
@@ -113,11 +112,5 @@ struct ShortcutTapGestureDetectorTests {
     @Test func ignoresReleasesWithoutAPressAndRepeatedPresses() {
         #expect(gestures([.release(at: 9), .press(at: 10), .press(at: 10.5), .release(at: 11)])
             == [nil, .pressBegan, nil, .holdConfirmed])
-    }
-
-    @Test func eventTimesFromBothListenersMeanTheSameSeconds() {
-        let fromEventTap = ShortcutEventTime(cgEventTimestampNanoseconds: 62_492_386_369_708)
-        let fromCarbon = ShortcutEventTime(carbonEventTimeSeconds: 62_492.386369708)
-        #expect(abs(fromEventTap.secondsSinceSystemStartup - fromCarbon.secondsSinceSystemStartup) < 0.000_001)
     }
 }

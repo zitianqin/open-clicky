@@ -8,8 +8,7 @@
 //  One listen-only CGEvent tap serves every modifier-only shortcut, because
 //  Carbon hot keys need a key; each shortcut with a key is its own Carbon hot
 //  key, which reports press and release and keeps the key from reaching the
-//  app in front. Changing one purpose's shortcut changes only the listeners
-//  that differ.
+//  app in front. Any change rebuilds every listener.
 //
 
 import AppKit
@@ -58,23 +57,18 @@ final class GlobalShortcutMonitor: ObservableObject {
     }
 
     /// The tap for every modifier-only shortcut. `observesKeyPresses` says
-    /// whether it got `keyDown` too (see `installModifierOnlyEventTap`).
+    /// whether it got `keyDown` too (see `installModifierOnlyEventTap`), and
+    /// `hadListenEventAccessWhenCreated` whether macOS reported listen access
+    /// then, so `start()` knows when granting it is worth a retry.
     private struct ModifierOnlyEventTap {
         let eventTap: CFMachPort
         let eventTapRunLoopSource: CFRunLoopSource
         let observesKeyPresses: Bool
+        let hadListenEventAccessWhenCreated: Bool
     }
 
-    /// A registered Carbon hot key and the shortcut it was registered for,
-    /// so a change to another purpose leaves it alone.
-    private struct CarbonHotKeyRegistration {
-        let registeredShortcut: PushToTalkShortcut
-        let hotKeyReference: EventHotKeyRef
-    }
-
-    /// One purpose's press bookkeeping. Recreated whenever that purpose's
-    /// listened-for shortcut changes, so a press can't carry over from an old
-    /// shortcut to a new one.
+    /// One purpose's press bookkeeping. Recreated whenever the listeners are
+    /// rebuilt, so a press can't carry over from an old shortcut to a new one.
     private struct ShortcutPressState {
         var pressTracker: PushToTalkShortcutPressTracker
         var tapGestureDetector = ShortcutTapGestureDetector()
@@ -85,9 +79,9 @@ final class GlobalShortcutMonitor: ObservableObject {
     /// listened for.
     private var modifierOnlyEventTapFailureExplanation: String?
     /// One handler on the application target receives every hot key's
-    /// events; it exists while at least one hot key is registered.
+    /// events; it exists while any shortcut with a key is listened for.
     private var carbonHotKeyEventHandlerReference: EventHandlerRef?
-    private var carbonHotKeyRegistrationsByPurpose: [ShortcutPurpose: CarbonHotKeyRegistration] = [:]
+    private var carbonHotKeyReferencesByPurpose: [ShortcutPurpose: EventHotKeyRef] = [:]
     private var carbonHotKeyFailureExplanationsByPurpose: [ShortcutPurpose: String] = [:]
     private var pressStatesByPurpose: [ShortcutPurpose: ShortcutPressState] = [:]
     /// The purpose whose press is being reported right now, if any.
@@ -110,10 +104,23 @@ final class GlobalShortcutMonitor: ObservableObject {
     }
 
     /// Starts listening. Called on every permission poll while Accessibility
-    /// is granted, so it does nothing once started (restarting would cancel a
-    /// press in progress).
+    /// is granted, so once started it does nothing (rebuilding the listeners
+    /// would cancel a press in progress), except once: if the tap fell back
+    /// to modifiers only because macOS reported no listen access, and now
+    /// reports it, the listeners are rebuilt so other key presses are seen
+    /// again. A tap that fell back with access reported isn't retried, so a
+    /// tap macOS keeps refusing can't cancel presses on every poll.
     func start() {
-        guard !isListeningEnabled else { return }
+        guard !isListeningEnabled else {
+            if let modifierOnlyEventTap,
+               !modifierOnlyEventTap.observesKeyPresses,
+               !modifierOnlyEventTap.hadListenEventAccessWhenCreated,
+               CGPreflightListenEventAccess() {
+                print("⌨️ Global shortcuts: listen access granted; recreating the event tap to see key presses")
+                updateListeners()
+            }
+            return
+        }
         isListeningEnabled = true
         updateListeners()
     }
@@ -171,91 +178,69 @@ final class GlobalShortcutMonitor: ObservableObject {
 
     // MARK: - Listener lifecycle
 
-    /// Brings the listeners in line with the bound shortcuts and whether
-    /// listening is on, changing only what differs: a purpose whose shortcut
-    /// didn't change keeps its press state and hot key, and the shared tap
-    /// stays while any modifier-only shortcut is listened for. So repeated
-    /// `start()` calls, or a change to dictation, don't interrupt a push to
-    /// talk press.
+    /// Rebuilds every listener from the bound shortcuts and whether listening
+    /// is on. Every press in progress is cancelled first, so a recording that
+    /// started with an old listener can't be left running with nothing to end
+    /// it. Called only when something changed, so a press isn't cancelled for
+    /// nothing (see `start()`).
     private func updateListeners() {
+        for shortcutPurpose in ShortcutPurpose.allCases {
+            cancelPressInProgress(for: shortcutPurpose)
+        }
+        removeModifierOnlyEventTap()
+        removeCarbonHotKeys()
+        modifierOnlyEventTapFailureExplanation = nil
+        carbonHotKeyFailureExplanationsByPurpose = [:]
+
         let shouldListen = isListeningEnabled && !isSuspendedForShortcutRecording
         let listenedShortcutsByPurpose = shouldListen ? shortcutsByPurpose : [:]
-
-        for shortcutPurpose in ShortcutPurpose.allCases {
-            let listenedShortcut = listenedShortcutsByPurpose[shortcutPurpose]
-            guard pressStatesByPurpose[shortcutPurpose]?.pressTracker.pushToTalkShortcut != listenedShortcut else { continue }
-            // A press in progress is cancelled first, so a recording that
-            // started with the old listener can't be left running with
-            // nothing to end it.
-            cancelPressInProgress(for: shortcutPurpose)
-            pressStatesByPurpose[shortcutPurpose] = listenedShortcut.map {
-                ShortcutPressState(pressTracker: PushToTalkShortcutPressTracker(pushToTalkShortcut: $0))
-            }
+        pressStatesByPurpose = listenedShortcutsByPurpose.mapValues {
+            ShortcutPressState(pressTracker: PushToTalkShortcutPressTracker(pushToTalkShortcut: $0))
         }
 
-        updateModifierOnlyEventTap(isNeeded: listenedShortcutsByPurpose.values.contains { $0.isModifierOnly })
-        updateCarbonHotKeys(listenedShortcutsByPurpose: listenedShortcutsByPurpose)
-        updateListeningFailureExplanations(listenedShortcutsByPurpose: listenedShortcutsByPurpose)
-    }
-
-    private func updateModifierOnlyEventTap(isNeeded isEventTapNeeded: Bool) {
-        if isEventTapNeeded, modifierOnlyEventTap == nil {
+        if listenedShortcutsByPurpose.values.contains(where: { $0.isModifierOnly }) {
             installModifierOnlyEventTap()
-        } else if !isEventTapNeeded {
-            removeModifierOnlyEventTap()
-            modifierOnlyEventTapFailureExplanation = nil
         }
+        registerCarbonHotKeys(keyShortcutsByPurpose: listenedShortcutsByPurpose.filter { !$0.value.isModifierOnly })
+
         let newKeyPressObservationUnavailableExplanation = (modifierOnlyEventTap?.observesKeyPresses == false)
             ? "Can't see other key presses, so holding the shortcut with another key still starts it."
             : nil
         if keyPressObservationUnavailableExplanation != newKeyPressObservationUnavailableExplanation {
             keyPressObservationUnavailableExplanation = newKeyPressObservationUnavailableExplanation
         }
+        updateListeningFailureExplanations(listenedShortcutsByPurpose: listenedShortcutsByPurpose)
     }
 
-    /// Unregisters every hot key whose purpose now has a different shortcut
-    /// (or none) and registers the ones missing. A registration that failed
-    /// is tried again the next time anything changes.
-    private func updateCarbonHotKeys(listenedShortcutsByPurpose: [ShortcutPurpose: PushToTalkShortcut]) {
-        let keyShortcutsByPurpose = listenedShortcutsByPurpose.filter { !$0.value.isModifierOnly }
-
-        for (shortcutPurpose, carbonHotKeyRegistration) in carbonHotKeyRegistrationsByPurpose
-        where keyShortcutsByPurpose[shortcutPurpose] != carbonHotKeyRegistration.registeredShortcut {
-            UnregisterEventHotKey(carbonHotKeyRegistration.hotKeyReference)
-            carbonHotKeyRegistrationsByPurpose[shortcutPurpose] = nil
-        }
-        carbonHotKeyFailureExplanationsByPurpose = carbonHotKeyFailureExplanationsByPurpose.filter {
-            keyShortcutsByPurpose[$0.key] != nil
-        }
-
-        let unregisteredKeyShortcutsByPurpose = keyShortcutsByPurpose.filter {
-            carbonHotKeyRegistrationsByPurpose[$0.key] == nil
-        }
-        if !unregisteredKeyShortcutsByPurpose.isEmpty, carbonHotKeyEventHandlerReference == nil {
-            if let handlerFailureExplanation = installCarbonHotKeyEventHandler() {
-                for shortcutPurpose in unregisteredKeyShortcutsByPurpose.keys {
-                    carbonHotKeyFailureExplanationsByPurpose[shortcutPurpose] = handlerFailureExplanation
-                }
-                return
+    /// Registers a hot key for each shortcut with a key. A registration that
+    /// failed is tried again the next time the listeners are rebuilt.
+    private func registerCarbonHotKeys(keyShortcutsByPurpose: [ShortcutPurpose: PushToTalkShortcut]) {
+        guard !keyShortcutsByPurpose.isEmpty else { return }
+        if let handlerFailureExplanation = installCarbonHotKeyEventHandler() {
+            for shortcutPurpose in keyShortcutsByPurpose.keys {
+                carbonHotKeyFailureExplanationsByPurpose[shortcutPurpose] = handlerFailureExplanation
             }
+            return
         }
 
-        for (shortcutPurpose, keyShortcut) in unregisteredKeyShortcutsByPurpose {
+        for (shortcutPurpose, keyShortcut) in keyShortcutsByPurpose {
             switch Self.registerCarbonHotKey(for: keyShortcut, purpose: shortcutPurpose) {
             case .success(let hotKeyReference):
-                carbonHotKeyRegistrationsByPurpose[shortcutPurpose] = CarbonHotKeyRegistration(
-                    registeredShortcut: keyShortcut,
-                    hotKeyReference: hotKeyReference
-                )
-                carbonHotKeyFailureExplanationsByPurpose[shortcutPurpose] = nil
+                carbonHotKeyReferencesByPurpose[shortcutPurpose] = hotKeyReference
             case .failure(let rejection):
                 // Possible when another app took the shortcut after it was saved.
                 print("⚠️ Global shortcuts: couldn't register the \(shortcutPurpose.displayName) hot key: \(rejection)")
                 carbonHotKeyFailureExplanationsByPurpose[shortcutPurpose] = rejection.explanation
             }
         }
+    }
 
-        if carbonHotKeyRegistrationsByPurpose.isEmpty, let carbonHotKeyEventHandlerReference {
+    private func removeCarbonHotKeys() {
+        for hotKeyReference in carbonHotKeyReferencesByPurpose.values {
+            UnregisterEventHotKey(hotKeyReference)
+        }
+        carbonHotKeyReferencesByPurpose = [:]
+        if let carbonHotKeyEventHandlerReference {
             RemoveEventHandler(carbonHotKeyEventHandlerReference)
             self.carbonHotKeyEventHandlerReference = nil
         }
@@ -359,13 +344,15 @@ final class GlobalShortcutMonitor: ObservableObject {
         let flagsChangedEventMask = CGEventMask(1) << CGEventType.flagsChanged.rawValue
         let keyDownEventMask = CGEventMask(1) << CGEventType.keyDown.rawValue
 
+        let hasListenEventAccess = CGPreflightListenEventAccess()
+
         if let eventTap = createListenOnlyEventTap(eventMask: flagsChangedEventMask | keyDownEventMask) {
-            addModifierOnlyEventTap(eventTap, observesKeyPresses: true)
+            addModifierOnlyEventTap(eventTap, observesKeyPresses: true, hadListenEventAccessWhenCreated: hasListenEventAccess)
             return
         }
-        print("⚠️ Global shortcuts: couldn't create an event tap for key presses (listen access preflight: \(CGPreflightListenEventAccess())); watching modifiers only")
+        print("⚠️ Global shortcuts: couldn't create an event tap for key presses (listen access preflight: \(hasListenEventAccess)); watching modifiers only")
         if let eventTap = createListenOnlyEventTap(eventMask: flagsChangedEventMask) {
-            addModifierOnlyEventTap(eventTap, observesKeyPresses: false)
+            addModifierOnlyEventTap(eventTap, observesKeyPresses: false, hadListenEventAccessWhenCreated: hasListenEventAccess)
             return
         }
         print("⚠️ Global shortcuts: couldn't create CGEvent tap")
@@ -398,7 +385,7 @@ final class GlobalShortcutMonitor: ObservableObject {
         )
     }
 
-    private func addModifierOnlyEventTap(_ eventTap: CFMachPort, observesKeyPresses: Bool) {
+    private func addModifierOnlyEventTap(_ eventTap: CFMachPort, observesKeyPresses: Bool, hadListenEventAccessWhenCreated: Bool) {
         guard let eventTapRunLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0) else {
             CFMachPortInvalidate(eventTap)
             print("⚠️ Global shortcuts: couldn't create event tap run loop source")
@@ -410,7 +397,8 @@ final class GlobalShortcutMonitor: ObservableObject {
         modifierOnlyEventTap = ModifierOnlyEventTap(
             eventTap: eventTap,
             eventTapRunLoopSource: eventTapRunLoopSource,
-            observesKeyPresses: observesKeyPresses
+            observesKeyPresses: observesKeyPresses,
+            hadListenEventAccessWhenCreated: hadListenEventAccessWhenCreated
         )
         modifierOnlyEventTapFailureExplanation = nil
     }
