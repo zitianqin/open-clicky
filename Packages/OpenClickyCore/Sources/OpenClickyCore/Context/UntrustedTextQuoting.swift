@@ -5,8 +5,11 @@ import Foundation
 // cut to size, its directive tags removed, its invisible characters shown, then the whole
 // part written as one JSON line that can't open or close a fence.
 //
-// `ScreenContextBlock` uses it; `JobRecallBlock` and `JobAbilitiesBlock` quote their
-// lines the older way for now.
+// `ScreenContextBlock` and `CalendarAgendaQuoting` use all of it. `JobRecallBlock` and
+// `JobAbilitiesBlock` write their lines with `quotedLine` and remove tags with the same
+// stripper, but don't show invisible characters or cap by scalars: their text is model-
+// or user-written titles, names and details the chat refers to by name, and showing
+// invisible characters there would change what it reads.
 enum UntrustedTextQuoting {
     // Text is first cut to this many times its cap, before anything scans it: every later
     // step is linear in what is left (tag removal is linear per pass), so a selection of
