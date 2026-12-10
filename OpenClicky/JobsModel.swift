@@ -228,14 +228,15 @@ final class JobsModel: ObservableObject {
     /// stack's cards, so the click always shows it.
     func showCard(of jobID: JobID) {
         guard let shownJobRecord = jobRecordsByJobID[jobID] else { return }
-        cardShowRequests.send()
         guard shownJobRecord.isDismissed else {
+            cardShowRequests.send()
             expandCardStackIfCardIsHidden(jobID)
             return
         }
-        // The stack is expanded, if needed, when the un-dismissed record
-        // arrives (`apply`): deciding now would read the card as dismissed, and
-        // other jobs' changes arriving first could collapse the stack again.
+        // The shelf is asked to show the card, and the stack expanded if
+        // needed, when the un-dismissed record arrives (`apply`): asking now
+        // would find no card to show (an empty shelf closes again), and other
+        // jobs' changes arriving first could collapse the stack again.
         jobIDWaitingToBeShown = jobID
         Task {
             do {
@@ -411,6 +412,7 @@ final class JobsModel: ObservableObject {
             if changedJobRecord.id == jobIDWaitingToBeShown, !changedJobRecord.isDismissed {
                 jobIDWaitingToBeShown = nil
                 expandCardStackIfCardIsHidden(changedJobRecord.id)
+                cardShowRequests.send()
             }
             // The loaded records and recovery's changes all come before the
             // first availability event (see `JobCenter.start`).

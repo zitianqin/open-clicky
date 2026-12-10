@@ -280,6 +280,9 @@ final class ShelfPanelManager {
     /// so it can't take typing from the app the user is in.
     private func expandFromClick() {
         handle(.pillClicked)
+        // A click on an empty pill opens nothing; taking the keyboard then
+        // would send the user's typing to an invisible panel.
+        guard shelfState.mode == .peek || shelfState.mode == .expanded else { return }
         panel?.makeKey()
     }
 

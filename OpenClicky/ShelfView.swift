@@ -400,8 +400,8 @@ private struct ShelfSuggestionsView: View {
 /// clicked in their own app, and the next click there was meant for that
 /// app, not for a turn they never read. Measured on macOS 27.2: a view
 /// appearing under a still pointer gets no hover, so only a real move onto
-/// it counts. VoiceOver presses it through its accessibility action, where
-/// no pointer is involved, so that always sends.
+/// it counts. Only mouse clicks are checked: Space or Return with full
+/// keyboard access and a VoiceOver press involve no pointer, so they send.
 private struct ShelfSuggestionButton: View {
     let suggestedNextStep: String
     let action: () -> Void
@@ -411,7 +411,8 @@ private struct ShelfSuggestionButton: View {
 
     var body: some View {
         Button {
-            guard hasPointerEnteredSinceAppearing else { return }
+            let isMouseClick = NSApp.currentEvent?.type == .leftMouseUp
+            guard !isMouseClick || hasPointerEnteredSinceAppearing else { return }
             action()
         } label: {
             Text(suggestedNextStep)
@@ -435,8 +436,5 @@ private struct ShelfSuggestionButton: View {
         }
         .pointerCursor()
         .accessibilityLabel(suggestedNextStep)
-        .accessibilityAction(.default) {
-            action()
-        }
     }
 }
