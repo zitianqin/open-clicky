@@ -46,7 +46,7 @@ Click the agent's name in the Agent section to switch between Claude Code and Co
 
 ### Stay quiet during calls
 
-While another app is recording from a microphone, OpenClicky treats it as a call: a FaceTime, Zoom or Meet call, a voice memo, or anything else capturing audio. Its own push to talk and dictation never count. During a call, answers (and spoken error messages) aren't spoken: each one shows as text at the bottom of the screen, even with Captions off, until you ask something else or click anywhere. If a call starts while OpenClicky is talking, it stops talking and shows the whole answer instead; it doesn't pick the answer back up after the call. An answer that started silently stays silent to its end. Push to talk and dictation still work during a call. The menu bar panel says which app is using the microphone ("Quiet while Zoom uses the microphone"). A web page's call shows as "a web page" in Safari. Turn it off in Settings › Voice.
+While another app is recording from a microphone, OpenClicky treats it as a call: a FaceTime, Zoom or Meet call, a voice memo, or anything else capturing audio. Its own push to talk and dictation never count. During a call, answers (and spoken error messages) aren't spoken: each one shows as text at the bottom of the screen, even with Captions off, until you ask something else or click anywhere. A long answer scrolls by itself to keep its newest sentence in view. If OpenClicky's cursor can't be shown yet (setup isn't finished), answers are still spoken, so they aren't lost. If a call starts while OpenClicky is talking, it stops talking and shows the whole answer instead; it doesn't pick the answer back up after the call. An answer that started silently stays silent to its end. Push to talk and dictation still work during a call. The menu bar panel says which app is using the microphone ("Quiet while Zoom uses the microphone"). A web page's call shows as "a web page" in Safari. Turn it off in Settings › Voice.
 
 ### Dictate anywhere
 
@@ -68,7 +68,7 @@ The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has 
 - **Key presses**: to tell push to talk apart from other shortcuts, and to hold back a dictation's paste once you start typing, OpenClicky notices that a key was pressed anywhere, never which key or what it typed.
 - **Dictation** reads, with Accessibility, which app and window has focus, whether the field is a password field, and up to 16 characters before the cursor (to space and capitalise the text). None of it is stored or logged.
 - **Speech** is recognised and spoken on your Mac.
-- **Calls**: to stay quiet during calls, OpenClicky asks macOS which apps are recording from a microphone and looks up their names. It only learns that an app is recording, never any audio. App identifiers are written only to the private part of the system log.
+- **Calls**: to stay quiet during calls, OpenClicky asks macOS which apps are recording from a microphone and looks up their names, including the parent processes of a helper that records for an app, to find which app it belongs to. It only learns that an app is recording, never any audio. App identifiers are written only to the private part of the system log.
 - OpenClicky has **no server, no telemetry and no keys**. The app itself makes no network requests.
 
 ## Terms

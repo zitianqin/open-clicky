@@ -141,7 +141,14 @@ final class CompanionManager: ObservableObject {
     /// answer leaves the screen whenever speech would have stopped.
     private(set) lazy var answerSpeechRouter = AnswerSpeechRouter(
         localSpeechSynthesizer: localSpeechSynthesizer,
-        microphoneUseMonitor: microphoneUseMonitor
+        microphoneUseMonitor: microphoneUseMonitor,
+        canOverlayShowSilentAnswer: $isOverlayVisible
+            .combineLatest($isCursorOverlayEnabled)
+            .map { isOverlayVisible, isCursorOverlayEnabled in
+                Self.canOverlayShowSilentAnswer(isOverlayVisible: isOverlayVisible, isCursorOverlayEnabled: isCursorOverlayEnabled)
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
     )
     /// The local agent CLI that answers. It keeps the conversation's memory
     /// itself, so nothing here stores earlier exchanges.
@@ -631,6 +638,16 @@ final class CompanionManager: ObservableObject {
                     self?.dictationController.handleDictationGesture(shortcutGestureEvent.shortcutGesture)
                 }
             }
+    }
+
+    /// Whether a silent answer's caption can be seen: the overlay is on
+    /// screen, or "Always show cursor" is off, so transient mode brings it
+    /// back for the answer (`bindSilentAnswerState`). With it on, the overlay
+    /// stays hidden until onboarding is done with every permission granted,
+    /// while push to talk needs only Accessibility, so the router speaks
+    /// then rather than show text nobody can see.
+    private static func canOverlayShowSilentAnswer(isOverlayVisible: Bool, isCursorOverlayEnabled: Bool) -> Bool {
+        isOverlayVisible || !isCursorOverlayEnabled
     }
 
     /// The cursor stays while a silent answer is on screen (an answer shown

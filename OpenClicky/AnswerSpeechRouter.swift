@@ -16,8 +16,9 @@ import OpenClickyCore
 /// said (`say`) and calls `stopSaying` wherever it used to stop speech, so
 /// the quiet rule lives here and nowhere else.
 ///
-/// While quiet (the setting is on and `MicrophoneUseMonitor` sees another app
-/// capturing audio), an answer isn't spoken: its text so far shows in the
+/// While quiet (the setting is on, `MicrophoneUseMonitor` sees another app
+/// capturing audio, and the overlay can show the caption), an answer isn't
+/// spoken: its text so far shows in the
 /// overlay's caption (`silentAnswerText`), even with Captions off, until the
 /// next interaction (`stopSaying`) or a click anywhere (the overlay ignores
 /// the mouse, so every click is outside it). Push to talk and dictation are
@@ -72,16 +73,25 @@ final class AnswerSpeechRouter: ObservableObject {
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
 
-    init(localSpeechSynthesizer: LocalSpeechSynthesizer, microphoneUseMonitor: MicrophoneUseMonitor) {
+    /// `canOverlayShowSilentAnswer` says whether the overlay can show the
+    /// caption (CompanionManager owns that rule). When it can't, an answer
+    /// or error kept quiet would be seen nowhere, so it's spoken instead.
+    init(
+        localSpeechSynthesizer: LocalSpeechSynthesizer,
+        microphoneUseMonitor: MicrophoneUseMonitor,
+        canOverlayShowSilentAnswer: AnyPublisher<Bool, Never>
+    ) {
         self.localSpeechSynthesizer = localSpeechSynthesizer
         self.microphoneUseMonitor = microphoneUseMonitor
-        // Both publishers emit before their properties change, so the values
+        // The publishers emit before their properties change, so the values
         // they emit are used rather than read back.
         keepingQuietCancellable = $isQuietDuringCallsEnabled
-            .combineLatest(microphoneUseMonitor.$microphoneUseState, microphoneUseMonitor.$microphoneUserNames)
-            .sink { [weak self] isQuietDuringCallsEnabled, microphoneUseState, microphoneUserNames in
+            .combineLatest(microphoneUseMonitor.$microphoneUseState, microphoneUseMonitor.$microphoneUserNames, canOverlayShowSilentAnswer)
+            .sink { [weak self] isQuietDuringCallsEnabled, microphoneUseState, microphoneUserNames, canOverlayShowSilentAnswer in
                 self?.updateKeepingQuiet(
-                    isKeepingQuiet: isQuietDuringCallsEnabled && microphoneUseState.isAnotherProcessUsingMicrophone,
+                    isKeepingQuiet: isQuietDuringCallsEnabled
+                        && microphoneUseState.isAnotherProcessUsingMicrophone
+                        && canOverlayShowSilentAnswer,
                     microphoneUserNames: microphoneUserNames
                 )
             }

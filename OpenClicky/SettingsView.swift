@@ -762,9 +762,6 @@ private struct MicrophoneSettingsRow: View {
     }
 }
 
-/// The Speaker row: a menu of "System default (<device>)" and every connected
-/// speaker. The hint says that a saved speaker isn't connected, or why speech
-/// last failed to play.
 /// "Stay quiet during calls": while another app uses the microphone, answers
 /// show on screen instead of being spoken. Its own view so it re-renders when
 /// the router or the monitor changes (SettingsView observes CompanionManager,
@@ -791,6 +788,9 @@ private struct QuietDuringCallsSettingsRow: View {
     }
 }
 
+/// The Speaker row: a menu of "System default (<device>)" and every connected
+/// speaker. The hint says that a saved speaker isn't connected, or why speech
+/// last failed to play.
 private struct SpeakerSettingsRow: View {
     @ObservedObject var audioDeviceCatalog: AudioDeviceCatalog
     @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer

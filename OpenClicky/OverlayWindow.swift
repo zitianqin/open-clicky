@@ -869,7 +869,8 @@ private struct DictationNoticeBubbleView: View {
 ///   (`LocalSpeechSynthesizer.sentenceBeingSpoken`).
 /// - During a call, whatever the Captions setting, the answer shown instead
 ///   of spoken (`AnswerSpeechRouter.silentAnswerText`), until the next
-///   interaction or a click. A long answer keeps its newest lines in view.
+///   interaction or a click. A long answer scrolls inside a capped plate,
+///   pinned to its newest text.
 ///
 /// Hidden from VoiceOver: spoken sentences are already heard, and announcing
 /// them would talk over the speech; a silent answer's sentences are
@@ -896,10 +897,13 @@ private struct SpeechCaptionView: View {
     /// Nearly opaque, so light text stays legible even over a white page,
     /// while a hint of what's behind keeps the plate from feeling like a hole.
     static let plateBackgroundOpacity: Double = 0.9
-    /// A silent answer can run to paragraphs; beyond this many lines its
-    /// start is cut (the newest text is what the user is reading), so the
-    /// plate never covers most of the screen.
+    /// A silent answer can run to paragraphs; the plate grows to about this
+    /// many lines, so it never covers most of the screen, and then scrolls.
     static let maximumCaptionLineCount = 8
+    /// The plate's height cap: `maximumCaptionLineCount` lines of the
+    /// caption's font.
+    static let maximumCaptionHeight = CGFloat(maximumCaptionLineCount)
+        * NSLayoutManager().defaultLineHeight(for: .systemFont(ofSize: captionFontSize, weight: .medium))
 
     private var captionText: String? {
         if let silentAnswerText = answerSpeechRouter.silentAnswerText {
@@ -925,13 +929,35 @@ private struct SpeechCaptionView: View {
     var body: some View {
         ZStack {
             if let captionText {
-                Text(captionText)
-                    .lineLimit(Self.maximumCaptionLineCount)
-                    .truncationMode(.head)
-                    .font(.system(size: Self.captionFontSize, weight: .medium))
-                    .foregroundColor(DS.Colors.textPrimary)
-                    .multilineTextAlignment(.center)
+                // A hidden copy of the text sizes the plate: as wide as the
+                // wrapped text and as tall, up to `maximumCaptionHeight`
+                // (a scroll view alone would fill all the space offered).
+                // The scroll view on top shows the text. The overlay ignores
+                // the mouse, so the user can't scroll it; it stays pinned to
+                // the newest text instead.
+                captionTextView(captionText)
+                    .hidden()
+                    .frame(maxHeight: Self.maximumCaptionHeight)
                     .fixedSize(horizontal: false, vertical: true)
+                    .overlay {
+                        ScrollViewReader { captionScrollViewProxy in
+                            ScrollView(.vertical) {
+                                captionTextView(captionText)
+                                    .id(Self.captionTextScrollIdentifier)
+                            }
+                            // Opens at the bottom when the text first overflows,
+                            // and keeps the bottom in view as it grows (measured
+                            // on macOS 27).
+                            .defaultScrollAnchor(.bottom)
+                            // Following growth only got its own anchor role in
+                            // macOS 15 (`ScrollAnchorRole.sizeChanges`) and wasn't
+                            // measured on macOS 14, so each new sentence also
+                            // scrolls to the bottom explicitly.
+                            .onChange(of: captionText) {
+                                captionScrollViewProxy.scrollTo(Self.captionTextScrollIdentifier, anchor: .bottom)
+                            }
+                        }
+                    }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(
@@ -950,6 +976,16 @@ private struct SpeechCaptionView: View {
         .padding(.bottom, captionBottomInset)
         .animation(.easeOut(duration: 0.15), value: captionText)
         .accessibilityHidden(true)
+    }
+
+    private static let captionTextScrollIdentifier = "captionText"
+
+    private func captionTextView(_ captionText: String) -> some View {
+        Text(captionText)
+            .font(.system(size: Self.captionFontSize, weight: .medium))
+            .foregroundColor(DS.Colors.textPrimary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

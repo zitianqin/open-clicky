@@ -210,7 +210,7 @@ final class MicrophoneUseMonitor: ObservableObject {
         )
     }
 
-    private static func readScalarProperty<Value: BinaryInteger>(_ selector: AudioObjectPropertySelector, of processObjectID: AudioObjectID) -> Value? {
+    private static func readScalarProperty<Value: BinaryInteger & BitwiseCopyable>(_ selector: AudioObjectPropertySelector, of processObjectID: AudioObjectID) -> Value? {
         var propertyAddress = globalPropertyAddress(selector)
         var value: Value = 0
         var dataSize = UInt32(MemoryLayout<Value>.size)
@@ -261,9 +261,12 @@ final class MicrophoneUseMonitor: ObservableObject {
             processIdentifier = parentProcessIdentifier
         }
 
+        // The name Finder shows (localized, the bundle's display name), not
+        // the bundle's file name, which can differ (VoiceMemos.app is
+        // "Voice Memos").
         let installedAppName = microphoneUsingProcess.bundleIdentifier
             .flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
-            .map { $0.deletingPathExtension().lastPathComponent }
+            .map { FileManager.default.displayName(atPath: $0.path) }
 
         return MicrophoneUserDisplayName.displayName(
             bundleIdentifier: microphoneUsingProcess.bundleIdentifier,
