@@ -175,8 +175,16 @@ public enum JobAnnouncementFeedEvent: Hashable, Sendable {
 //   waits behind it, so the user hears how the earlier turn went first.
 // `apply` also withdraws a waiting needs-you once the job no longer needs the user,
 // and everything waiting for a job whose record was removed.
+//
+// The same rules cover the announcement being played: taken off the queue, its sound
+// playing, its line not said yet. A change that makes it untrue (the user answers the
+// approval while its sound plays) withdraws it, so `finishPlaying` returns nil and no
+// line is said.
 public struct JobAnnouncementQueue: Sendable {
     public private(set) var waitingAnnouncements: [JobAnnouncement] = []
+    // Taken by `takeNext` until `finishPlaying` or `putBackAnnouncementBeingPlayed`;
+    // nil once a change withdrew it.
+    public private(set) var announcementBeingPlayed: JobAnnouncement?
 
     public init() {}
 
@@ -187,6 +195,9 @@ public struct JobAnnouncementQueue: Sendable {
     public mutating func add(_ newAnnouncement: JobAnnouncement) {
         waitingAnnouncements.removeAll { waitingAnnouncement in
             Self.does(newAnnouncement, makeStale: waitingAnnouncement)
+        }
+        if let announcementBeingPlayed, Self.does(newAnnouncement, makeStale: announcementBeingPlayed) {
+            self.announcementBeingPlayed = nil
         }
         waitingAnnouncements.append(newAnnouncement)
     }
@@ -204,6 +215,9 @@ public struct JobAnnouncementQueue: Sendable {
                 waitingAnnouncements.removeAll { waitingAnnouncement in
                     waitingAnnouncement.jobID == changedJobRecord.id && waitingAnnouncement.kind == .needsYou
                 }
+                if announcementBeingPlayed?.jobID == changedJobRecord.id, announcementBeingPlayed?.kind == .needsYou {
+                    announcementBeingPlayed = nil
+                }
             }
             if let newAnnouncement {
                 add(newAnnouncement)
@@ -212,19 +226,34 @@ public struct JobAnnouncementQueue: Sendable {
             waitingAnnouncements.removeAll { waitingAnnouncement in
                 waitingAnnouncement.jobID == removedJobID
             }
+            if announcementBeingPlayed?.jobID == removedJobID {
+                announcementBeingPlayed = nil
+            }
         }
     }
 
-    // The oldest waiting announcement, taken off the queue.
+    // The oldest waiting announcement, taken off the queue to be played; it is the
+    // announcement being played until `finishPlaying` or `putBackAnnouncementBeingPlayed`.
     public mutating func takeNext() -> JobAnnouncement? {
         guard !waitingAnnouncements.isEmpty else { return nil }
-        return waitingAnnouncements.removeFirst()
+        let nextAnnouncement = waitingAnnouncements.removeFirst()
+        announcementBeingPlayed = nextAnnouncement
+        return nextAnnouncement
     }
 
-    // Returns an announcement that was taken but not said (a push-to-talk press cut its
-    // sound short) to the front, so it plays first once the user is done, unless a
-    // newer announcement for the job that arrived meanwhile has made it stale.
-    public mutating func putBackAtFront(_ unsaidAnnouncement: JobAnnouncement) {
+    // Its sound is over (or there was none): the announcement whose line to say now, or
+    // nil if a change withdrew it meanwhile.
+    public mutating func finishPlaying() -> JobAnnouncement? {
+        defer { announcementBeingPlayed = nil }
+        return announcementBeingPlayed
+    }
+
+    // A push-to-talk press cut the sound short: the announcement goes back to the front,
+    // so it plays first once the user is done, unless it was withdrawn or a newer
+    // announcement for the job that arrived meanwhile made it stale.
+    public mutating func putBackAnnouncementBeingPlayed() {
+        guard let unsaidAnnouncement = announcementBeingPlayed else { return }
+        announcementBeingPlayed = nil
         let isStale = waitingAnnouncements.contains { waitingAnnouncement in
             Self.does(waitingAnnouncement, makeStale: unsaidAnnouncement)
         }

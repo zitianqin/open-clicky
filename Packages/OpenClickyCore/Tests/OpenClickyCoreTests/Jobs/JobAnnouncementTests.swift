@@ -215,18 +215,51 @@ struct JobAnnouncementQueueTests {
 
     @Test func anUnsaidAnnouncementGoesBackToTheFrontUnlessItWentStale() {
         var announcementQueue = JobAnnouncementQueue()
+        announcementQueue.add(announcement(.needsYou, for: firstJobID))
         announcementQueue.add(announcement(.started, for: secondJobID))
-        announcementQueue.putBackAtFront(announcement(.needsYou, for: firstJobID))
         #expect(announcementQueue.takeNext() == announcement(.needsYou, for: firstJobID))
+        announcementQueue.putBackAnnouncementBeingPlayed()
+        #expect(announcementQueue.announcementBeingPlayed == nil)
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.needsYou, for: firstJobID), announcement(.started, for: secondJobID)])
 
+        // A newer announcement for the job, waiting or arriving while its sound plays,
+        // makes it stale.
+        #expect(announcementQueue.takeNext() == announcement(.needsYou, for: firstJobID))
         announcementQueue.add(announcement(.done, for: firstJobID))
-        announcementQueue.putBackAtFront(announcement(.started, for: firstJobID))
+        announcementQueue.putBackAnnouncementBeingPlayed()
         #expect(announcementQueue.waitingAnnouncements == [announcement(.started, for: secondJobID), announcement(.done, for: firstJobID)])
 
         // An unsaid ending survives the next turn starting, and goes first.
-        announcementQueue.add(announcement(.started, for: secondJobID))
-        announcementQueue.putBackAtFront(announcement(.failed, for: secondJobID))
-        #expect(announcementQueue.takeNext() == announcement(.failed, for: secondJobID))
+        var endingQueue = JobAnnouncementQueue()
+        endingQueue.add(announcement(.failed, for: secondJobID))
+        #expect(endingQueue.takeNext() == announcement(.failed, for: secondJobID))
+        endingQueue.add(announcement(.started, for: secondJobID))
+        endingQueue.putBackAnnouncementBeingPlayed()
+        #expect(endingQueue.takeNext() == announcement(.failed, for: secondJobID))
+        #expect(endingQueue.finishPlaying() == announcement(.failed, for: secondJobID))
+        #expect(endingQueue.finishPlaying() == nil)
+    }
+
+    // The user answered the approval while its sound played: no "needs you" line.
+    @Test func leavingNeedsYouWithdrawsTheNeedsYouBeingPlayed() throws {
+        var firstJobRecord = try runningRecord(firstJobID)
+        let approvalRequest = JobApprovalRequest(requestID: "first", toolName: "WebFetch", displayName: "Fetch", inputSummary: "Read a page", toolInput: .object([:]), target: .url("https://example.com"))
+        try firstJobRecord.applyLifecycleEvent(.approvalRequested(approvalRequest), at: firstJobRecord.createdAt)
+
+        var announcementQueue = JobAnnouncementQueue()
+        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.needsYou, for: firstJobID)))
+        #expect(announcementQueue.takeNext() == announcement(.needsYou, for: firstJobID))
+        try firstJobRecord.applyLifecycleEvent(.approvalAnswered(requestID: "first"), at: firstJobRecord.createdAt)
+        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: nil))
+        #expect(announcementQueue.finishPlaying() == nil)
+
+        // Withdrawn while a press had cut its sound short: it doesn't come back.
+        try firstJobRecord.applyLifecycleEvent(.approvalRequested(approvalRequest), at: firstJobRecord.createdAt)
+        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.needsYou, for: firstJobID)))
+        #expect(announcementQueue.takeNext() == announcement(.needsYou, for: firstJobID))
+        announcementQueue.apply(.jobRecordRemoved(firstJobID))
+        announcementQueue.putBackAnnouncementBeingPlayed()
+        #expect(announcementQueue.isEmpty)
     }
 
     private func runningRecord(_ jobID: JobID) throws -> JobRecord {

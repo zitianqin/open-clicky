@@ -66,9 +66,10 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     private let isChatOrPressBusy: () -> Bool
 
     private var announcementQueue = JobAnnouncementQueue()
-    /// The announcement whose sound is playing, with that sound; its line is
-    /// said when the sound finishes.
-    private var announcementPlayingItsSound: (announcement: JobAnnouncement, sound: NSSound)?
+    /// The sound of the queue's announcement being played, until it finishes
+    /// or a press or a speaker change stops it; the line is said when it
+    /// finishes, unless a change withdrew the announcement meanwhile.
+    private var playingAnnouncementSound: NSSound?
     private var chatOrPressBusyStateCancellable: AnyCancellable?
     private var speakerResolutionCancellable: AnyCancellable?
 
@@ -126,13 +127,13 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     /// would be heard by the microphone, so it stops, and its announcement
     /// waits to be played again once the user is done.
     func shortcutPressBegan() {
-        guard let (interruptedAnnouncement, interruptedSound) = announcementPlayingItsSound else { return }
+        guard let interruptedSound = playingAnnouncementSound else { return }
         // Let go first, so a delegate callback from the stop finds nothing
         // to say.
-        announcementPlayingItsSound = nil
+        playingAnnouncementSound = nil
         interruptedSound.delegate = nil
         interruptedSound.stop()
-        announcementQueue.putBackAtFront(interruptedAnnouncement)
+        announcementQueue.putBackAnnouncementBeingPlayed()
     }
 
     /// The sound was set to play on the old speaker, and `NSSound` doesn't
@@ -140,30 +141,30 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     /// it stops (the delegate is let go first, so the stop's callback finds
     /// nothing to say) and the line is said now.
     private func speakerChangedDuringSound() {
-        guard let (announcementOfSound, playingSound) = announcementPlayingItsSound else { return }
+        guard let playingSound = playingAnnouncementSound else { return }
         Self.logger.notice("The speaker changed during a job sound; stopping it and saying the line")
-        announcementPlayingItsSound = nil
+        playingAnnouncementSound = nil
         playingSound.delegate = nil
         playingSound.stop()
-        sayLine(of: announcementOfSound)
+        sayLineOfAnnouncementBeingPlayed()
     }
 
     // MARK: - Playing
 
     private func playNextAnnouncementIfFree() {
-        guard announcementPlayingItsSound == nil, !isChatOrPressBusy() else { return }
+        guard playingAnnouncementSound == nil, !isChatOrPressBusy() else { return }
         guard let nextAnnouncement = announcementQueue.takeNext() else { return }
 
         guard isJobSoundsEnabled, !answerSpeechRouter.isKeepingQuiet else {
             // No sound (switched off, or quiet during a call: the caption
             // still shows), so straight to the line.
-            sayLine(of: nextAnnouncement)
+            sayLineOfAnnouncementBeingPlayed()
             return
         }
         let soundName = Self.soundName(for: nextAnnouncement.kind)
         guard let announcementSound = NSSound(named: soundName) else {
             Self.logger.error("The system sound \(soundName, privacy: .public) is missing; saying the line without it")
-            sayLine(of: nextAnnouncement)
+            sayLineOfAnnouncementBeingPlayed()
             return
         }
         // The speaker chosen in Settings › Voice, like speech; nil follows
@@ -174,26 +175,27 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         guard announcementSound.play() else {
             Self.logger.error("The system sound \(soundName, privacy: .public) didn't play; saying the line without it")
             announcementSound.delegate = nil
-            sayLine(of: nextAnnouncement)
+            sayLineOfAnnouncementBeingPlayed()
             return
         }
-        announcementPlayingItsSound = (nextAnnouncement, announcementSound)
+        playingAnnouncementSound = announcementSound
     }
 
     /// Called on the main actor (the header marks it `NS_SWIFT_UI_ACTOR`).
     func sound(_ finishedSound: NSSound, didFinishPlaying finishedPlaying: Bool) {
-        guard let (announcementOfSound, playingSound) = announcementPlayingItsSound, playingSound === finishedSound else { return }
-        announcementPlayingItsSound = nil
+        guard let playingSound = playingAnnouncementSound, playingSound === finishedSound else { return }
+        playingAnnouncementSound = nil
         finishedSound.delegate = nil
-        sayLine(of: announcementOfSound)
+        sayLineOfAnnouncementBeingPlayed()
     }
 
-    /// Hands the line to the router (spoken, or a caption during a call),
-    /// then looks for the next announcement: a spoken line is queued speech,
-    /// so that one waits for it; a caption or a sound-only announcement
-    /// lets the next one play now.
-    private func sayLine(of jobAnnouncement: JobAnnouncement) {
-        if isJobSpeechEnabled, let spokenLine = jobAnnouncement.spokenLine {
+    /// Hands the line of the announcement being played to the router
+    /// (spoken, or a caption during a call), unless a change withdrew it
+    /// while its sound played, then looks for the next announcement: a
+    /// spoken line is queued speech, so that one waits for it; a caption or a
+    /// sound-only announcement lets the next one play now.
+    private func sayLineOfAnnouncementBeingPlayed() {
+        if let jobAnnouncement = announcementQueue.finishPlaying(), isJobSpeechEnabled, let spokenLine = jobAnnouncement.spokenLine {
             answerSpeechRouter.announceJobUpdate(spokenLine, voiceOverPriority: Self.voiceOverPriority(for: jobAnnouncement.kind))
         }
         playNextAnnouncementIfFree()
