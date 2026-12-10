@@ -21,7 +21,8 @@ public enum DictationCommand: Equatable, Sendable {
     // Stop the hands-free recording and type what was heard.
     case finishHandsFree
     // Stop the hands-free recording and leave what was heard on the clipboard, without
-    // pasting: the screen was locked, so no field the user chose has focus.
+    // pasting: the user is leaving the Mac (sleep, a user switch, the screen locking), so
+    // no field they chose can be trusted to have focus.
     case finishHandsFreeToClipboard
     // Throw the recording away without typing anything. Any answer the press paused
     // carries on.
@@ -179,8 +180,10 @@ public struct DictationGestureInterpreter: Equatable, Sendable {
 
     // Hands-free dictation ended without the user's tap. Whatever was heard is typed (the
     // words are the user's, and the paste still checks the field before typing), so
-    // nothing said is lost; after a screen lock it is copied instead, since a paste then
-    // has no field the user chose. A tap waiting for its second tap is thrown away, as
+    // nothing said is lost. When the user is leaving the Mac (sleep, a user switch or the
+    // screen locking) it is copied instead, since a paste then has no reliable target:
+    // the order of the sleep and lock notices wasn't measured, so a paste on sleep could
+    // land on the lock screen. A tap waiting for its second tap is thrown away, as
     // its deadline would. Nil otherwise: a held press ends with its own release.
     public mutating func command(for handsFreeDictationInterruption: HandsFreeDictationInterruption) -> DictationCommand? {
         if phase == .awaitingSecondTap {
@@ -189,7 +192,12 @@ public struct DictationGestureInterpreter: Equatable, Sendable {
         }
         guard isHandsFree else { return nil }
         phase = .notDictating
-        return handsFreeDictationInterruption == .screenLocked ? .finishHandsFreeToClipboard : .finishHandsFree
+        switch handsFreeDictationInterruption {
+        case .maximumDurationReached, .pushToTalkPressed:
+            return .finishHandsFree
+        case .systemSleepOrSessionSwitch, .screenLocked:
+            return .finishHandsFreeToClipboard
+        }
     }
 
     // The dictation ended for another reason (a password field, a listening failure, a

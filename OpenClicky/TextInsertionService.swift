@@ -113,7 +113,7 @@ final class TextInsertionService {
         case cannotWatchKeyboard = "couldn't watch for modifier keys being let go"
         case noPasteKeyInLayout = "no key types v in the keyboard layout"
         case couldNotPreparePaste = "couldn't prepare the paste"
-        case screenLocked = "the screen was locked"
+        case userLeftTheMac = "the Mac went to sleep, switched user or locked its screen"
     }
 
     /// Watches, from the release to the paste, for the modifier keys being
@@ -246,13 +246,14 @@ final class TextInsertionService {
     }
 
     /// Leaves `transcript` on the clipboard without trying to paste it: the
-    /// screen was locked, so no field the user chose has focus, and a paste
-    /// would land in whatever the lock screen has.
-    func copyBecauseTheScreenWasLocked(_ transcript: String) -> DictationInsertionOutcome {
+    /// user is leaving the Mac (sleep, a user switch, the screen locking), so
+    /// no field they chose can be trusted to have focus, and a paste could
+    /// land on the lock screen.
+    func copyBecauseTheUserLeftTheMac(_ transcript: String) -> DictationInsertionOutcome {
         stopWatchingKeyboard()
         let plainTranscript = DictationInsertionText.textToInsert(transcript: transcript, textBeforeInsertionPoint: nil)
         guard !plainTranscript.isEmpty else { return .nothingInserted }
-        return copyToClipboard(plainTranscript, because: .screenLocked)
+        return copyToClipboard(plainTranscript, because: .userLeftTheMac)
     }
 
     /// Types `transcript` into `focusedFieldAtPress`'s field by pasting it,

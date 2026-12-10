@@ -56,8 +56,11 @@ final class DictationController: ObservableObject {
     /// After a tap, throws its recording away once the double-tap interval
     /// passes with no second press (`DictationCommand.awaitSecondTap`).
     private var secondTapDeadlineTask: Task<Void, Never>?
+    /// The deadline `secondTapDeadlineTask` is waiting for.
+    private var secondTapDeadlineIdentifier: UUID?
     /// True when the text should go to the clipboard without a paste: the
-    /// screen was locked during hands-free dictation.
+    /// user left the Mac (sleep, a user switch, the screen locking) during
+    /// hands-free dictation.
     private var isCopyingInsteadOfPasting = false
     /// Locking the screen ends hands-free dictation (see
     /// `screenLockedNotificationName`).
@@ -320,7 +323,7 @@ final class DictationController: ObservableObject {
     /// The tap that ends hands-free dictation was let go, or an
     /// interruption ended it: the recording stops and what was heard is
     /// typed into the field focused at the start, or only copied when
-    /// `isCopyingInsteadOfPasting` (the screen was locked).
+    /// `isCopyingInsteadOfPasting` (the user left the Mac).
     private func finishHandsFreeDictation(isCopyingInsteadOfPasting: Bool) {
         endHandsFreeState()
         self.isCopyingInsteadOfPasting = isCopyingInsteadOfPasting
@@ -346,6 +349,10 @@ final class DictationController: ObservableObject {
     private func armSecondTapDeadline() {
         let doubleTapInterval = NSEvent.doubleClickInterval
         secondTapDeadlineTask?.cancel()
+        // Marks this deadline, so a stale one waking after a newer one was
+        // armed can't clear or act for it.
+        let secondTapDeadlineIdentifier = UUID()
+        self.secondTapDeadlineIdentifier = secondTapDeadlineIdentifier
         secondTapDeadlineTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(doubleTapInterval))
@@ -353,7 +360,8 @@ final class DictationController: ObservableObject {
                 // Cancelled: the second press came, or the dictation ended.
                 return
             }
-            guard let self else { return }
+            // Cancelled after the sleep ended but before this ran.
+            guard !Task.isCancelled, let self, self.secondTapDeadlineIdentifier == secondTapDeadlineIdentifier else { return }
             self.secondTapDeadlineTask = nil
             if let dictationCommand = self.dictationGestureInterpreter.secondTapDeadlinePassed() {
                 self.carryOut(dictationCommand)
@@ -437,7 +445,7 @@ final class DictationController: ObservableObject {
             if case .passwordField = focusedFieldAtPress { return }
             guard !Task.isCancelled else { return }
             let dictationInsertionOutcome = isCopyingInsteadOfPasting
-                ? textInsertionService.copyBecauseTheScreenWasLocked(finalTranscript)
+                ? textInsertionService.copyBecauseTheUserLeftTheMac(finalTranscript)
                 : await textInsertionService.insert(finalTranscript, into: focusedFieldAtPress)
             guard let self, !Task.isCancelled else { return }
             self.showNotice(for: dictationInsertionOutcome)

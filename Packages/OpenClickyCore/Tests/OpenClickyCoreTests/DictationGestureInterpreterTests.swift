@@ -124,11 +124,12 @@ struct DictationGestureInterpreterTests {
 
     // MARK: - Interruptions
 
-    @Test func interruptionsTypeWhatWasHeardExceptAScreenLockWhichCopiesIt() {
+    // Leaving the Mac (sleep, user switch, lock) copies instead of pasting.
+    @Test func interruptionsTypeWhatWasHeardOrCopyItWhenTheUserLeaves() {
         let expectedCommands: [(HandsFreeDictationInterruption, DictationCommand)] = [
             (.maximumDurationReached, .finishHandsFree),
             (.pushToTalkPressed, .finishHandsFree),
-            (.systemSleepOrSessionSwitch, .finishHandsFree),
+            (.systemSleepOrSessionSwitch, .finishHandsFreeToClipboard),
             (.screenLocked, .finishHandsFreeToClipboard),
         ]
         for (interruption, expectedCommand) in expectedCommands {
