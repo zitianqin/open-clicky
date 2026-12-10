@@ -191,6 +191,17 @@ struct AgentReplySuggestionsAndDisplayTests {
         }
     }
 
+    // The display and the end of the reply read tag openings the same way, beyond ASCII:
+    // the dotless "ı" uppercases to "I", but `[poınt:` isn't a tag, so it is shown and
+    // spoken alike (`parse` checks the shown text against the end-of-reply reading).
+    @Test func aLookAlikeTagOpeningIsShownAndSpokenAlike() {
+        for deltas in everyChunking(of: "See [po\u{131}nt:10,20] here.") {
+            let parsedReply = parse(deltas)
+            #expect(parsedReply.displayedText == "See [po\u{131}nt:10,20] here.", "\(deltas)")
+            #expect(parsedReply.ending.pointTarget == nil, "\(deltas)")
+        }
+    }
+
     // A NEXT tag inside a POINT tag doesn't end it: the whole POINT tag is hidden, as at
     // the end of the reply, and the NEXT tag still gives the suggestions.
     @Test func aNextTagInsideAPointTagIsHiddenWithIt() {

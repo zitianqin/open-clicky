@@ -69,14 +69,13 @@ struct DisplayableReplyTextFilter: Sendable {
 
             case .holdingPossibleTagOpening(let heldBackText):
                 let possibleTagOpening = heldBackText + String(character)
-                let uppercasedPossibleTagOpening = possibleTagOpening.uppercased()
-                if uppercasedPossibleTagOpening == AgentReplyStreamParser.jobTagOpening {
+                if Self.isText(possibleTagOpening, theTagOpening: AgentReplyStreamParser.jobTagOpening) {
                     filterState = .insideJobDirective
-                } else if uppercasedPossibleTagOpening == AgentReplyStreamParser.nextTagOpening {
+                } else if Self.isText(possibleTagOpening, theTagOpening: AgentReplyStreamParser.nextTagOpening) {
                     startHidingTag(.next, appendingTo: &displayableText)
-                } else if uppercasedPossibleTagOpening == AgentReplyStreamParser.pointTagOpening {
+                } else if Self.isText(possibleTagOpening, theTagOpening: AgentReplyStreamParser.pointTagOpening) {
                     startHidingTag(.point, appendingTo: &displayableText)
-                } else if Self.tagOpenings.contains(where: { $0.hasPrefix(uppercasedPossibleTagOpening) }) {
+                } else if Self.tagOpenings.contains(where: { tagOpening in Self.doesTagOpening(tagOpening, startWith: possibleTagOpening) }) {
                     filterState = .holdingPossibleTagOpening(possibleTagOpening)
                 } else {
                     // Not a tag after all: show the "[" and read what followed it again,
@@ -88,8 +87,7 @@ struct DisplayableReplyTextFilter: Sendable {
 
             case .insideTag(let hiddenTagKind, let lastCharactersSeen, let isEscapingNextCharacter):
                 let updatedLastCharactersSeen = String((lastCharactersSeen + String(character)).suffix(Self.lastCharactersSeenLength))
-                let uppercasedLastCharactersSeen = updatedLastCharactersSeen.uppercased()
-                if uppercasedLastCharactersSeen.hasSuffix(AgentReplyStreamParser.jobTagOpening) {
+                if Self.doesText(updatedLastCharactersSeen, endWithTagOpening: AgentReplyStreamParser.jobTagOpening) {
                     filterState = .insideJobDirective
                     continue
                 }
@@ -113,7 +111,7 @@ struct DisplayableReplyTextFilter: Sendable {
                     filterState = .insideTag(.point, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: false)
                 case .point where character == AgentReplyStreamParser.tagClosing:
                     filterState = .showingText
-                case .point where uppercasedLastCharactersSeen.hasSuffix(AgentReplyStreamParser.nextTagOpening):
+                case .point where Self.doesText(updatedLastCharactersSeen, endWithTagOpening: AgentReplyStreamParser.nextTagOpening):
                     // Its "]" doesn't end the POINT tag, as at the end of the reply.
                     filterState = .insideTag(.nextInsidePoint, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: false)
                 case .next, .nextInsidePoint, .point:
@@ -145,5 +143,20 @@ struct DisplayableReplyTextFilter: Sendable {
     private mutating func show(_ shownText: String, appendingTo displayableText: inout String) {
         displayableText += shownText
         lastShownCharacter = shownText.last ?? lastShownCharacter
+    }
+
+    // The end-of-reply reading finds tag openings with `.caseInsensitive`, so the filter
+    // compares the same way: `uppercased()` would also match characters that search
+    // doesn't (the dotless "ı" uppercases to "I"), hiding a tag that is then spoken.
+    private static func isText(_ text: String, theTagOpening tagOpening: String) -> Bool {
+        text.compare(tagOpening, options: .caseInsensitive) == .orderedSame
+    }
+
+    private static func doesTagOpening(_ tagOpening: String, startWith text: String) -> Bool {
+        tagOpening.range(of: text, options: [.caseInsensitive, .anchored]) != nil
+    }
+
+    private static func doesText(_ text: String, endWithTagOpening tagOpening: String) -> Bool {
+        text.range(of: tagOpening, options: [.caseInsensitive, .anchored, .backwards]) != nil
     }
 }
