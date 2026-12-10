@@ -14,6 +14,10 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
     case sessionNotClaimed(JobID)
     // `claimSession` on a job that isn't starting: only a job given a slot may spawn.
     case sessionClaimedWhileNotStarting(jobID: JobID, lifecycleState: JobLifecycleState)
+    // `queueFollowUp` on a job that isn't queued. Outside the queue the pending turn is
+    // cleared by the next state change, so the follow-up (and any turn a Resume would
+    // restore) would be silently lost: resume first, then queue the follow-up.
+    case followUpQueuedWhileNotQueued(jobID: JobID, lifecycleState: JobLifecycleState)
     case couldNotDelete(path: String, detail: String)
     // Something other than a real folder (a link, a file) is where the job's folder
     // should be, so using it could touch something that isn't the job's.
@@ -40,6 +44,8 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
             return "Job \(jobID.shortID) has no session claim"
         case .sessionClaimedWhileNotStarting(let jobID, let lifecycleState):
             return "Job \(jobID.shortID) can't start its agent while \(lifecycleState)"
+        case .followUpQueuedWhileNotQueued(let jobID, let lifecycleState):
+            return "Job \(jobID.shortID) can't take a follow-up while \(lifecycleState); resume it first"
         case .couldNotDelete(let path, let detail):
             return "Couldn't delete \(path): \(detail)"
         case .workspaceFolderDoesNotBelongToJob(let path):

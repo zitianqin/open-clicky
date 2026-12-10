@@ -159,7 +159,7 @@ public actor ClaudeJobSession {
         // A cancel that landed before `run()` read the record finished the queued job;
         // there is nothing to run, and the caller did nothing wrong.
         guard queuedJobRecord.lifecycleState != .finished(outcome: .cancelled) else { return }
-        guard let turn = queuedJobRecord.pendingTurn else {
+        guard queuedJobRecord.pendingTurn != nil else {
             throw .noPendingTurn(jobID)
         }
         // A quit that landed before the slot grant (before `run()`, or while the record
@@ -177,6 +177,14 @@ public actor ClaudeJobSession {
             }
             guard case .saveFailed(_, let detail) = error else { throw .store(error) }
             await finishTurn(with: .failed(reason: .recordSaveFailed(detail: detail)))
+            return
+        }
+        // The turn the slot grant took off the queue, not the one read above: a follow-up
+        // queued while the record was read was added to it, and must be what's sent. The
+        // grant always moves a pending turn here (`JobRecord.setLifecycleState`), and the
+        // job was queued with one, so this can only fail if that rule is broken.
+        guard let turn = startingJobRecord.unansweredTurn else {
+            await finishTurn(with: .failed(reason: .couldNotStart(detail: "No turn was waiting when the job started")))
             return
         }
         progressTracker = ClaudeJobProgressTracker(planSteps: startingJobRecord.planSteps)

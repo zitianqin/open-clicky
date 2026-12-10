@@ -624,9 +624,23 @@ struct ClaudeJobSessionTests {
         // follow-up is added after it rather than replacing it.
         try await harness.store.applyLifecycleEvent(.resumeRequested, to: harness.jobRecord.id, at: .now)
         #expect(try await harness.finalRecord().pendingTurn == .followUp(message: "Add a second file."))
-        let requeuedRecord = try await harness.store.update(harness.jobRecord.id) { jobRecord in jobRecord.queueFollowUp(message: "And a third.") }
+        let requeuedRecord = try await harness.store.update(harness.jobRecord.id) { (jobRecord: inout JobRecord) throws(JobStoreError) in try jobRecord.queueFollowUp(message: "And a third.") }
         #expect(requeuedRecord.pendingTurn == .followUp(message: "Add a second file.\n\nAnd a third."))
         #expect(requeuedRecord.unansweredTurn == nil)
+    }
+
+    // Outside the queue the pending turn is cleared by the next state change, so a
+    // follow-up there would be silently lost, along with any turn a Resume would restore.
+    @Test(.timeLimit(.minutes(1)))
+    func followUpIsRefusedUnlessTheJobIsQueued() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        try await harness.store.applyLifecycleEvent(.cancelRequested, to: harness.jobRecord.id, at: .now)
+        let finishedRecord = try await harness.finalRecord()
+        await #expect(throws: JobStoreError.followUpQueuedWhileNotQueued(jobID: finishedRecord.id, lifecycleState: finishedRecord.lifecycleState)) {
+            try await harness.store.update(harness.jobRecord.id) { (jobRecord: inout JobRecord) throws(JobStoreError) in try jobRecord.queueFollowUp(message: "Too early.") }
+        }
+        #expect(try await harness.finalRecord().pendingTurn == nil)
     }
 
     @Test(.timeLimit(.minutes(1)))

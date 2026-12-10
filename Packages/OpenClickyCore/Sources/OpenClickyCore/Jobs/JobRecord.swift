@@ -201,8 +201,12 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // Sets the follow-up the next turn sends. A turn restored from `unansweredTurn` is
     // kept ahead of it, so neither message is lost. A restored brief needs no merging:
     // it was never answered, so the job has no session yet, and a follow-up in a new
-    // session carries the brief anyway (`ClaudeJobLaunchArguments.turnText`).
-    public mutating func queueFollowUp(message: String) {
+    // session carries the brief anyway (`ClaudeJobLaunchArguments.turnText`). Only a
+    // queued job takes a follow-up (after `resumeRequested`, which restores the turn).
+    public mutating func queueFollowUp(message: String) throws(JobStoreError) {
+        guard lifecycleState == .queued else {
+            throw .followUpQueuedWhileNotQueued(jobID: id, lifecycleState: lifecycleState)
+        }
         switch pendingTurn {
         case .followUp(let restoredMessage)?:
             pendingTurn = .followUp(message: restoredMessage + "\n\n" + message)
