@@ -173,6 +173,14 @@ struct BlueCursorView: View {
 
     private let fullWelcomeMessage = "hey! i'm openclicky"
 
+    /// Puts the dictation pen just clear of the waveform's right edge (five
+    /// 2 pt bars with 2 pt gaps, about 18 pt wide, centred on the cursor).
+    private static let dictationPenOffsetFromWaveform: CGFloat = 16
+
+    private var isShowingWaveform: Bool {
+        companionManager.voiceState == .listening || companionManager.voiceState == .dictating
+    }
+
     /// The cursor fades in slowly on onboarding so the user notices it
     /// before the welcome bubble starts typing.
     private static let welcomeCursorFadeInDuration: TimeInterval = 2.0
@@ -319,12 +327,32 @@ struct BlueCursorView: View {
                     value: triangleRotationDegrees
                 )
 
-            // Blue waveform — replaces the triangle while listening
+            // Blue waveform — replaces the triangle while listening or dictating
             BlueCursorWaveformView(audioPowerLevel: companionManager.currentAudioPowerLevel)
-                .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .listening ? cursorOpacity : 0)
+                .opacity(buddyIsVisibleOnThisScreen && isShowingWaveform ? cursorOpacity : 0)
                 .position(cursorPosition)
                 .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
                 .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
+
+            // Pen beside the waveform while dictating, so typing into the
+            // focused field reads differently from asking OpenClicky.
+            Image(systemName: "pencil")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(DS.Colors.overlayCursorBlue)
+                .shadow(color: DS.Colors.overlayCursorBlue.opacity(0.6), radius: 6, x: 0, y: 0)
+                .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .dictating ? cursorOpacity : 0)
+                .position(x: cursorPosition.x + Self.dictationPenOffsetFromWaveform, y: cursorPosition.y)
+                .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
+                .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
+                .accessibilityHidden(true)
+
+            // A dictation notice ("Copied. Press ⌘V to paste") by the cursor.
+            if buddyIsVisibleOnThisScreen {
+                DictationNoticeBubbleView(
+                    dictationController: companionManager.dictationController,
+                    cursorPosition: cursorPosition
+                )
+            }
 
             // Blue spinner — shown while processing: finishing the transcript, then waiting for the agent until its first sentence is spoken
             BlueCursorSpinnerView()
@@ -777,6 +805,53 @@ private struct BlueCursorWaveformView: View {
         let reactiveHeight = easedAudioPowerLevel * 10 * listeningBarProfile[barIndex]
         let idlePulse = (sin(animationPhase) + 1) / 2 * 1.5
         return 3 + reactiveHeight + idlePulse
+    }
+}
+
+// MARK: - Dictation Notice
+
+/// One line from dictation next to the cursor, in the same blue bubble as
+/// the cursor's other messages: why it refused ("Can't dictate into password
+/// fields"), or that the text went to the clipboard. DictationController
+/// clears it after a few seconds and also announces it to VoiceOver, so the
+/// bubble itself is hidden from VoiceOver. The overlay ignores the mouse, so
+/// it has no hover or pointer behaviour.
+private struct DictationNoticeBubbleView: View {
+    @ObservedObject var dictationController: DictationController
+    let cursorPosition: CGPoint
+
+    @State private var noticeBubbleSize: CGSize = .zero
+
+    var body: some View {
+        ZStack {
+            if let overlayNoticeText = dictationController.overlayNoticeText {
+                Text(overlayNoticeText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(DS.Colors.overlayCursorBlue)
+                            .shadow(color: DS.Colors.overlayCursorBlue.opacity(0.5), radius: 6, x: 0, y: 0)
+                    )
+                    .fixedSize()
+                    .overlay(
+                        GeometryReader { geometry in
+                            Color.clear
+                                .preference(key: SizePreferenceKey.self, value: geometry.size)
+                        }
+                    )
+                    .position(x: cursorPosition.x + 10 + (noticeBubbleSize.width / 2), y: cursorPosition.y + 18)
+                    .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
+                    .onPreferenceChange(SizePreferenceKey.self) { newSize in
+                        noticeBubbleSize = newSize
+                    }
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: dictationController.overlayNoticeText)
+        .accessibilityHidden(true)
     }
 }
 
