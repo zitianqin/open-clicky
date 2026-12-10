@@ -42,7 +42,7 @@ Click the agent's name in the Agent section to switch between Claude Code and Co
    - **Claude Code** runs with no tools and none of your own hooks, plugins, skills, MCP servers or CLAUDE.md files (admin-managed policy and plugins still apply), and no session saved to disk.
    - **Codex** runs as `codex app-server` with a read-only sandbox, no approvals, an ephemeral thread, its tool features off, your `notify` program off, and every one of your MCP servers off. If an MCP server's name can't be turned off from the command line (it has characters other than letters, digits, `-` and `_`), OpenClicky doesn't start Codex and tells you which server to rename or remove in `~/.codex/config.toml`. Codex has no setting that turns sub-agents off, so OpenClicky also watches every turn: one that starts running a command, calling a tool, running a hook, changing files, asking for an approval or starting a sub-agent is stopped (the sub-agent too, though it can finish one model round trip before the stop lands), and its Codex session is thrown away so the next question starts fresh. Settings your organisation manages in Codex's config may outrank OpenClicky's, so a managed MCP server or feature could stay on. If one acts, its first call (an MCP call runs outside Codex's sandbox) can complete before OpenClicky stops the turn and discards the session. If Codex won't start with these settings, OpenClicky doesn't start it at all. OpenClicky asks Codex for low reasoning effort on each question, for quicker spoken answers, when the model the session runs supports it.
 4. The answer streams back and each sentence is spoken as soon as it's complete by the Mac's built-in speech synthesizer, on the speaker you picked.
-5. If the answer ends with a `[POINT:x,y:label]` tag, the cursor flies to that spot (on whichever screen it names) and points at it.
+5. If the answer ends with a `[POINT:x,y:label]` tag, the cursor flies to that spot (on whichever screen it names) and points at it. A `[JOB:…]` tag after it starts, continues or cancels a background job; nothing from that tag on is spoken.
 
 ### Stay quiet during calls
 
@@ -58,12 +58,24 @@ Hold your dictation shortcut in any app, speak, and let go: what you said is typ
 - **Password fields** are refused: the cursor says "Can't dictate into password fields" and what was recorded is thrown away.
 - **Secure input** (on while a password field has focus, in Terminal with Secure Keyboard Entry, and at a `sudo` password prompt) hides key presses from OpenClicky's keyboard watch, so a key you press after letting go may not hold the paste back. Dictation still goes ahead, unless the focused field is itself a password field; a terminal's password prompt isn't one, so don't dictate into it.
 
+### Background jobs
+
+With Claude Code as the agent, you can ask for bigger work to happen in the background ("put together a comparison of these three tents"). Claude says what it's starting, and a card in the top-right corner of your screen shows the job's plan as it works, then its summary and the files it wrote. Up to three jobs run at once; more wait their turn. Ask "how's the report going?" or "add a section on prices" and Claude answers from, or adds to, the jobs it knows about.
+
+- **What a job can do:** read and write files in its own new folder, `~/OpenClicky Jobs/<job>`, search and fetch the web, and keep a plan. Every web search and fetch asks you first on the card, every time (the card shows the full address). Allow once and Deny are click-only, so a stray Return can't approve anything.
+- **What it can't do:** see your screen, run commands, or open, read or change your own files, repos, apps, mail or accounts. It sees only the brief Claude wrote for it.
+- **It's a Claude Code session:** under your Claude account and usage limits, with the model picked for Claude Code in the panel. Run `claude --resume` in a job's folder to see its session.
+- **Keep the Mac awake:** OpenClicky keeps it from idle-sleeping while a job runs, but closing the lid still sleeps it. Quitting OpenClicky stops running jobs; their cards offer Resume next time.
+- **Files it reports** can only be shown in Finder, never opened from the card, and only when they're inside the job's folder.
+- **Web pages can steer Claude:** a job's result, which may repeat text from pages it read, is shown to Claude in later turns, so a page could talk it into adding to or cancelling another of your jobs. OpenClicky says the job's name out loud when it does, and the card shows what was added.
+- Jobs are off while Codex is the agent (existing jobs keep their cards), and while another copy of OpenClicky is running.
+
 The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has its own tests (`swift test`).
 
 ## Privacy
 
 - **Screenshots** are only taken when you use the push-to-talk hotkey (never for dictation), plus one screenshot of the screen your cursor is on during the onboarding demo, after you press Start.
-- Screenshots and your words go **only to the agent you chose**, through its CLI, under your own account. That vendor's own policies apply, including any analytics their CLI collects.
+- Screenshots and your words go **only to the agent you chose**, through its CLI, under your own account. A background job gets only the brief Claude wrote for it, which may quote what was on your screen. That vendor's own policies apply, including any analytics their CLI collects.
 - **Codex reads your global `~/.codex/AGENTS.md`** into every OpenClicky session, and Codex has no setting to leave it out. Instructions there can change how it answers.
 - **Key presses**: to tell push to talk apart from other shortcuts, and to hold back a dictation's paste once you start typing, OpenClicky notices that a key was pressed anywhere, never which key or what it typed.
 - **Dictation** reads, with Accessibility, which app and window has focus, whether the field is a password field, and up to 16 characters before the cursor (to space and capitalise the text). None of it is stored or logged.
