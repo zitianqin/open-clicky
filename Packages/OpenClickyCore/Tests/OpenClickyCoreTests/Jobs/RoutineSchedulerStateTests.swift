@@ -19,9 +19,11 @@ struct RoutineSchedulerStateTests {
 
     @Test func theNetworkCountsAsUnavailableUntilThePathMonitorSaysSo() {
         var schedulerState = RoutineSchedulerState()
-        #expect(schedulerState.handle(.routinesOrRunsChanged) == [.plan(RoutineRunConditions(isSystemAwake: true, isNetworkAvailable: false))])
+        #expect(schedulerState.handle(.routinesOrRunsChanged) == [.plan])
+        #expect(schedulerState.conditions == RoutineRunConditions(isSystemAwake: true, isNetworkAvailable: false))
         _ = schedulerState.planFinished(RoutineRunPlan(decisions: [], nextDeadline: nil))
-        #expect(schedulerState.handle(.networkAvailabilityChanged(isAvailable: true)) == [.plan(onlineAndAwake)])
+        #expect(schedulerState.handle(.networkAvailabilityChanged(isAvailable: true)) == [.plan])
+        #expect(schedulerState.conditions == onlineAndAwake)
     }
 
     @Test func onlyComingOnlinePlans() {
@@ -29,7 +31,7 @@ struct RoutineSchedulerStateTests {
         #expect(schedulerState.handle(.networkAvailabilityChanged(isAvailable: true)).isEmpty)
         #expect(schedulerState.handle(.networkAvailabilityChanged(isAvailable: false)).isEmpty)
         #expect(schedulerState.conditions.isNetworkAvailable == false)
-        #expect(schedulerState.handle(.networkAvailabilityChanged(isAvailable: true)) == [.plan(onlineAndAwake)])
+        #expect(schedulerState.handle(.networkAvailabilityChanged(isAvailable: true)) == [.plan])
     }
 
     // No run starts between willSleep and didWake; the wake notes the whole sleep before
@@ -40,29 +42,30 @@ struct RoutineSchedulerStateTests {
         // A second willSleep before the wake keeps the first start.
         #expect(schedulerState.handle(.systemWillSleep(at: sleepStart.addingTimeInterval(60))).isEmpty)
         // A deadline firing in a dark wake plans with the system asleep, which starts nothing.
-        #expect(schedulerState.handle(.deadlineReached) == [.plan(RoutineRunConditions(isSystemAwake: false, isNetworkAvailable: true))])
+        #expect(schedulerState.handle(.deadlineReached) == [.plan])
+        #expect(schedulerState.conditions == RoutineRunConditions(isSystemAwake: false, isNetworkAvailable: true))
         _ = schedulerState.planFinished(RoutineRunPlan(decisions: [], nextDeadline: deadline))
 
         #expect(schedulerState.handle(.systemDidWake(at: wakeDate)) == [
             .noteSystemSlept(from: sleepStart, to: wakeDate),
-            .plan(onlineAndAwake),
+            .plan,
         ])
+        #expect(schedulerState.conditions == onlineAndAwake)
         _ = schedulerState.planFinished(RoutineRunPlan(decisions: [], nextDeadline: nil))
         // A wake without a sleep before it (missed notification) only plans.
-        #expect(schedulerState.handle(.systemDidWake(at: wakeDate)) == [.plan(onlineAndAwake)])
+        #expect(schedulerState.handle(.systemDidWake(at: wakeDate)) == [.plan])
     }
 
     @Test func plansAskedForWhileOneRunsBecomeOneMorePass() {
         var schedulerState = onlineState()
-        #expect(schedulerState.handle(.routinesOrRunsChanged) == [.plan(onlineAndAwake)])
+        #expect(schedulerState.handle(.routinesOrRunsChanged) == [.plan])
         #expect(schedulerState.handle(.clockOrTimeZoneChanged).isEmpty)
         #expect(schedulerState.handle(.deadlineReached).isEmpty)
         #expect(schedulerState.handle(.networkAvailabilityChanged(isAvailable: false)).isEmpty)
 
-        // The extra pass uses the conditions as they are now.
         #expect(schedulerState.planFinished(RoutineRunPlan(decisions: [], nextDeadline: deadline)) == [
             .armTimer(at: deadline),
-            .plan(RoutineRunConditions(isSystemAwake: true, isNetworkAvailable: false)),
+            .plan,
         ])
         #expect(schedulerState.planFinished(RoutineRunPlan(decisions: [], nextDeadline: nil)) == [.disarmTimer])
     }
@@ -72,7 +75,7 @@ struct RoutineSchedulerStateTests {
     // are about the runs' job records).
     @Test func routinesTurnedOffNeverPlanOrArmAgain() {
         var schedulerState = onlineState()
-        #expect(schedulerState.handle(.routinesOrRunsChanged) == [.plan(onlineAndAwake)])
+        #expect(schedulerState.handle(.routinesOrRunsChanged) == [.plan])
         #expect(schedulerState.handle(.routinesTurnedOff) == [.disarmTimer])
         // The plan that was running when they went off arms nothing.
         #expect(schedulerState.planFinished(RoutineRunPlan(decisions: [], nextDeadline: deadline)) == [.disarmTimer])

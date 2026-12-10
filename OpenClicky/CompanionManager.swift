@@ -162,6 +162,19 @@ final class CompanionManager: ObservableObject {
     /// be given `skillsSettings`, which a stored property's initial value
     /// can't use.
     private(set) lazy var jobsModel = JobsModel(skillsSettings: skillsSettings)
+    /// Starts routines' runs on their schedule while OpenClicky is open and
+    /// the Mac is awake, with Claude Code's saved model, the one new jobs
+    /// from chat use. Lazy, like `jobsModel`, which it is given.
+    private(set) lazy var routineScheduler = RoutineScheduler(
+        jobsModel: jobsModel,
+        modelIdentifierForNewJobs: { [unowned self] in modelIdentifierForNewJobs }
+    )
+    /// The model every new job gets, from chat or a routine: Claude Code's
+    /// saved pick, since jobs run on Claude Code whatever the chat agent;
+    /// empty means the CLI's own default (no `--model`).
+    private var modelIdentifierForNewJobs: String {
+        agentSetupManager.savedModelValue(for: .claudeCode) ?? ""
+    }
     /// Plays a sound and says a line when a job starts, finishes, fails,
     /// needs the user or is cancelled, waiting while the user or a chat
     /// answer has the floor (`isChatOrPressBusyForJobAnnouncements`).
@@ -358,6 +371,8 @@ final class CompanionManager: ObservableObject {
             .sink { [weak self] jobAnnouncementFeedEvent in
                 self?.jobAnnouncer.apply(jobAnnouncementFeedEvent)
             }
+        // Before the jobs start, so it hears the routines being loaded.
+        routineScheduler.start()
         // Recovers jobs an earlier launch left (ending leftover processes)
         // and starts the ones still waiting.
         jobsModel.start()
@@ -1232,7 +1247,7 @@ final class CompanionManager: ObservableObject {
             // mid-turn mustn't change which agent a directive came from or
             // which ids it may name.
             let chatAgentKind = agentSetupManager.selectedAgentKind
-            let newJobModelIdentifier = agentSetupManager.savedModelValue(for: .claudeCode) ?? ""
+            let newJobModelIdentifier = modelIdentifierForNewJobs
             // Also fixed here, so the job a directive starts gets the level
             // the recall block told the agent about.
             let newJobAutonomyLevel = jobsModel.autonomyLevelForNewJobs

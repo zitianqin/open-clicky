@@ -41,8 +41,10 @@ public struct RoutineSchedulerState: Hashable, Sendable {
     public enum Effect: Hashable, Sendable {
         // Call `JobCenter.noteSystemSlept(from:to:)`.
         case noteSystemSlept(from: Date, to: Date)
-        // Call `JobCenter.runDueRoutines` with these conditions, then `planFinished`.
-        case plan(RoutineRunConditions)
+        // Call `JobCenter.runDueRoutines` with `conditions` as they are when it is
+        // called (not when the effect was made: a sleep may have come in between, and
+        // no run may start after it), then `planFinished`.
+        case plan
         // Set the one wall-clock timer to fire at this date.
         case armTimer(at: Date)
         // Set the timer to never fire.
@@ -113,6 +115,6 @@ public struct RoutineSchedulerState: Hashable, Sendable {
             return []
         }
         isPlanInFlight = true
-        return [.plan(conditions)]
+        return [.plan]
     }
 }

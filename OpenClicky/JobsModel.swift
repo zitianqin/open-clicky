@@ -6,8 +6,10 @@
 //  runs every background job. It mirrors the center's events for the job
 //  cards and the panel's Jobs list, forwards directives and card actions to
 //  the center, finds Claude Code for each job, and keeps the Mac awake while
-//  a job runs. All job logic (queueing, recovery, quit, routing) is the
-//  package's; nothing here re-derives it.
+//  a job runs. It also publishes the routines and carries out
+//  `RoutineScheduler`'s calls. All job and routine logic (queueing,
+//  recovery, quit, routing, planning) is the package's; nothing here
+//  re-derives it.
 //
 
 import AppKit
@@ -59,6 +61,12 @@ final class JobsModel: ObservableObject {
     /// The jobs the panel's Jobs list shows, most recently changed first:
     /// every job, except each routine's older finished runs.
     @Published private(set) var listedJobRecordsMostRecentFirst: [JobRecord] = []
+    /// Every routine, as the routine store last published it, oldest first
+    /// (`RoutineRecord.sortedOldestFirst`, the store's own order).
+    @Published private(set) var routinesOldestFirst: [RoutineRecord] = []
+    /// Why routines are off until the next launch (routines.json couldn't be
+    /// read or saved), or nil while they work.
+    @Published private(set) var routinesTurnedOffReason: RoutineStoreError?
     /// Job folders in the store that couldn't be read at launch.
     @Published private(set) var recordLoadFailures: [JobRecordLoadFailure] = []
     @Published private(set) var activityLineByJobID: [JobID: String] = [:]
@@ -86,6 +94,22 @@ final class JobsModel: ObservableObject {
         jobAnnouncementFeedSubject.eraseToAnyPublisher()
     }
     private let jobAnnouncementFeedSubject = PassthroughSubject<JobAnnouncementFeedEvent, Never>()
+
+    /// What `RoutineScheduler` must plan again for: the routines changed or
+    /// were loaded, jobs became available or not, a routine's run finished,
+    /// or routines were turned off. Subscribe before `start()`.
+    var routineSchedulerEvents: AnyPublisher<RoutineSchedulerState.Event, Never> {
+        routineSchedulerEventsSubject.eraseToAnyPublisher()
+    }
+    private let routineSchedulerEventsSubject = PassthroughSubject<RoutineSchedulerState.Event, Never>()
+    /// The routines by id, as last published; `routinesOldestFirst` is their
+    /// listed order. Kept to tell what a routine change changed, for its
+    /// announcement.
+    private var routinesByRoutineID: [RoutineID: RoutineRecord] = [:] {
+        didSet {
+            routinesOldestFirst = RoutineRecord.sortedOldestFirst(routinesByRoutineID.values)
+        }
+    }
 
     /// Where job folders are made: `~/OpenClicky Jobs`, outside Desktop,
     /// Documents and Downloads so creating it asks for no permission.
@@ -244,6 +268,56 @@ final class JobsModel: ObservableObject {
     private func spokenTitle(of jobID: JobID) -> String {
         guard let jobTitle = jobRecordsByJobID[jobID]?.title else { return "that job" }
         return "“\(jobTitle)”"
+    }
+
+    // MARK: - Routines
+
+    /// `RoutineScheduler`'s plan: starts the due runs and saves the rest
+    /// (`JobCenter.runDueRoutines`). A run is a new job, so it gets the
+    /// skills enabled now, read again from disk like any new job's.
+    func runDueRoutines(at now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String) async -> RoutineRunPlan {
+        let skillsForNewRuns = await skillsSettings.enabledSkillsForNewJob()
+        return await jobCenter.runDueRoutines(at: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier, skillsForNewRuns: skillsForNewRuns)
+    }
+
+    /// The Mac slept from `sleepStart` to `sleepEnd`: routine runs whose brief
+    /// it broke count as interrupted, not failed.
+    func noteSystemSlept(from sleepStart: Date, to sleepEnd: Date) async {
+        await jobCenter.noteSystemSlept(from: sleepStart, to: sleepEnd)
+    }
+
+    /// A routine's new run started: its earlier finished cards are dismissed,
+    /// so each routine shows one card, its latest run's. Records and folders
+    /// stay (pruning is the center's).
+    private func dismissEarlierRunCards(whenRunStarts newRunRecord: JobRecord) {
+        let earlierRunJobIDs = RoutineRunHistory.earlierRunCardsToDismiss(whenRunStarts: newRunRecord, in: Array(jobRecordsByJobID.values))
+        for earlierRunJobID in earlierRunJobIDs {
+            setDismissed(true, for: earlierRunJobID)
+        }
+    }
+
+    private func apply(_ routineStoreChange: RoutineStoreChange) {
+        switch routineStoreChange {
+        case .routinesLoaded(let loadedRoutines):
+            routinesByRoutineID = Dictionary(uniqueKeysWithValues: loadedRoutines.map { ($0.id, $0) })
+            routineSchedulerEventsSubject.send(.routinesOrRunsChanged)
+        case .routineChanged(let changedRoutineRecord):
+            let previousRoutineRecord = routinesByRoutineID[changedRoutineRecord.id]
+            routinesByRoutineID[changedRoutineRecord.id] = changedRoutineRecord
+            let routineAnnouncement = JobAnnouncement.forRoutineTransition(from: previousRoutineRecord, to: changedRoutineRecord)
+            jobAnnouncementFeedSubject.send(.routineChanged(changedRoutineRecord, newAnnouncement: routineAnnouncement))
+            routineSchedulerEventsSubject.send(.routinesOrRunsChanged)
+        case .routineRemoved(let removedRoutineID):
+            routinesByRoutineID[removedRoutineID] = nil
+            jobAnnouncementFeedSubject.send(.routineRemoved(removedRoutineID))
+            routineSchedulerEventsSubject.send(.routinesOrRunsChanged)
+        case .routinesTurnedOff(let routineStoreError):
+            // The routines stay listed as last known; nothing runs or saves them
+            // until the next launch.
+            Self.logger.error("Routines are off until the next launch: \(routineStoreError.description, privacy: .private)")
+            routinesTurnedOffReason = routineStoreError
+            routineSchedulerEventsSubject.send(.routinesTurnedOff)
+        }
     }
 
     // MARK: - Cards and list
@@ -439,6 +513,7 @@ final class JobsModel: ObservableObject {
         case .availabilityChanged(let newAvailability):
             hasSeenAvailabilityAfterLaunchRecovery = true
             availability = newAvailability
+            routineSchedulerEventsSubject.send(.routinesOrRunsChanged)
         case .storeChanged(.recordsLoaded(let loadedJobRecords)):
             jobRecordsByJobID = Dictionary(uniqueKeysWithValues: loadedJobRecords.map { ($0.id, $0) })
         case .storeChanged(.recordChanged(let changedJobRecord)):
@@ -467,6 +542,18 @@ final class JobsModel: ObservableObject {
                 isLaunchRecoveryOver: hasSeenAvailabilityAfterLaunchRecovery
             )
             jobAnnouncementFeedSubject.send(.jobRecordChanged(changedJobRecord, newAnnouncement: jobAnnouncement))
+            if changedJobRecord.routineRun != nil {
+                if previousJobRecord == nil, hasSeenAvailabilityAfterLaunchRecovery {
+                    dismissEarlierRunCards(whenRunStarts: changedJobRecord)
+                }
+                // A finished run can pause its routine (the failure streak), which
+                // only a plan does: plan again now rather than at the next occurrence.
+                if case .finished = changedJobRecord.lifecycleState {
+                    if case .finished? = previousLifecycleState {} else {
+                        routineSchedulerEventsSubject.send(.routinesOrRunsChanged)
+                    }
+                }
+            }
         case .storeChanged(.recordRemoved(let removedJobID)):
             jobRecordsByJobID[removedJobID] = nil
             activityLineByJobID[removedJobID] = nil
@@ -483,10 +570,8 @@ final class JobsModel: ObservableObject {
             activityLineByJobID[jobID] = activityLine
         case .requestedToolsUnavailable(let jobID, let toolNames):
             turnNotesByJobID[jobID, default: JobTurnNotes()].unavailableToolNames = toolNames
-        case .routineStoreChanged:
-            // Nothing schedules or shows routines yet (the scheduler and the Routines tab
-            // come next); a routines failure arrives here as `.routinesTurnedOff`.
-            break
+        case .routineStoreChanged(let routineStoreChange):
+            apply(routineStoreChange)
         }
     }
 
