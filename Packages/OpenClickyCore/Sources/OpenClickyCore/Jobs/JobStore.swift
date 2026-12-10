@@ -105,6 +105,13 @@ public struct JobRecordLoadFailure: Hashable, Sendable {
 public actor JobStore {
     static let recordFileName = "job.json"
 
+    // Where the app keeps the job records: in Application Support, outside every folder a
+    // job's CLI may write, so a job can't edit its own record. The one spelling of the
+    // path: the app's `JobsModel` and the Mac apps helper (which must never copy from it)
+    // both read it here.
+    public static let defaultStoreFolderURL = URL.applicationSupportDirectory
+        .appending(path: "OpenClicky/Jobs", directoryHint: .isDirectory)
+
     private let rootDirectoryURL: URL
     private let agentFolderURL: URL
     // The skills library's folders (`SkillLibrary`), which, like this store, no job folder

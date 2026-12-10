@@ -121,6 +121,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if !settingsWindow.isVisible {
             launchAtLoginManager.refreshRegistrationStatusWhenSettingsWindowOpens()
             companionManager.calendarInChatSettings.refreshCalendarAccessStatus()
+            companionManager.macAppsConnectorSettings.refreshAccessStates()
         }
 
         // OpenClicky has no Dock icon and is usually not the active app, so
@@ -148,7 +149,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     /// The user may have changed Login Items, Dictation languages or
-    /// calendar access in System Settings while this window stayed open in
+    /// calendar, reminders or contacts access in System Settings while this window stayed open in
     /// the background (for example to approve OpenClicky, download a
     /// language or revoke Calendars), or added a skill folder in Finder after
     /// Open skills folder, so all of them are re-read whenever they come back
@@ -156,6 +157,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         launchAtLoginManager.refreshRegistrationStatus()
         companionManager.calendarInChatSettings.refreshCalendarAccessStatus()
+        companionManager.macAppsConnectorSettings.refreshAccessStates()
         companionManager.speechRecognitionSettings.refreshOnDeviceListeningLanguages()
         companionManager.skillsSettings.refreshSkillLibrary()
     }

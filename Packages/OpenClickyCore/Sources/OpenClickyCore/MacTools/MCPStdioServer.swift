@@ -110,7 +110,7 @@ public actor MCPStdioServer {
         let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedLine.isEmpty else { return nil }
         guard trimmedLine.utf8.count <= Self.maximumMessageLineByteCount else {
-            return Self.errorLine(id: .null, code: ErrorCode.invalidRequest, message: "Message too large")
+            return Self.oversizedLineResponse
         }
         let message: JobJSONValue
         do {
@@ -207,6 +207,11 @@ public actor MCPStdioServer {
         }
         return Self.resultLine(id: requestID, result: toolCallResult.resultValue)
     }
+
+    // The answer to a line longer than `maximumMessageLineByteCount`: the request can't be
+    // read, so it has no id. `MCPStdioLineReader` answers with it for a line it stopped
+    // reading, as `handle(line:)` does for one it is given whole.
+    public static let oversizedLineResponse = errorLine(id: .null, code: ErrorCode.invalidRequest, message: "Message too large")
 
     // No standard code exists for it; the spec only says requests other than ping
     // shouldn't come before initialize.

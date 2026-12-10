@@ -214,6 +214,9 @@ public enum JobConnectorProblem: Error, Hashable, Sendable, CustomStringConverti
     case displayNameTaken(displayName: String)
     // Two connectors in one job with the same id, so the same MCP server name.
     case connectorAttachedTwice(displayName: String)
+    // The built-in Mac apps connector's id, which Settings never saves, edits or removes
+    // (`MacAppsConnector`).
+    case reservedForMacApps
 
     public var description: String {
         switch self {
@@ -239,6 +242,8 @@ public enum JobConnectorProblem: Error, Hashable, Sendable, CustomStringConverti
             return "Another connector is called \(displayName)."
         case .connectorAttachedTwice(let displayName):
             return "The connector \(displayName) is listed twice."
+        case .reservedForMacApps:
+            return "The Mac apps connector is built in; use its switches instead."
         }
     }
 }
@@ -315,10 +320,14 @@ extension JobConnector {
                 JobConnectorEnvironmentVariable(name: environmentVariable.name.trimmingCharacters(in: .whitespaces), value: environmentVariable.value)
             }
         )
+        guard !MacAppsConnector.isReserved(id) else { throw .reservedForMacApps }
         try connector.validate()
-        let isDisplayNameTaken = otherSavedConnectors.contains { otherConnector in
-            otherConnector.id != connector.id && otherConnector.hasSameDisplayName(as: connector)
-        }
+        // The built-in connector's name counts as taken: its approval cards and the chat's
+        // abilities block would otherwise name two connectors the same.
+        let isDisplayNameTaken = connector.displayName.caseInsensitiveCompare(MacAppsConnector.displayName) == .orderedSame
+            || otherSavedConnectors.contains { otherConnector in
+                otherConnector.id != connector.id && otherConnector.hasSameDisplayName(as: connector)
+            }
         guard !isDisplayNameTaken else { throw .displayNameTaken(displayName: connector.displayName) }
         return connector
     }

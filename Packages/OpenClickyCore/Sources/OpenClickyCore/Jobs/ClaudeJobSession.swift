@@ -396,8 +396,9 @@ public actor ClaudeJobSession {
             }
             var leftOutNotices: [JobConnectorTurnNotice] = []
             for attachedConnector in startingJobRecord.attachedConnectors {
-                if let currentDefinition = await configuration.connectorLookup.currentDefinition(of: attachedConnector.id), currentDefinition.id == attachedConnector.id {
-                    turnConnectors.append(JobTurnConnector(attachment: attachedConnector, definition: currentDefinition))
+                if let currentDefinition = await configuration.connectorLookup.currentDefinition(of: attachedConnector.id), currentDefinition.id == attachedConnector.id,
+                   let turnDefinition = Self.turnDefinition(of: currentDefinition, requestedMacAppGroups: startingJobRecord.requestedMacAppGroups) {
+                    turnConnectors.append(JobTurnConnector(attachment: attachedConnector, definition: turnDefinition))
                 } else {
                     Self.logger.notice("Job \(self.jobID.shortID.rawValue, privacy: .public) runs this turn without a connector that was removed or switched off")
                     leftOutNotices.append(.leftOut(connectorName: attachedConnector.displayName))
@@ -422,7 +423,7 @@ public actor ClaudeJobSession {
         var mcpConfigurationData: Data?
         if !turnConnectors.isEmpty {
             do throws(ClaudeJobMCPConfigurationError) {
-                mcpConfigurationData = try await ClaudeJobMCPConfiguration.configurationData(for: turnConnectors, secretReader: configuration.connectorSecretReader)
+                mcpConfigurationData = try await ClaudeJobMCPConfiguration.configurationData(for: turnConnectors, jobFolderPath: workspace.folderURL.path, secretReader: configuration.connectorSecretReader)
             } catch {
                 await finishTurn(with: .failed(reason: .couldNotStart(detail: error.description)))
                 return nil
@@ -581,7 +582,7 @@ public actor ClaudeJobSession {
     // run time: any approval request is denied unasked (`requestApproval`).
     private func checkLockdown(_ systemInitialization: ClaudeJobSystemInitialization) async {
         let expectedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: autonomyLevel).map(\.rawValue)
-        let connectorCheck = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: turnConnectors.map(\.attachment))
+        let connectorCheck = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, turnConnectors: turnConnectors)
         // Connector tools are allowed by server name; the resource tools are reported by the
         // connector check, so they aren't listed twice.
         let unexpectedToolNames = systemInitialization.toolNames.filter { toolName in
@@ -800,6 +801,14 @@ public actor ClaudeJobSession {
             }
         }
         await finishTurn(with: turnOutcome)
+    }
+
+    // The definition a turn starts: a user's connector as saved, the built-in Mac apps
+    // connector narrowed to the groups the job asked for that are switched on now (nil,
+    // left out like a switched-off connector, when none are).
+    static func turnDefinition(of currentDefinition: JobConnector, requestedMacAppGroups: [MacToolGroup]) -> JobConnector? {
+        guard MacAppsConnector.isReserved(currentDefinition.id) else { return currentDefinition }
+        return MacAppsConnector.narrowed(currentDefinition, toRequestedGroups: requestedMacAppGroups)
     }
 
     private func finishTurn(with turnOutcome: JobOutcome) async {

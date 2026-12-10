@@ -552,4 +552,45 @@ struct JobCenterTests {
         #expect(await jobCenter.store.record(for: jobID)?.attachedConnectors == [connector.attachment])
         await jobCenter.shutDown()
     }
+
+    // The built-in Mac apps connector reaches only an askEachTime job whose start tag
+    // asked for groups, narrowed to the asked groups that are switched on, and the record
+    // keeps what was asked (plan Revision 1 item 8).
+    @Test(.timeLimit(.minutes(1)))
+    func macAppsGoOnlyToJobsThatAskForSwitchedOnGroups() async throws {
+        let harness = try Harness.make()
+        defer { harness.remove() }
+        let jobCenter = harness.makeJobCenter()
+        await jobCenter.start()
+        let macApps = try #require(MacAppsConnector.definition(helperExecutablePath: "/Applications/OpenClicky.app/Contents/MacOS/openclicky-mac-tools", enabledGroups: [.calendar, .files], grantedConsentFolderPaths: []))
+        let macAppsAttachment = JobAttachedConnector(id: MacAppsConnector.connectorID, displayName: MacAppsConnector.displayName)
+
+        func startJob(asking requestedMacAppGroups: [MacToolGroup], at autonomyLevel: JobAutonomyLevel) async throws -> JobRecord {
+            let outcome = await jobCenter.handle(.success(.start(title: "Week", brief: "Plan it.", requestedMacAppGroups: requestedMacAppGroups)), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: autonomyLevel, skillsForNewJob: [], connectorsForNewJob: [macApps], userWords: "")
+            guard case .started(let jobID) = outcome else { throw UnexpectedDirectiveOutcome(outcome: outcome) }
+            return try #require(await jobCenter.store.record(for: jobID))
+        }
+
+        let notAsking = try await startJob(asking: [], at: .askEachTime)
+        #expect(notAsking.attachedConnectors == [])
+        #expect(notAsking.requestedMacAppGroups == [])
+
+        // Contacts was switched off when the job was created, so the record never keeps it:
+        // turning it on later can't reach this job, and the recall block says only calendar.
+        let asking = try await startJob(asking: [.calendar, .contacts], at: .askEachTime)
+        #expect(asking.attachedConnectors == [macAppsAttachment])
+        #expect(asking.requestedMacAppGroups == [.calendar])
+        let allSwitchedOn = try #require(MacAppsConnector.definition(helperExecutablePath: "/Applications/OpenClicky.app/Contents/MacOS/openclicky-mac-tools", enabledGroups: Set(MacToolGroup.allCases), grantedConsentFolderPaths: []))
+        #expect(ClaudeJobSession.turnDefinition(of: allSwitchedOn, requestedMacAppGroups: asking.requestedMacAppGroups)?.arguments == ["--group", "calendar"])
+        #expect(try JobRecallBlock(jobRecordsMostRecentFirst: [asking], newJobAutonomyLevel: .askEachTime).promptText.contains(#""apps":["calendar"]"#))
+
+        let askingOnlyForAnOffGroup = try await startJob(asking: [.contacts], at: .askEachTime)
+        #expect(askingOnlyForAnOffGroup.attachedConnectors == [])
+        #expect(askingOnlyForAnOffGroup.requestedMacAppGroups == [])
+
+        let deniedJob = try await startJob(asking: [.calendar], at: .denyAndCarryOn)
+        #expect(deniedJob.attachedConnectors == [])
+        #expect(deniedJob.requestedMacAppGroups == [])
+        await jobCenter.shutDown()
+    }
 }

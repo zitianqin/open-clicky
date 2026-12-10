@@ -46,7 +46,7 @@ public enum JobAttachmentCopyError: Error, Hashable, Sendable, CustomStringConve
         case .openClickyFolder:
             return "The file is in one of OpenClicky's own folders, which jobs can't copy from"
         case .folderAccessNotGranted(let folderName):
-            return "OpenClicky hasn't been allowed to read \(folderName). The user can allow it in OpenClicky's Settings › Context"
+            return "OpenClicky hasn't been allowed to read \(folderName). The user can allow it with Desktop, Documents and Downloads under Mac apps in OpenClicky's Settings › Connectors"
         case .notARegularFile:
             return "It isn't a regular file"
         case .hardLinked:
@@ -144,12 +144,10 @@ public struct JobAttachmentCopy: Sendable {
     // allowed is the app's to say (`consentGrantedFolderURLs`), since no API reports it
     // without asking.
     public static func forCurrentUser(jobsStoreFolderURL: URL, jobsAgentFolderURL: URL, consentGrantedFolderURLs: [URL]) -> JobAttachmentCopy {
-        let fileManager = FileManager.default
-        let consentProtectedDirectories: [FileManager.SearchPathDirectory] = [.desktopDirectory, .documentDirectory, .downloadsDirectory]
-        return JobAttachmentCopy(
-            homeFolderURL: fileManager.homeDirectoryForCurrentUser,
+        JobAttachmentCopy(
+            homeFolderURL: FileManager.default.homeDirectoryForCurrentUser,
             openClickyFolderURLs: SkillLibrary.foldersJobsMustNotHold + [jobsStoreFolderURL, jobsAgentFolderURL],
-            consentProtectedFolderURLs: consentProtectedDirectories.flatMap { fileManager.urls(for: $0, in: .userDomainMask) },
+            consentProtectedFolderURLs: ConsentProtectedFolders.folderURLs,
             consentGrantedFolderURLs: consentGrantedFolderURLs)
     }
 

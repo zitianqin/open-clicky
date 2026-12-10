@@ -3,7 +3,7 @@ import Foundation
 // The Mac apps connector's groups, each with its own switch in Settings and its own
 // permission (plan D11). The helper is told the enabled ones by raw value on its command
 // line, so a switch turned off removes its tools from the next turn.
-public enum MacToolGroup: String, CaseIterable, Hashable, Sendable {
+public enum MacToolGroup: String, CaseIterable, Codable, Hashable, Sendable {
     case calendar
     case reminders
     case contacts
@@ -18,13 +18,26 @@ public enum MacToolGroup: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    // What a job can do with the group, in a few lowercase words, for the chat prompt's
+    // description of the apps field. Kept here, next to the group, so a new group or tool
+    // changes the prompt with it.
+    public var chatPromptSummary: String {
+        switch self {
+        case .calendar: return "read events, add an event"
+        case .reminders: return "list, add and complete reminders"
+        case .contacts: return "look someone up"
+        case .files: return "spotlight search, copy a found file into the job's folder"
+        }
+    }
+
     public var toolNames: [MacToolName] {
         MacToolName.allCases.filter { $0.group == self }
     }
 }
 
 // Every tool the connector can offer. The one list of names: the server's `tools/list`,
-// its dispatch and (S6) the init check that a turn lists only its groups' tools.
+// its dispatch and the init check that a turn lists only its groups' tools
+// (`MacAppsHelperArguments.allowedToolNames`).
 public enum MacToolName: String, CaseIterable, Hashable, Sendable {
     case calendarListEvents = "calendar_list_events"
     case calendarCreateEvent = "calendar_create_event"

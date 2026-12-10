@@ -215,6 +215,26 @@ struct RoutineRunsJobCenterTests {
         #expect(plan.decisions == [RoutineRunDecision(routineID: routineRecord.id, action: .none, deadline: occurrence.addingTimeInterval(3600))])
     }
 
+    // A routine run never gets the built-in Mac apps connector, even at askEachTime with
+    // Mac apps switched on: its tag can't ask for apps, and it reruns unattended.
+    @Test(.timeLimit(.minutes(1)))
+    func routineRunsNeverGetMacApps() async throws {
+        let harness = Harness.make()
+        defer { harness.remove() }
+        await harness.jobCenter.start()
+        let (routineRecord, _) = try await makeHourlyRoutine(on: harness.jobCenter, autonomyLevel: .askEachTime)
+        let macApps = try #require(MacAppsConnector.definition(helperExecutablePath: "/Applications/OpenClicky.app/Contents/MacOS/openclicky-mac-tools", enabledGroups: Set(MacToolGroup.allCases), grantedConsentFolderPaths: []))
+        let userConnector = JobConnectorTests.makeConnector()
+        guard case .started(let jobID) = await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "", skillsForNewRun: [], connectorsForNewRun: [macApps, userConnector]) else {
+            Issue.record("Run now should start a run")
+            return
+        }
+        let runRecord = await harness.jobCenter.store.record(for: jobID)
+        #expect(runRecord?.attachedConnectors == [userConnector.attachment])
+        #expect(runRecord?.requestedMacAppGroups == [])
+        await harness.jobCenter.shutDown()
+    }
+
     // Run now waits for Turn on and for the last run to finish; it spends no occurrence.
     @Test(.timeLimit(.minutes(1)))
     func runNowIsRefusedBeforeTurnOnAndWhileARunIsUnfinished() async throws {

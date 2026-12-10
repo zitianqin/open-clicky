@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		28F22D012F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D032F56440300A0FC59 /* OpenClickyCore */; };
+		28F22D152F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D162F56440300A0FC59 /* OpenClickyCore */; };
+		28F22D1D2F56440300A0FC59 /* openclicky-mac-tools in Embed Mac apps helper */ = {isa = PBXBuildFile; fileRef = 28F22D102F56440300A0FC59 /* openclicky-mac-tools */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -18,11 +20,33 @@
 			remoteGlobalIDString = 28F22CBE2F56440300A0FC59;
 			remoteInfo = OpenClicky;
 		};
+		28F22D1A2F56440300A0FC59 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 28F22CB72F56440300A0FC59 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 28F22D122F56440300A0FC59;
+			remoteInfo = "openclicky-mac-tools";
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		28F22D1C2F56440300A0FC59 /* Embed Mac apps helper */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 6;
+			files = (
+				28F22D1D2F56440300A0FC59 /* openclicky-mac-tools in Embed Mac apps helper */,
+			);
+			name = "Embed Mac apps helper";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		28F22CBF2F56440300A0FC59 /* OpenClicky.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenClicky.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		28F22CCC2F56440300A0FC59 /* OpenClickyTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OpenClickyTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		28F22D102F56440300A0FC59 /* openclicky-mac-tools */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "openclicky-mac-tools"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -34,6 +58,11 @@
 		28F22CCF2F56440300A0FC59 /* OpenClickyTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = OpenClickyTests;
+			sourceTree = "<group>";
+		};
+		28F22D112F56440300A0FC59 /* OpenClickyMacTools */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = OpenClickyMacTools;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -54,6 +83,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		28F22D142F56440300A0FC59 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				28F22D152F56440300A0FC59 /* OpenClickyCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -62,6 +99,7 @@
 			children = (
 				28F22CC12F56440300A0FC59 /* OpenClicky */,
 				28F22CCF2F56440300A0FC59 /* OpenClickyTests */,
+				28F22D112F56440300A0FC59 /* OpenClickyMacTools */,
 				28F22CC02F56440300A0FC59 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -71,6 +109,7 @@
 			children = (
 				28F22CBF2F56440300A0FC59 /* OpenClicky.app */,
 				28F22CCC2F56440300A0FC59 /* OpenClickyTests.xctest */,
+				28F22D102F56440300A0FC59 /* openclicky-mac-tools */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -85,10 +124,12 @@
 				28F22CBB2F56440300A0FC59 /* Sources */,
 				28F22CBC2F56440300A0FC59 /* Frameworks */,
 				28F22CBD2F56440300A0FC59 /* Resources */,
+				28F22D1C2F56440300A0FC59 /* Embed Mac apps helper */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				28F22D1B2F56440300A0FC59 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				28F22CC12F56440300A0FC59 /* OpenClicky */,
@@ -124,6 +165,28 @@
 			productReference = 28F22CCC2F56440300A0FC59 /* OpenClickyTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		28F22D122F56440300A0FC59 /* openclicky-mac-tools */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 28F22D172F56440300A0FC59 /* Build configuration list for PBXNativeTarget "openclicky-mac-tools" */;
+			buildPhases = (
+				28F22D132F56440300A0FC59 /* Sources */,
+				28F22D142F56440300A0FC59 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				28F22D112F56440300A0FC59 /* OpenClickyMacTools */,
+			);
+			name = "openclicky-mac-tools";
+			packageProductDependencies = (
+				28F22D162F56440300A0FC59 /* OpenClickyCore */,
+			);
+			productName = "openclicky-mac-tools";
+			productReference = 28F22D102F56440300A0FC59 /* openclicky-mac-tools */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -140,6 +203,9 @@
 					28F22CCB2F56440300A0FC59 = {
 						CreatedOnToolsVersion = 26.2;
 						TestTargetID = 28F22CBE2F56440300A0FC59;
+					};
+					28F22D122F56440300A0FC59 = {
+						CreatedOnToolsVersion = 26.2;
 					};
 				};
 			};
@@ -162,6 +228,7 @@
 			targets = (
 				28F22CBE2F56440300A0FC59 /* OpenClicky */,
 				28F22CCB2F56440300A0FC59 /* OpenClickyTests */,
+				28F22D122F56440300A0FC59 /* openclicky-mac-tools */,
 			);
 		};
 /* End PBXProject section */
@@ -198,6 +265,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		28F22D132F56440300A0FC59 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -205,6 +279,11 @@
 			isa = PBXTargetDependency;
 			target = 28F22CBE2F56440300A0FC59 /* OpenClicky */;
 			targetProxy = 28F22CCD2F56440300A0FC59 /* PBXContainerItemProxy */;
+		};
+		28F22D1B2F56440300A0FC59 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 28F22D122F56440300A0FC59 /* openclicky-mac-tools */;
+			targetProxy = 28F22D1A2F56440300A0FC59 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -443,6 +522,34 @@
 			};
 			name = Release;
 		};
+		28F22D182F56440300A0FC59 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "OpenClickyMacTools/openclicky-mac-tools.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		28F22D192F56440300A0FC59 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "OpenClickyMacTools/openclicky-mac-tools.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -473,6 +580,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		28F22D172F56440300A0FC59 /* Build configuration list for PBXNativeTarget "openclicky-mac-tools" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				28F22D182F56440300A0FC59 /* Debug */,
+				28F22D192F56440300A0FC59 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -484,6 +600,10 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		28F22D032F56440300A0FC59 /* OpenClickyCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenClickyCore;
+		};
+		28F22D162F56440300A0FC59 /* OpenClickyCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = OpenClickyCore;
 		};

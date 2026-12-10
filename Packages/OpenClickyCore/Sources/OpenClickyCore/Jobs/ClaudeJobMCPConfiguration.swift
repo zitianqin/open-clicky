@@ -7,6 +7,9 @@ public enum ClaudeJobMCPConfigurationError: Error, Hashable, Sendable, CustomStr
     case connectorInvalid(displayName: String, problem: JobConnectorProblem)
     case secretUnreadable(displayName: String, variableName: String, readError: JobConnectorSecretReadError)
     case secretUnusable(displayName: String, variableName: String, problem: JobConnectorProblem)
+    // The built-in Mac apps connector's definition isn't one `MacAppsConnector` makes
+    // (arguments it can't read, a job folder already in them, environment variables).
+    case macAppsDefinitionInvalid(detail: String)
 
     public var description: String {
         switch self {
@@ -16,6 +19,8 @@ public enum ClaudeJobMCPConfigurationError: Error, Hashable, Sendable, CustomStr
             return "Couldn't read the secret \(variableName) of the connector \(displayName): \(readError.description). Save it again in Settings › Connectors, then Resume."
         case .secretUnusable(let displayName, let variableName, let problem):
             return "The secret \(variableName) of the connector \(displayName) can't be used: \(problem.description) Save it again in Settings › Connectors, then Resume."
+        case .macAppsDefinitionInvalid(let detail):
+            return "The Mac apps connector can't be started: \(detail). Turn its switches off and on again in Settings › Connectors, then Resume."
         }
     }
 }
@@ -51,7 +56,9 @@ enum ClaudeJobMCPConfiguration {
     // and started from the current definition, with each secret read from `secretReader`
     // now. Throws on the first connector or secret that can't be used: the turn fails
     // resumably and its card says what to fix in Settings, which the next turn reads again.
-    static func configurationData(for turnConnectors: [JobTurnConnector], secretReader: any JobConnectorSecretReading) async throws(ClaudeJobMCPConfigurationError) -> Data {
+    // The built-in Mac apps connector is also given `jobFolderPath`, the folder its
+    // `copy_file_into_job` copies into (`macAppsArguments`).
+    static func configurationData(for turnConnectors: [JobTurnConnector], jobFolderPath: String, secretReader: any JobConnectorSecretReading) async throws(ClaudeJobMCPConfigurationError) -> Data {
         var serversByName: [String: JobJSONValue] = [:]
         for turnConnector in turnConnectors {
             let connector = turnConnector.definition
@@ -80,14 +87,45 @@ enum ClaudeJobMCPConfiguration {
                     environmentValues[environmentVariable.name] = .string(secretValue)
                 }
             }
+            let serverArguments = MacAppsConnector.isReserved(connector.id)
+                ? try macAppsArguments(of: connector, jobFolderPath: jobFolderPath)
+                : connector.arguments
             serversByName[turnConnector.attachment.serverName] = .object([
                 "type": .string(localServerTransportType),
                 "command": .string(connector.executablePath),
-                "args": .array(connector.arguments.map(JobJSONValue.string)),
+                "args": .array(serverArguments.map(JobJSONValue.string)),
                 "env": .object(environmentValues),
             ])
         }
         let configuration = JobJSONValue.object(["mcpServers": .object(serversByName)])
+        return encoded(configuration)
+    }
+
+    // The Mac apps helper's arguments for this turn: the definition's, checked to be what
+    // `MacAppsConnector.definition` writes (groups and granted folders, no job folder yet,
+    // no variables), plus the job folder.
+    static func macAppsArguments(of connector: JobConnector, jobFolderPath: String) throws(ClaudeJobMCPConfigurationError) -> [String] {
+        guard connector.environmentVariables.isEmpty else {
+            throw .macAppsDefinitionInvalid(detail: "it has environment variables")
+        }
+        let definitionArguments: MacAppsHelperArguments
+        do throws(MacAppsHelperArgumentsError) {
+            definitionArguments = try MacAppsHelperArguments.parse(connector.arguments, requiresJobFolder: false)
+        } catch {
+            throw .macAppsDefinitionInvalid(detail: error.description)
+        }
+        guard definitionArguments.jobFolderPath == nil else {
+            throw .macAppsDefinitionInvalid(detail: "it already names a job folder")
+        }
+        do throws(JobConnectorProblem) {
+            try JobConnector.validateValue(jobFolderPath)
+        } catch {
+            throw .macAppsDefinitionInvalid(detail: "the job folder's path can't be passed: \(error.description)")
+        }
+        return MacAppsHelperArguments.addingJobFolder(jobFolderPath, to: connector.arguments)
+    }
+
+    private static func encoded(_ configuration: JobJSONValue) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         do {

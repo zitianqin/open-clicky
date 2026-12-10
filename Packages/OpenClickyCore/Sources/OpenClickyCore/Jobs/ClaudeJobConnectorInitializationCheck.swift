@@ -19,6 +19,9 @@ import Foundation
 //   with admin-managed plugins (whose path can't be measured without writing admin
 //   settings). Plain jobs keep `--safe-mode` and don't check plugins (admin-managed ones
 //   load there too).
+// - The built-in Mac apps connector: its server may list only the tools of the groups the
+//   turn enabled (`MacAppsHelperArguments.allowedToolNames`), so a helper that offers
+//   more than the switches allow breaks the lockdown rather than being trusted.
 struct ClaudeJobConnectorInitializationCheck: Equatable {
     static let builtinPluginPath = "builtin"
 
@@ -30,7 +33,22 @@ struct ClaudeJobConnectorInitializationCheck: Equatable {
     // One per connector of the turn that didn't start, for the card.
     var connectorsNotStarted: [JobConnectorTurnNotice] = []
 
-    init(systemInitialization: ClaudeJobSystemInitialization, attachedConnectors: [JobAttachedConnector]) {
+    // The turn's connectors: the Mac apps connector's definition says which of its tools
+    // the turn enabled.
+    init(systemInitialization: ClaudeJobSystemInitialization, turnConnectors: [JobTurnConnector]) {
+        var allowedToolNamesByServerName: [String: Set<String>] = [:]
+        for turnConnector in turnConnectors where MacAppsConnector.isReserved(turnConnector.definition.id) {
+            // A definition that can't be read allows no tool: `ClaudeJobMCPConfiguration`
+            // refuses to start such a turn anyway.
+            let enabledToolNames = (try? MacAppsHelperArguments.parse(turnConnector.definition.arguments, requiresJobFolder: false))?.allowedToolNames ?? []
+            allowedToolNamesByServerName[turnConnector.attachment.serverName] = enabledToolNames
+        }
+        self.init(systemInitialization: systemInitialization, attachedConnectors: turnConnectors.map(\.attachment), allowedToolNamesByServerName: allowedToolNamesByServerName)
+    }
+
+    // `allowedToolNamesByServerName`: for a server listed there, the only tool names (without
+    // the `mcp__<server>__` prefix) it may offer.
+    init(systemInitialization: ClaudeJobSystemInitialization, attachedConnectors: [JobAttachedConnector], allowedToolNamesByServerName: [String: Set<String>] = [:]) {
         let attachedServerNames = Set(attachedConnectors.map(\.serverName))
         let unattachedServerNames = systemInitialization.mcpServers.map(\.name).filter { !attachedServerNames.contains($0) }
         if !unattachedServerNames.isEmpty {
@@ -44,6 +62,16 @@ struct ClaudeJobConnectorInitializationCheck: Equatable {
             let nonBuiltinPluginNames = systemInitialization.plugins.filter { $0.path != Self.builtinPluginPath }.map(\.name)
             if !nonBuiltinPluginNames.isEmpty {
                 lockdownViolations.append("plugins that aren't Claude Code's own: \(nonBuiltinPluginNames.joined(separator: ", ")). Connectors don't work while plugins are installed by an administrator: turn the job's connectors off in Settings › Connectors, then Resume")
+            }
+        }
+        for attachedConnector in attachedConnectors {
+            guard let allowedToolNames = allowedToolNamesByServerName[attachedConnector.serverName] else { continue }
+            let serverToolNames = systemInitialization.toolNames
+                .filter { $0.hasPrefix(attachedConnector.toolNamePrefix) }
+                .map { String($0.dropFirst(attachedConnector.toolNamePrefix.count)) }
+            let toolNamesNotEnabled = serverToolNames.filter { !allowedToolNames.contains($0) }
+            if !toolNamesNotEnabled.isEmpty {
+                lockdownViolations.append("\(attachedConnector.displayName) tools that weren't turned on: \(toolNamesNotEnabled.joined(separator: ", "))")
             }
         }
         for attachedConnector in attachedConnectors {

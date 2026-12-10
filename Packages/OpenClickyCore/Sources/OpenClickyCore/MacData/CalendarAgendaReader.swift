@@ -2,7 +2,7 @@ import EventKit
 import Foundation
 import os
 
-// Where calendar events come from: EventKit in the app (and, later, the Mac apps helper),
+// Where calendar events come from: EventKit in the app and in the Mac apps helper,
 // a fake in tests. Synchronous and blocking, so `CalendarAgendaReader` calls it on its own
 // queue, never on Swift's cooperative pool or the main actor.
 public protocol CalendarEventSource: Sendable {
@@ -29,8 +29,8 @@ public enum CalendarAgendaReadOutcome: Hashable, Sendable {
 }
 
 // Reads the user's next calendar events within a time budget, so a chat turn never waits
-// on EventKit. Chat uses `chatAgenda(at:timeZone:)`; the general `agenda(from:…)` stays
-// internal until the Mac apps helper (S6) needs its own window and count.
+// on EventKit. Chat uses `chatAgenda(at:timeZone:)`; the Mac apps tools use the general
+// `agenda(from:…)` (internal: `MacToolbox` is in this package) with their own window and count.
 public actor CalendarAgendaReader {
     // D10: the next few items are what "what's my next meeting" needs, at about 20 tokens
     // each, so 8 cost about 150 tokens a turn.

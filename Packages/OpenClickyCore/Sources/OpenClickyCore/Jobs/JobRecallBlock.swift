@@ -79,13 +79,17 @@ public struct JobRecallBlock: Hashable, Sendable {
 
     // One recalled job, as encoded on its own line inside the fence. `web` is
     // `deniedJobWebAccess` for a job that can't use the web, `searchOnlyJobWebAccess` for
-    // one that can only search, nil for one that asks.
+    // one that can only search, nil for one that asks. `apps` lists the Mac apps groups
+    // the job asked for and has the built-in connector for (raw names, as the start tag's
+    // apps field writes them), nil for a job without it, so the chat knows which jobs can
+    // already reach the user's calendar, reminders, contacts or files.
     struct QuotedJob: Codable, Equatable {
         let id: String
         let title: String
         let state: String
         let details: String?
         var web: String? = nil
+        var apps: [String]? = nil
     }
 
     // One recalled routine, as encoded on its own line inside the routines fence.
@@ -101,6 +105,15 @@ public struct JobRecallBlock: Hashable, Sendable {
         self.promptText = promptText
         self.jobShortIDs = jobShortIDs
         self.routineShortIDs = routineShortIDs
+    }
+
+    // The groups a job asked for, when it has the built-in Mac apps connector.
+    static func macAppGroupNames(of jobRecord: JobRecord) -> [String]? {
+        guard jobRecord.attachedConnectors.contains(where: { MacAppsConnector.isReserved($0.id) }),
+              !jobRecord.requestedMacAppGroups.isEmpty else {
+            return nil
+        }
+        return jobRecord.requestedMacAppGroups.map(\.rawValue)
     }
 
     // `jobRecordsMostRecentFirst` as `JobStore.recordsMostRecentFirst` returns them; the
@@ -123,7 +136,8 @@ public struct JobRecallBlock: Hashable, Sendable {
                 details: jobRecord.latestFinalMessage.map { finalMessage in
                     Self.boundedTagRemoval(from: finalMessage.details, maximumUnicodeScalarCount: Self.maximumRecalledDetailsUnicodeScalarCount).text ?? Self.leftOutDetails
                 },
-                web: Self.jobWebAccess(for: jobRecord.autonomyLevel)
+                web: Self.jobWebAccess(for: jobRecord.autonomyLevel),
+                apps: Self.macAppGroupNames(of: jobRecord)
             )
             return try UntrustedTextQuoting.quotedLine(quotedJob)
         }

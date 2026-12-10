@@ -363,8 +363,8 @@ public actor JobCenter {
         )
         let outcome: JobDirectiveOutcome
         switch route {
-        case .startNew(let title, let brief):
-            outcome = await startNewJob(jobID: await store.makeNewJobID(), title: title, brief: brief, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skills: skillsForNewJob, connectors: connectorsForNewJob)
+        case .startNew(let title, let brief, let requestedMacAppGroups):
+            outcome = await startNewJob(jobID: await store.makeNewJobID(), title: title, brief: brief, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skills: skillsForNewJob, connectors: connectorsForNewJob, requestedMacAppGroups: requestedMacAppGroups)
         case .queueFollowUp(let jobID, let followUpText):
             outcome = await queueFollowUp(followUpText, to: jobID)
         case .cancel(let jobID):
@@ -394,10 +394,19 @@ public actor JobCenter {
     // place jobs are created, so it holds the routine-only rule: a level only routines may
     // have (`JobAutonomyLevel.isRoutineOnly`) is refused for any other job, whatever the
     // caller passed.
-    private func startNewJob(jobID: JobID, title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, skills: [LibrarySkill], connectors: [JobConnector], routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
+    //
+    // It also decides the built-in Mac apps connector (plan Revision 1 item 8): only a job
+    // whose start directive asked for groups (`requestedMacAppGroups`) gets it, narrowed to
+    // the asked groups that are switched on now (`MacAppsConnector.narrowed`), and keeps
+    // only those; an asked group that's off is left out for good and logged. Routine runs never get it: a routine's brief
+    // reruns unattended and its tag can't carry an apps field, and the levels routines
+    // usually run at can't have connectors anyway. A job that doesn't get it keeps
+    // `--safe-mode` and never starts the helper.
+    private func startNewJob(jobID: JobID, title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, skills: [LibrarySkill], connectors: [JobConnector], requestedMacAppGroups: [MacToolGroup] = [], routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
         if autonomyLevel.isRoutineOnly, routineRun == nil {
             return .refused(.autonomyLevelOnlyForRoutines(autonomyLevel))
         }
+        let connectors = connectorsWithMacAppsDecided(connectors, requestedMacAppGroups: routineRun == nil ? requestedMacAppGroups : [], jobShortID: jobID.shortID)
         // Only a job that asks before each call gets any. One that breaks a rule is left out
         // and logged rather than refusing the job: Settings refuses to save such a
         // connector, so only settings from before a rule (or edited by hand) get here.
@@ -419,7 +428,11 @@ public actor JobCenter {
             removeUnusedWorkspace(workspace)
             return .refused(.couldNotStartJob(detail: error.description))
         }
-        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now, routineRun: routineRun, attachedSkills: attachedSkills, attachedConnectors: attachedConnectors)
+        // The groups the job keeps are those it asked for that were switched on now (the
+        // narrowed definition's), so a group switched on later never reaches it and the
+        // recall block's `apps` is what it can really use.
+        let grantedMacAppGroups = usableConnectors.first { MacAppsConnector.isReserved($0.id) }.map(MacAppsConnector.offeredGroups(of:)) ?? []
+        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now, routineRun: routineRun, attachedSkills: attachedSkills, attachedConnectors: attachedConnectors, requestedMacAppGroups: grantedMacAppGroups)
         do {
             try await store.create(newJobRecord)
         } catch {
@@ -478,6 +491,26 @@ public actor JobCenter {
         } catch {
             return .refused(error.isFailureOfTheRoutinesFile ? .routinesOff(error) : .couldNotPauseRoutine(routineID.shortID, detail: error.description))
         }
+    }
+
+    // `connectors` with the built-in Mac apps connector kept only when the job asked for
+    // groups, and then cut down to those of them that are switched on. Every other
+    // connector is passed through unchanged.
+    private func connectorsWithMacAppsDecided(_ connectors: [JobConnector], requestedMacAppGroups: [MacToolGroup], jobShortID: JobShortID) -> [JobConnector] {
+        let userConnectors = connectors.filter { !MacAppsConnector.isReserved($0.id) }
+        guard !requestedMacAppGroups.isEmpty else { return userConnectors }
+        guard let switchedOnDefinition = connectors.first(where: { MacAppsConnector.isReserved($0.id) }) else {
+            Self.logger.notice("Job \(jobShortID.rawValue, privacy: .public) asked for Mac apps, but none are switched on in Settings")
+            return userConnectors
+        }
+        let switchedOnGroups = Set(MacAppsConnector.offeredGroups(of: switchedOnDefinition))
+        for requestedGroup in requestedMacAppGroups where !switchedOnGroups.contains(requestedGroup) {
+            Self.logger.notice("Job \(jobShortID.rawValue, privacy: .public) asked for \(requestedGroup.rawValue, privacy: .public), which is switched off in Settings")
+        }
+        guard let narrowedDefinition = MacAppsConnector.narrowed(switchedOnDefinition, toRequestedGroups: requestedMacAppGroups) else {
+            return userConnectors
+        }
+        return [narrowedDefinition] + userConnectors
     }
 
     // A job that was never created doesn't exist, so neither should its folder.

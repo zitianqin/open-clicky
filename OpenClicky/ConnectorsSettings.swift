@@ -116,18 +116,26 @@ final class ConnectorsSettings: ObservableObject {
     }
 
     /// The one reader of the saved list, used here at launch and by every job
-    /// turn (`SavedConnectorLookup`). Nothing saved means no connectors.
+    /// turn (`SavedConnectorLookup`). Nothing saved means no connectors. An
+    /// entry with the built-in Mac apps connector's reserved id (only a hand
+    /// edit can make one) is left out, so the built-in one can't be replaced.
     nonisolated static func readSavedConnectors() throws -> [SavedConnector] {
         guard let savedConnectorsData = UserDefaults.standard.data(forKey: savedConnectorsUserDefaultsKey) else {
             return []
         }
-        return try JSONDecoder().decode([SavedConnector].self, from: savedConnectorsData)
+        let savedConnectors = try JSONDecoder().decode([SavedConnector].self, from: savedConnectorsData)
+        if savedConnectors.contains(where: { MacAppsConnector.isReserved($0.id) }) {
+            logger.error("A saved connector has the Mac apps connector's reserved id; it is left out")
+        }
+        return savedConnectors.filter { !MacAppsConnector.isReserved($0.id) }
     }
 
     /// The enabled connectors, for a new job (`JobConnector.attachable` then
-    /// keeps them only for jobs that ask before each step).
+    /// keeps them only for jobs that ask before each step) and the chat's
+    /// abilities block: the built-in Mac apps connector first, when any of
+    /// its groups is on, then the user's.
     var enabledConnectors: [JobConnector] {
-        savedConnectors.filter(\.isEnabled).map(\.connector)
+        [MacAppsConnectorSettings.currentDefinition()].compactMap { $0 } + savedConnectors.filter(\.isEnabled).map(\.connector)
     }
 
     /// Returns why it couldn't be changed, or nil.
@@ -231,12 +239,16 @@ final class ConnectorsSettings: ObservableObject {
 /// How a job's turn finds its connectors' current definitions: the saved list,
 /// read again from UserDefaults (the one copy) at each turn, so a connector
 /// removed, switched off or fixed in Settings is left out or fixed for every
-/// job that has it. Runs off the main actor; UserDefaults is safe to read from
-/// any thread.
+/// job that has it. The built-in Mac apps connector is made from its switches
+/// at the same moment, so a group turned off leaves the next turn without its
+/// tools. Runs off the main actor; UserDefaults is safe to read from any thread.
 nonisolated struct SavedConnectorLookup: JobConnectorLookup {
     private static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "ConnectorsSettings")
 
     func currentDefinition(of connectorID: JobConnectorID) async -> JobConnector? {
+        if MacAppsConnector.isReserved(connectorID) {
+            return MacAppsConnectorSettings.currentDefinition()
+        }
         let savedConnectors: [SavedConnector]
         do {
             savedConnectors = try ConnectorsSettings.readSavedConnectors()
