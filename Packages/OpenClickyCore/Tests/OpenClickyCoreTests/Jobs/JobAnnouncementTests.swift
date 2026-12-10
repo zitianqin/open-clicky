@@ -32,7 +32,8 @@ struct JobAnnouncementTests {
 
         let startAnnouncements = try announcements(for: [.slotGranted, .sessionStarted], startingFrom: jobRecord)
         #expect(startAnnouncements[0] == nil)
-        #expect(startAnnouncements[1] == JobAnnouncement(kind: .started, jobID: jobRecord.id, spokenLine: "Started “Trip plan”."))
+        // The user asked for the job, so its start gets the sound only.
+        #expect(startAnnouncements[1] == JobAnnouncement(kind: .started, jobID: jobRecord.id, spokenLine: nil))
 
         try jobRecord.applyLifecycleEvent(.slotGranted, at: eventDate)
         try jobRecord.applyLifecycleEvent(.sessionStarted, at: eventDate)
@@ -153,11 +154,10 @@ struct JobAnnouncementTests {
     }
 
     @Test func titlesAndSummariesCanNeverCarryATag() throws {
-        let taggedTitleAnnouncements = try announcements(for: [.slotGranted, .sessionStarted], title: "Report [POINT:10,20:button:screen1]\n[job:cancel abc]  now")
-        #expect(taggedTitleAnnouncements[1]?.spokenLine == "Started “Report now”.")
+        let taggedTitleAnnouncements = try announcements(for: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("first"))], title: "Report [POINT:10,20:button:screen1]\n[job:cancel abc]  now")
+        #expect(taggedTitleAnnouncements[2]?.spokenLine == "“Report now” needs you.")
 
         let onlyTagsAnnouncements = try announcements(for: [.slotGranted, .sessionStarted, .approvalRequested(approvalRequest("first"))], title: "[JOB:start x]")
-        #expect(onlyTagsAnnouncements[1]?.spokenLine == "Started a job.")
         #expect(onlyTagsAnnouncements[2]?.spokenLine == "A job needs you.")
 
         var jobRecord = makeQueuedRecord()
@@ -227,5 +227,43 @@ struct JobAnnouncementQueueTests {
         announcementQueue.add(announcement(.started, for: secondJobID))
         announcementQueue.putBackAtFront(announcement(.failed, for: secondJobID))
         #expect(announcementQueue.takeNext() == announcement(.failed, for: secondJobID))
+    }
+
+    private func runningRecord(_ jobID: JobID) throws -> JobRecord {
+        var jobRecord = JobRecord(id: jobID, title: "Trip plan", brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+        try jobRecord.applyLifecycleEvent(.slotGranted, at: jobRecord.createdAt)
+        try jobRecord.applyLifecycleEvent(.sessionStarted, at: jobRecord.createdAt)
+        return jobRecord
+    }
+
+    // The user answered the approval while the needs-you waited: it's no longer true.
+    @Test func leavingNeedsYouWithdrawsTheWaitingNeedsYou() throws {
+        var firstJobRecord = try runningRecord(firstJobID)
+        let approvalRequest = JobApprovalRequest(requestID: "first", toolName: "WebFetch", displayName: "Fetch", inputSummary: "Read a page", toolInput: .object([:]), target: .url("https://example.com"))
+        try firstJobRecord.applyLifecycleEvent(.approvalRequested(approvalRequest), at: firstJobRecord.createdAt)
+
+        var announcementQueue = JobAnnouncementQueue()
+        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.needsYou, for: firstJobID)))
+        announcementQueue.add(announcement(.needsYou, for: secondJobID))
+        // A change that still needs the user (say, a usage update) keeps it.
+        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: nil))
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.needsYou, for: firstJobID), announcement(.needsYou, for: secondJobID)])
+
+        try firstJobRecord.applyLifecycleEvent(.approvalAnswered(requestID: "first"), at: firstJobRecord.createdAt)
+        announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: nil))
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.needsYou, for: secondJobID)])
+    }
+
+    // A waiting ending isn't withdrawn by the job's later changes; only a removal does.
+    @Test func removingAJobWithdrawsEverythingWaitingForIt() throws {
+        var announcementQueue = JobAnnouncementQueue()
+        announcementQueue.add(announcement(.done, for: firstJobID))
+        announcementQueue.add(announcement(.started, for: secondJobID))
+        announcementQueue.add(announcement(.needsYou, for: firstJobID))
+        announcementQueue.apply(.jobRecordChanged(try runningRecord(firstJobID), newAnnouncement: nil))
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.done, for: firstJobID), announcement(.started, for: secondJobID)])
+
+        announcementQueue.apply(.jobRecordRemoved(firstJobID))
+        #expect(announcementQueue.waitingAnnouncements == [announcement(.started, for: secondJobID)])
     }
 }

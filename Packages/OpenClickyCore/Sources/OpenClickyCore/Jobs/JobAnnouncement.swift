@@ -11,7 +11,9 @@ import Foundation
 public struct JobAnnouncement: Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
         // A turn began: the job's agent accepted it (starting → running). A resumed job
-        // or a follow-up starts a turn too, and gets the same line.
+        // or a follow-up starts a turn too. Every turn starts from the user's own chat
+        // request or Resume click, and the chat agent has already said so, so only the
+        // sound plays.
         case started
         // The job asked for an approval it doesn't already have on the card.
         case needsYou
@@ -23,7 +25,7 @@ public struct JobAnnouncement: Hashable, Sendable {
 
     public let kind: Kind
     public let jobID: JobID
-    // Nil when the kind has no line (`stoppedByUser`).
+    // Nil when the kind has no line (`started`, `stoppedByUser`): the user caused it.
     public let spokenLine: String?
 
     public init(kind: Kind, jobID: JobID, spokenLine: String?) {
@@ -61,7 +63,7 @@ public struct JobAnnouncement: Hashable, Sendable {
         case .running:
             // Only a turn starting; coming back from needsYou (approvals answered) isn't news.
             guard previousLifecycleState == .starting else { return nil }
-            return JobAnnouncement(kind: .started, jobID: changedJobRecord.id, spokenLine: "Started \(spokenTitle.midSentence).")
+            return JobAnnouncement(kind: .started, jobID: changedJobRecord.id, spokenLine: nil)
 
         case .needsYou(let pendingApprovalRequests):
             let previouslyPendingRequestIDs: Set<String>
@@ -136,24 +138,27 @@ public struct JobAnnouncement: Hashable, Sendable {
 // the one stripper for quoted text), whitespace collapsed to single spaces, in curly
 // quotes; "a job" when nothing is left.
 struct JobAnnouncementSpokenTitle {
-    let midSentence: String
+    // Every line starts with the title, so only this form is needed.
     let atSentenceStart: String
 
     init(jobTitle: String) {
         let cleanedTitle = Self.collapsingWhitespace(JobRecallBlock.removingDirectiveTags(from: jobTitle))
-        if cleanedTitle.isEmpty {
-            midSentence = "a job"
-            atSentenceStart = "A job"
-        } else {
-            midSentence = "“\(cleanedTitle)”"
-            atSentenceStart = midSentence
-        }
+        atSentenceStart = cleanedTitle.isEmpty ? "A job" : "“\(cleanedTitle)”"
     }
 
     // Line breaks and runs of spaces read as pauses or nothing; one space each.
     static func collapsingWhitespace(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
+}
+
+// What `JobsModel` tells the announcement queue about each store change after the
+// loaded records: every change (with its announcement, if it is news) and every
+// removal, so the queue can also withdraw what a change made untrue.
+public enum JobAnnouncementFeedEvent: Hashable, Sendable {
+    // `newAnnouncement` is `JobAnnouncement.forTransition` for this change.
+    case jobRecordChanged(JobRecord, newAnnouncement: JobAnnouncement?)
+    case jobRecordRemoved(JobID)
 }
 
 // The announcements waiting to be played, oldest first. The app plays one at a time and
@@ -168,6 +173,8 @@ struct JobAnnouncementSpokenTitle {
 // - a waiting ending (`done`, `failed`, `stoppedByUser`) stays true until the job ends
 //   again, so only a newer ending replaces it; a later turn's `started` or `needsYou`
 //   waits behind it, so the user hears how the earlier turn went first.
+// `apply` also withdraws a waiting needs-you once the job no longer needs the user,
+// and everything waiting for a job whose record was removed.
 public struct JobAnnouncementQueue: Sendable {
     public private(set) var waitingAnnouncements: [JobAnnouncement] = []
 
@@ -182,6 +189,30 @@ public struct JobAnnouncementQueue: Sendable {
             Self.does(newAnnouncement, makeStale: waitingAnnouncement)
         }
         waitingAnnouncements.append(newAnnouncement)
+    }
+
+    // Brings the waiting announcements up to date with a store change `JobsModel`
+    // received, so none is said after it stopped being true:
+    // - a record that is no longer `needsYou` (its approvals were answered or
+    //   cancelled) withdraws the job's waiting needs-you; an ending, if the change has
+    //   one, replaces it anyway through `add`;
+    // - a removed record withdraws everything waiting for the job.
+    public mutating func apply(_ feedEvent: JobAnnouncementFeedEvent) {
+        switch feedEvent {
+        case .jobRecordChanged(let changedJobRecord, let newAnnouncement):
+            if case .needsYou = changedJobRecord.lifecycleState {} else {
+                waitingAnnouncements.removeAll { waitingAnnouncement in
+                    waitingAnnouncement.jobID == changedJobRecord.id && waitingAnnouncement.kind == .needsYou
+                }
+            }
+            if let newAnnouncement {
+                add(newAnnouncement)
+            }
+        case .jobRecordRemoved(let removedJobID):
+            waitingAnnouncements.removeAll { waitingAnnouncement in
+                waitingAnnouncement.jobID == removedJobID
+            }
+        }
     }
 
     // The oldest waiting announcement, taken off the queue.
