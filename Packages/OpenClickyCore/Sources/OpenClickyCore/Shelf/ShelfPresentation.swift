@@ -39,6 +39,8 @@ public enum ShelfEvent: Hashable, Sendable {
     case pillClicked
     // The user clicked the peek (not one of its buttons).
     case peekClicked
+    // The user asked to see a job's card (the menu panel's Jobs list).
+    case jobCardShowRequested
     // Esc, or a click outside the shelf.
     case dismissRequested
     // A push-to-talk or dictation press turned out to be the user talking.
@@ -57,7 +59,8 @@ public enum ShelfEvent: Hashable, Sendable {
 //
 // - A click on the pill or the peek expands it. That is the only way it is opened
 //   with the keyboard focus (the app makes it key there and nowhere else).
-// - A job entering needs-you expands it, without the focus.
+// - A job entering needs-you, or a job's card asked for from the Jobs list, expands
+//   it, without the focus.
 // - A voice or suggestion answer starting peeks, when nothing is open.
 // - Esc or a click outside closes it; so does the next press for a peek.
 public struct ShelfPresentation: Hashable, Sendable {
@@ -76,7 +79,7 @@ public struct ShelfPresentation: Hashable, Sendable {
 
     public mutating func handle(_ shelfEvent: ShelfEvent) {
         switch shelfEvent {
-        case .pillClicked, .peekClicked:
+        case .pillClicked, .peekClicked, .jobCardShowRequested:
             openness = .expanded
         case .dismissRequested:
             openness = .closed

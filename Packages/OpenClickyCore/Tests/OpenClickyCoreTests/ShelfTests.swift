@@ -133,6 +133,10 @@ struct ShelfPresentationTests {
         shelfPresentation.handle(.dismissRequested)
         shelfPresentation.handle(.jobCardsChanged([needingYouCard]))
         #expect(shelfPresentation.mode(anchor: notchAnchor, hasConversation: false, hasJobCards: true) == .collapsed)
+
+        // A Jobs list click shows the cards.
+        shelfPresentation.handle(.jobCardShowRequested)
+        #expect(shelfPresentation.mode(anchor: notchAnchor, hasConversation: false, hasJobCards: true) == .expanded)
     }
 
     @Test func clearingTheConversationEndsThePeekAndAnEmptyShelfNeverOpens() {

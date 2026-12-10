@@ -56,6 +56,8 @@ final class JobsModel: ObservableObject {
     /// than the first `JobCardPresentation.maximumVisibleCardCount`. App-side
     /// only: it's how the stack is shown, not anything about a job.
     @Published private(set) var isCardStackExpanded = false
+    /// A Jobs list click asked to see a job's card: the shelf opens to show it.
+    let cardShowRequests = PassthroughSubject<Void, Never>()
     /// A Jobs list click on a dismissed job, until its un-dismissed record arrives.
     private var jobIDWaitingToBeShown: JobID?
 
@@ -221,6 +223,7 @@ final class JobsModel: ObservableObject {
     /// stack's cards, so the click always shows it.
     func showCard(of jobID: JobID) {
         guard let shownJobRecord = jobRecordsByJobID[jobID] else { return }
+        cardShowRequests.send()
         guard shownJobRecord.isDismissed else {
             expandCardStackIfCardIsHidden(jobID)
             return

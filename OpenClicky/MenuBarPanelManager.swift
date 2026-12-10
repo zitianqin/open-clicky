@@ -191,7 +191,9 @@ final class MenuBarPanelManager: NSObject {
         )
 
         menuBarPanel.isFloatingPanel = true
-        menuBarPanel.level = .floating
+        // Above the shelf (`.statusBar`), which can hang over the menu bar
+        // strip, so the panel always opens on top of it.
+        menuBarPanel.level = .popUpMenu
         menuBarPanel.isOpaque = false
         menuBarPanel.backgroundColor = .clear
         menuBarPanel.hasShadow = false
