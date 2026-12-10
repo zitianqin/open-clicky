@@ -87,6 +87,8 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
             return "I couldn't find that job."
         case .directiveRejected(.missingFollowUpText):
             return "I couldn't tell what to add to that job."
+        case .directiveRejected(.invalidMacAppsField):
+            return "I couldn't tell which Mac apps that job needs, so I didn't start it."
         case .directiveRejected:
             return "I couldn't start that job."
         case .jobsUnavailable(.notStartedYet):
@@ -178,7 +180,8 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
 
 // What to do with a JOB directive.
 enum JobDirectiveRoute: Hashable, Sendable {
-    case startNew(title: String, brief: String)
+    // `requestedMacAppGroups` is the start tag's apps field (empty without one).
+    case startNew(title: String, brief: String, requestedMacAppGroups: [MacToolGroup] = [])
     // Resume the finished job (if it isn't still queued), then queue the text as its
     // next turn.
     case queueFollowUp(JobID, followUpText: String)
@@ -230,8 +233,8 @@ enum JobDirectiveRouting {
         }
 
         switch jobDirective {
-        case .start(let title, let brief):
-            return .startNew(title: title, brief: brief)
+        case .start(let title, let brief, let requestedMacAppGroups):
+            return .startNew(title: title, brief: brief, requestedMacAppGroups: requestedMacAppGroups)
         case .continueJob(let jobShortID, let followUpText):
             guard let jobRecord = jobRecords.first(where: { $0.id.shortID == jobShortID }) else {
                 return .refuse(.unknownJob(jobShortID))

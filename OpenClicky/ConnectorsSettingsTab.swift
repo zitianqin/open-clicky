@@ -185,6 +185,15 @@ private struct MacAppsConnectorSection: View {
                         .padding(.leading, SettingsRowLayout.hintLeadingInset)
                 }
             }
+
+            // A job that gets Mac apps runs without Claude Code's --safe-mode, like any
+            // connector job, so an organisation's Claude Code plugins load and the job's
+            // lockdown check stops it (plan Revision 1 item 8).
+            Text("A job gets only the groups it asks for, and only when the work needs them. A job using Mac apps runs without Claude Code's safe mode, so on a Mac whose organisation installs Claude Code plugins it stops as it starts.")
+                .font(.system(size: 10))
+                .foregroundColor(DS.Colors.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
         }
     }
 

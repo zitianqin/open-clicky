@@ -230,6 +230,13 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // turn (`latestTurnConnectorNotices` says so), one fixed since starts fixed. A connector
     // added later never reaches the job. Empty when it's missing from an older record.
     public let attachedConnectors: [JobAttachedConnector]
+    // The Mac apps groups the chat's start directive asked for (`apps=…`, plan Revision 1
+    // item 8), in `MacToolGroup.allCases` order. Kept so every turn of the job, resumes
+    // and follow-ups included, offers the same groups: each turn narrows the built-in
+    // connector to these and to the switches on in Settings then
+    // (`MacAppsConnector.narrowed`). Empty for every job that didn't ask, so the built-in
+    // connector is never attached to it; empty when it's missing from an older record.
+    public let requestedMacAppGroups: [MacToolGroup]
     public private(set) var lifecycleState: JobLifecycleState
     public let createdAt: Date
     public private(set) var updatedAt: Date
@@ -292,7 +299,8 @@ public struct JobRecord: Codable, Hashable, Sendable {
         createdAt: Date,
         routineRun: JobRoutineRun? = nil,
         attachedSkills: [JobAttachedSkill] = [],
-        attachedConnectors: [JobAttachedConnector] = []
+        attachedConnectors: [JobAttachedConnector] = [],
+        requestedMacAppGroups: [MacToolGroup] = []
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.id = id
@@ -304,6 +312,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.routineRun = routineRun
         self.attachedSkills = attachedSkills
         self.attachedConnectors = attachedConnectors
+        self.requestedMacAppGroups = requestedMacAppGroups
         lifecycleState = .queued
         self.createdAt = createdAt
         updatedAt = createdAt
@@ -460,6 +469,14 @@ extension JobRecord {
         // at any other level every MCP call would run or be refused without the user.
         if !attachedConnectors.isEmpty, !autonomyLevel.canHaveConnectors {
             throw DecodingError.dataCorruptedError(forKey: .attachedConnectors, in: container, debugDescription: "Autonomy level \(autonomyLevel.rawValue) can't have connectors")
+        }
+        // Added with the Mac apps connector's `apps=` field. Records from before it asked
+        // for none, so the built-in connector never reaches them.
+        requestedMacAppGroups = try container.decodeIfPresent([MacToolGroup].self, forKey: .requestedMacAppGroups) ?? []
+        // Routine runs never get the built-in connector (`JobCenter.startNewJob`): a record
+        // that has it anyway is unreadable rather than run with the user's Mac data.
+        if routineRun != nil, attachedConnectors.contains(where: { MacAppsConnector.isReserved($0.id) }) {
+            throw DecodingError.dataCorruptedError(forKey: .attachedConnectors, in: container, debugDescription: "Routine runs can't have the Mac apps connector")
         }
         lifecycleState = try JobLifecycleState.decodeAcceptingLegacyKey(from: container, forKey: .lifecycleState)
         createdAt = try container.decode(Date.self, forKey: .createdAt)

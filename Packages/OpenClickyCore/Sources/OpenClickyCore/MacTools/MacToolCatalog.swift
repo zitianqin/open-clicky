@@ -3,7 +3,7 @@ import Foundation
 // The Mac apps connector's groups, each with its own switch in Settings and its own
 // permission (plan D11). The helper is told the enabled ones by raw value on its command
 // line, so a switch turned off removes its tools from the next turn.
-public enum MacToolGroup: String, CaseIterable, Hashable, Sendable {
+public enum MacToolGroup: String, CaseIterable, Codable, Hashable, Sendable {
     case calendar
     case reminders
     case contacts

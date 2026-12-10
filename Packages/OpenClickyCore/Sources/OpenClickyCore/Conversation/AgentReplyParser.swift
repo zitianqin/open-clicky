@@ -13,8 +13,11 @@ public struct AgentPointTarget: Hashable, Sendable {
 
 // What the chat agent asked to happen with background jobs.
 public enum JobDirective: Hashable, Sendable {
-    // `[JOB:start:<title>]` then the brief, which runs to the end of the reply.
-    case start(title: String, brief: String)
+    // `[JOB:start:<title>]` or `[JOB:start:<title>|apps=<group>,…]` then the brief, which
+    // runs to the end of the reply. `requestedMacAppGroups` is the apps field, in
+    // `MacToolGroup.allCases` order: empty when the tag has none, and then the job never
+    // gets the built-in Mac apps connector.
+    case start(title: String, brief: String, requestedMacAppGroups: [MacToolGroup] = [])
     // `[JOB:continue:<shortID>]` then the follow-up text for that job's own session.
     case continueJob(JobShortID, followUpText: String)
     // `[JOB:cancel:<shortID>]`.
@@ -42,6 +45,9 @@ public enum JobDirectiveRejection: Error, Hashable, Sendable {
     // page in a brief, a job's own details) can't steer it at some other job.
     case jobNotInRecallBlock(JobShortID)
     case missingFollowUpText
+    // A start tag's `apps=` field names an unknown or repeated group, or none. The whole
+    // directive is refused rather than starting the job with a guess at its apps.
+    case invalidMacAppsField(String)
     // A routine tag without both its schedule and title fields, or not closed on its line.
     case malformedRoutineTag
     case missingRoutineTitle
@@ -60,7 +66,7 @@ public enum JobDirectiveRejection: Error, Hashable, Sendable {
         switch self {
         case .malformedRoutineTag, .missingRoutineTitle, .missingRoutineBrief, .invalidRoutineSchedule, .invalidRoutineID, .routineNotInRecallBlock:
             return true
-        case .malformedTag, .unknownAction, .missingTitle, .missingBrief, .invalidJobID, .jobNotInRecallBlock, .missingFollowUpText:
+        case .malformedTag, .unknownAction, .missingTitle, .missingBrief, .invalidJobID, .jobNotInRecallBlock, .missingFollowUpText, .invalidMacAppsField:
             return false
         }
     }
@@ -119,6 +125,13 @@ public struct AgentReplyEnding: Hashable, Sendable {
 // - `[JOB:start:<title>]`: in the title, "\" makes the next character literal, so a
 //   title writes "]" as "\]" and may write ":" as "\:" ("\\" is a backslash). The tag
 //   must close on its own line. The brief is the rest of the reply, trimmed.
+//   `[JOB:start:<title>|apps=calendar,files]` also asks for the built-in Mac apps
+//   connector's groups (plan Revision 1 item 8): the apps field is the last unescaped-"|"
+//   field of the tag and starts with `apps=` (`MacAppsDirectiveField`). It sits inside the
+//   tag, so the brief, which only begins after the tag's "]", can never set it. A tag
+//   without the field (every tag written before it) is read as before: any unescaped "|"
+//   that doesn't begin an apps field stays part of the title. A title wanting a literal
+//   "|apps=" writes "\|".
 // - `[JOB:continue:<shortID>]` followed by the follow-up text.
 // - `[JOB:cancel:<shortID>]`; any text after it is ignored.
 // - `[JOB:routine:<schedule>|<title>]` followed by the brief each run starts with. The
@@ -142,6 +155,9 @@ public struct AgentReplyStreamParser: Sendable {
     static let titleEscapeCharacter: Character = "\\"
     // Between a routine tag's schedule and its title (see the grammar above).
     static let routineFieldSeparator: Character = "|"
+    // Separates a start tag's title from its apps field, the same "|" routine tags and
+    // NEXT items use.
+    static let startFieldSeparator: Character = "|"
 
     private let jobShortIDsInRecallBlock: Set<JobShortID>
     private let routineShortIDsInRecallBlock: Set<RoutineShortID>
@@ -245,10 +261,7 @@ public struct AgentReplyStreamParser: Sendable {
 
         switch action {
         case "start":
-            let (title, brief) = try Self.splitEscapedTitle(from: textAfterAction)
-            guard !title.isEmpty else { throw .missingTitle }
-            guard !brief.isEmpty else { throw .missingBrief }
-            return .start(title: title, brief: brief)
+            return try Self.parseJobStart(textAfterAction)
         case "continue":
             let (jobShortID, followUpText) = try splitJobShortID(from: textAfterAction)
             guard !followUpText.isEmpty else { throw .missingFollowUpText }
@@ -265,15 +278,30 @@ public struct AgentReplyStreamParser: Sendable {
         }
     }
 
-    // Reads an escaped title up to its unescaped closing "]". Returns the trimmed title
-    // and the trimmed text after the tag.
-    private static func splitEscapedTitle(from textAfterAction: Substring) throws(JobDirectiveRejection) -> (title: String, textAfterTag: String) {
-        guard let escapedTagBody = readEscapedTagBody(from: textAfterAction, fieldSeparator: nil),
-              let title = escapedTagBody.fields.first else {
+    // `textAfterAction` is everything after "[JOB:start:": `<title>]` or
+    // `<title>|apps=<groups>]`, then the brief.
+    private static func parseJobStart(_ textAfterAction: Substring) throws(JobDirectiveRejection) -> JobDirective {
+        guard let escapedTagBody = readEscapedTagBody(from: textAfterAction, fieldSeparator: startFieldSeparator),
+              let lastField = escapedTagBody.fields.last else {
             throw .malformedTag
         }
-        let textAfterTag = textAfterAction[textAfterAction.index(after: escapedTagBody.tagClosingIndex)...]
-        return (title.trimmingCharacters(in: .whitespaces), textAfterTag.trimmingCharacters(in: .whitespacesAndNewlines))
+        var titleFields = escapedTagBody.fields
+        var requestedMacAppGroups: [MacToolGroup] = []
+        if titleFields.count > 1, MacAppsDirectiveField.isAppsField(lastField) {
+            guard let readGroups = MacAppsDirectiveField.requestedGroups(fromAppsField: lastField) else {
+                throw .invalidMacAppsField(lastField.trimmingCharacters(in: .whitespaces))
+            }
+            requestedMacAppGroups = readGroups
+            titleFields.removeLast()
+        }
+        // An unescaped "|" that didn't start the apps field was part of the title, as it
+        // was before the field existed.
+        let title = titleFields.joined(separator: String(startFieldSeparator)).trimmingCharacters(in: .whitespaces)
+        let brief = textAfterAction[textAfterAction.index(after: escapedTagBody.tagClosingIndex)...]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { throw .missingTitle }
+        guard !brief.isEmpty else { throw .missingBrief }
+        return .start(title: title, brief: brief, requestedMacAppGroups: requestedMacAppGroups)
     }
 
     // `textAfterAction` is everything after "[JOB:routine:": `<schedule>|<title>]` then

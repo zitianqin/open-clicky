@@ -39,6 +39,70 @@ public enum MacAppsConnector {
             arguments: helperArguments.commandLineArguments,
             environmentVariables: [])
     }
+
+    // The definition cut down to the groups a job asked for (`JobRecord.requestedMacAppGroups`):
+    // only groups both asked for and switched on in `definition` stay. Nil, so the job
+    // gets no helper at all, when none are left, when `definition` isn't the built-in
+    // connector, or when its arguments don't parse (the caller logs it). Used when a job is
+    // created and again at every turn, so a group switched off since, or never asked
+    // for, is never offered.
+    public static func narrowed(_ definition: JobConnector, toRequestedGroups requestedGroups: some Sequence<MacToolGroup>) -> JobConnector? {
+        guard isReserved(definition.id), definition.environmentVariables.isEmpty,
+              let switchedOnArguments = try? MacAppsHelperArguments.parse(definition.arguments, requiresJobFolder: false),
+              switchedOnArguments.jobFolderPath == nil else {
+            return nil
+        }
+        let narrowedGroups = switchedOnArguments.enabledGroups.intersection(requestedGroups)
+        guard !narrowedGroups.isEmpty else { return nil }
+        let narrowedArguments = MacAppsHelperArguments(enabledGroups: narrowedGroups, jobFolderPath: nil, grantedConsentFolderPaths: switchedOnArguments.grantedConsentFolderPaths)
+        return JobConnector(
+            id: definition.id,
+            displayName: definition.displayName,
+            executablePath: definition.executablePath,
+            arguments: narrowedArguments.commandLineArguments,
+            environmentVariables: [])
+    }
+
+    // The groups a definition offers, for the chat's abilities block; empty when it
+    // isn't the built-in connector or doesn't parse.
+    public static func offeredGroups(of definition: JobConnector) -> [MacToolGroup] {
+        guard isReserved(definition.id),
+              let switchedOnArguments = try? MacAppsHelperArguments.parse(definition.arguments, requiresJobFolder: false) else {
+            return []
+        }
+        return MacToolGroup.allCases.filter(switchedOnArguments.enabledGroups.contains)
+    }
+}
+
+// The `apps=` field of a `[JOB:start:<title>|apps=<group>,<group>]` tag: which Mac apps
+// groups the job asks for. Read only from the tag, by `AgentReplyStreamParser`, never
+// from the brief. Group names are `MacToolGroup` raw values, separated by commas,
+// any case, spaces around them ignored. Strict: an unknown or repeated group, or none,
+// refuses the whole directive rather than guessing what the agent meant.
+enum MacAppsDirectiveField {
+    static let fieldNamePrefix = "apps="
+    static let groupSeparator: Character = ","
+
+    // Whether a tag field is the apps field (it starts with `apps=`, any case, after
+    // leading spaces). Anything else is part of the title.
+    static func isAppsField(_ writtenField: String) -> Bool {
+        writtenField.drop(while: { $0.isWhitespace }).lowercased().hasPrefix(fieldNamePrefix)
+    }
+
+    // The groups in `MacToolGroup.allCases` order, or nil when the field is invalid.
+    static func requestedGroups(fromAppsField writtenField: String) -> [MacToolGroup]? {
+        let fieldValue = writtenField.drop(while: { $0.isWhitespace }).dropFirst(fieldNamePrefix.count)
+        var requestedGroups = Set<MacToolGroup>()
+        for writtenGroupName in fieldValue.split(separator: groupSeparator, omittingEmptySubsequences: false) {
+            let groupName = writtenGroupName.trimmingCharacters(in: .whitespaces).lowercased()
+            guard let toolGroup = MacToolGroup(rawValue: groupName),
+                  requestedGroups.insert(toolGroup).inserted else {
+                return nil
+            }
+        }
+        guard !requestedGroups.isEmpty else { return nil }
+        return MacToolGroup.allCases.filter(requestedGroups.contains)
+    }
 }
 
 public enum MacAppsHelperArgumentsError: Error, Hashable, Sendable, CustomStringConvertible {
