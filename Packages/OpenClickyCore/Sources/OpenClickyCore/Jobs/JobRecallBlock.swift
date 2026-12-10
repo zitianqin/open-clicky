@@ -29,8 +29,15 @@ public struct JobRecallBlock: Hashable, Sendable {
     // Enough to cover "the job I just asked for" and a few before it, while keeping
     // every chat turn short. Only this type bounds the recalled jobs.
     static let maximumRecalledJobCount = 5
-    // Records keep a job's details in full; this is all of them a chat turn quotes.
-    static let maximumRecalledDetailsCharacterCount = 600
+    // Records keep a job's details in full; this is all of them a chat turn quotes, in
+    // Unicode scalars (whole characters only), so it also bounds the work of removing
+    // their tags (see `boundedTagRemoval`).
+    static let maximumRecalledDetailsUnicodeScalarCount = 600
+    // Quoted in place of a title, details or remembered answer whose directive tags are
+    // still left after `UntrustedTextQuoting.maximumDirectiveTagRemovalPassCount` passes:
+    // text built to get past the stripper is left out, never quoted half-stripped.
+    static let leftOutTitle = "(title left out: \(UntrustedTextQuoting.leftOutForNestedTagsReason))"
+    static let leftOutDetails = "(details left out: \(UntrustedTextQuoting.leftOutForNestedTagsReason))"
     static let openingFence = "<openclicky_jobs>"
     static let closingFence = "</openclicky_jobs>"
     // `QuotedNewJobWebAccess.newJobs` per autonomy level.
@@ -111,10 +118,10 @@ public struct JobRecallBlock: Hashable, Sendable {
         let quotedJobLines = try recalledJobRecords.map { jobRecord in
             let quotedJob = QuotedJob(
                 id: jobRecord.id.shortID.rawValue,
-                title: Self.removingDirectiveTags(from: jobRecord.title),
+                title: Self.boundedTagRemoval(from: jobRecord.title, maximumUnicodeScalarCount: nil).text ?? Self.leftOutTitle,
                 state: Self.removingDirectiveTags(from: Self.stateDescription(jobRecord.lifecycleState)),
                 details: jobRecord.latestFinalMessage.map { finalMessage in
-                    String(Self.removingDirectiveTags(from: finalMessage.details).prefix(Self.maximumRecalledDetailsCharacterCount))
+                    Self.boundedTagRemoval(from: finalMessage.details, maximumUnicodeScalarCount: Self.maximumRecalledDetailsUnicodeScalarCount).text ?? Self.leftOutDetails
                 },
                 web: Self.jobWebAccess(for: jobRecord.autonomyLevel)
             )
@@ -137,7 +144,7 @@ public struct JobRecallBlock: Hashable, Sendable {
         let quotedRoutineLines = try recalledRoutineRecords.map { routineRecord in
             let quotedRoutine = QuotedRoutine(
                 id: routineRecord.id.shortID.rawValue,
-                title: Self.removingDirectiveTags(from: routineRecord.title),
+                title: Self.boundedTagRemoval(from: routineRecord.title, maximumUnicodeScalarCount: nil).text ?? Self.leftOutTitle,
                 schedule: routineRecord.schedule.directiveText,
                 state: Self.routineStateDescription(routineRecord.activation)
             )
@@ -222,6 +229,41 @@ public struct JobRecallBlock: Hashable, Sendable {
             removalPassCount += 1
         }
         return (remainingText, removalPassCount)
+    }
+
+    // The result of `boundedTagRemoval`: the text, nil when it was left out, and the work
+    // it took (the scalars scanned and the passes over them), for tests.
+    struct BoundedTagRemoval: Equatable {
+        let text: String?
+        let scannedUnicodeScalarCount: Int
+        let removalPassCount: Int
+    }
+
+    // Tag removal whose work doesn't grow with how deeply a text nests tags, for text
+    // quoted again on every chat turn (recalled titles and details) or into every
+    // replacement session (remembered answers): unbounded removal needs a pass per level
+    // of nesting, each a full scan, so "[JO" × n + "[POINT:x]" + "B:]" × n costs n passes.
+    // At most `UntrustedTextQuoting.maximumDirectiveTagRemovalPassCount` passes run; text
+    // with tags still left after them is left out (nil), as the screen context does.
+    // With a cap, the text is first cut to `UntrustedTextQuoting.preCutMultipleOfCap`
+    // times it (so a long text costs no more than one at the cap; an unclosed tag the cut
+    // leaves is still removed, up to its line's end), then to the cap once tags are gone.
+    // Without one (a title, an answer) the passes alone keep the work linear in its size.
+    static func boundedTagRemoval(from text: String, maximumUnicodeScalarCount: Int?) -> BoundedTagRemoval {
+        let scannedText = maximumUnicodeScalarCount.map { maximumUnicodeScalarCount in
+            UntrustedTextQuoting.wholeCharacterPrefix(of: text, maximumUnicodeScalarCount: maximumUnicodeScalarCount * UntrustedTextQuoting.preCutMultipleOfCap).text
+        } ?? text
+        let tagRemoval = removingDirectiveTags(from: scannedText, maximumPassCount: UntrustedTextQuoting.maximumDirectiveTagRemovalPassCount)
+        let cappedText = tagRemoval.remainingText.map { textWithoutTags in
+            maximumUnicodeScalarCount.map { maximumUnicodeScalarCount in
+                UntrustedTextQuoting.wholeCharacterPrefix(of: textWithoutTags, maximumUnicodeScalarCount: maximumUnicodeScalarCount).text
+            } ?? textWithoutTags
+        }
+        return BoundedTagRemoval(
+            text: cappedText,
+            scannedUnicodeScalarCount: scannedText.unicodeScalars.count,
+            removalPassCount: tagRemoval.removalPassCount
+        )
     }
 
     // A directive tag as `AgentReplyStreamParser` reads one, built from the parser's own

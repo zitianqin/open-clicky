@@ -98,7 +98,7 @@ struct JobRecallBlockTests {
 
     // Records keep details in full; only the recall block bounds them.
     @Test func onlyTheMostRecentJobsAndBoundedDetailsAreIncluded() throws {
-        let fullDetails = String(repeating: "d", count: JobRecallBlock.maximumRecalledDetailsCharacterCount * 20)
+        let fullDetails = String(repeating: "d", count: JobRecallBlock.maximumRecalledDetailsUnicodeScalarCount * 20)
         let recentJobRecords = try (0..<(JobRecallBlock.maximumRecalledJobCount + 2)).map { jobIndex in
             try makeRecord(title: "Job \(jobIndex)", details: fullDetails)
         }
@@ -106,7 +106,7 @@ struct JobRecallBlockTests {
         let recallBlock = try JobRecallBlock(jobRecordsMostRecentFirst: recentJobRecords, newJobAutonomyLevel: .askEachTime)
         let recalledJobs = try quotedJobs(in: recallBlock)
         #expect(recalledJobs.map(\.title) == recentJobRecords.prefix(JobRecallBlock.maximumRecalledJobCount).map(\.title))
-        #expect(recalledJobs.allSatisfy { $0.details?.count == JobRecallBlock.maximumRecalledDetailsCharacterCount })
+        #expect(recalledJobs.allSatisfy { $0.details?.count == JobRecallBlock.maximumRecalledDetailsUnicodeScalarCount })
         #expect(recallBlock.jobShortIDs == Set(recentJobRecords.prefix(JobRecallBlock.maximumRecalledJobCount).map(\.id.shortID)))
     }
 
