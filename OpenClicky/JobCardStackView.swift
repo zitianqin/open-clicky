@@ -48,7 +48,7 @@ struct JobCardStackView: View {
                     .transition(isReduceMotionEnabled ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
             if hiddenCardCount > 0 {
-                stackSizeRow(title: "Show \(hiddenCardCount) more", accessibilityLabel: "Show \(hiddenCardCount) more jobs") {
+                stackSizeRow(title: "Show \(hiddenCardCount) more", accessibilityLabel: hiddenCardCount == 1 ? "Show 1 more job" : "Show \(hiddenCardCount) more jobs") {
                     actions.setCardStackExpanded(true)
                 }
             } else if isCardStackExpanded, visibleCards.count > JobCardPresentation.maximumVisibleCardCount {

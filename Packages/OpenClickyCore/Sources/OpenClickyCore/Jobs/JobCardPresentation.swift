@@ -6,7 +6,7 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     // Enough for a short plan to show in full; a longer one collapses its tail to "+k"
     // so a card never outgrows the stack. The current step is always shown separately.
     public static let maximumVisiblePlanStepCount = 5
-    // The stack shows this many cards, then a "+k more" row: three cards fit beside a
+    // The stack shows this many cards, then a "Show k more" row: three cards fit beside a
     // laptop screen's content without covering most of it.
     public static let maximumVisibleCardCount = 3
 
@@ -217,13 +217,32 @@ public struct JobApprovalCardText: Hashable, Sendable {
         }
     }
 
-    // The host the address reaches, percent-decoded so an encoded dot or letter can't
-    // pass for part of another name.
     private static func hostLine(for address: String) -> String {
-        guard let host = URL(string: address)?.host(percentEncoded: false), !host.isEmpty else {
-            return "Host: none found in this address"
+        guard let host = unambiguousHost(of: address) else {
+            return "Host: can't be read, check the full address"
         }
         return "Host: \(host)"
+    }
+
+    // The host the address reaches, or nil when the card can't be sure of it. Foundation's
+    // URL parser and the WHATWG one the CLI's fetch follows disagree on some addresses
+    // (measured: `https://evil.com\@apple.com` is apple.com to Foundation and evil.com to
+    // Node; `https:evil.com` has no host for Foundation), so a host is only named when the
+    // address has none of what they read differently: a backslash, a scheme without `//`,
+    // a user or password part, or anything Foundation had to percent-encode. Percent-decoded,
+    // so an encoded dot or letter can't pass for part of another name.
+    static func unambiguousHost(of address: String) -> String? {
+        guard !address.contains("\\"),
+              let parsedAddress = URL(string: address),
+              parsedAddress.absoluteString == address,
+              let scheme = parsedAddress.scheme,
+              address.lowercased().hasPrefix(scheme.lowercased() + "://"),
+              parsedAddress.user(percentEncoded: true) == nil,
+              parsedAddress.password(percentEncoded: true) == nil,
+              let host = parsedAddress.host(percentEncoded: false),
+              !host.isEmpty
+        else { return nil }
+        return host
     }
 
     private static func prettyPrintedJSON(_ toolInput: JobJSONValue) -> String {

@@ -118,7 +118,7 @@ struct JobCardPresentationTests {
             target: .url(reversedAddress)
         )
         let fetchText = JobApprovalCardText(approvalRequest: fetchRequest)
-        #expect(fetchText.targetLines == ["Host: example.com", "https://example.com/\\u{202E}moc.knab"])
+        #expect(fetchText.targetLines == ["Host: can't be read, check the full address", "https://example.com/\\u{202E}moc.knab"])
         #expect(fetchText.displayName == "Fe\\u{200B}tch")
         #expect(fetchText.inputSummary == "Read https://example.com/\\u{202E}moc.knab\\u{2028}now")
         #expect(fetchText.rawInputText.contains("\\u{202E}moc.knab"))
@@ -133,7 +133,7 @@ struct JobCardPresentationTests {
         let unreadableAddressText = JobApprovalCardText(approvalRequest: JobApprovalRequest(
             requestID: "fetch", toolName: "WebFetch", displayName: "Fetch", inputSummary: "", toolInput: .null, target: .url("not an address")
         ))
-        #expect(unreadableAddressText.targetLines == ["Host: none found in this address", "not an address"])
+        #expect(unreadableAddressText.targetLines == ["Host: can't be read, check the full address", "not an address"])
 
         let commandText = JobApprovalCardText(approvalRequest: JobApprovalRequest(
             requestID: "command", toolName: "Bash", displayName: "Bash", inputSummary: "", toolInput: .null,
@@ -142,6 +142,18 @@ struct JobCardPresentationTests {
         #expect(commandText.targetLines == ["echo one\\u{000A}echo two", "in /tmp/\\u{200F}job"])
 
         #expect(JobApprovalCardText.showingInvisibleScalars(in: "plain café") == "plain café")
+    }
+
+    // The host line names a host only when Foundation and the WHATWG parser the CLI's
+    // fetch follows would read the same one (regression: `\\@` read as apple.com).
+    @Test func approvalHostIsOnlyNamedWhenUnambiguous() {
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://example.com/page?q=1") == "example.com")
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://evil.com\\@apple.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https:evil.com") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https:/evil.com") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://apple.com@evil.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://user:secret@evil.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://example.com/caf\u{E9}") == nil)
     }
 
     // A dismissed card comes back when the job needs the user again: an approval, the

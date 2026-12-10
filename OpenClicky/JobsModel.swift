@@ -56,6 +56,8 @@ final class JobsModel: ObservableObject {
     /// than the first `JobCardPresentation.maximumVisibleCardCount`. App-side
     /// only: it's how the stack is shown, not anything about a job.
     @Published private(set) var isCardStackExpanded = false
+    /// A Jobs list click on a dismissed job, until its un-dismissed record arrives.
+    private var jobIDWaitingToBeShown: JobID?
 
     /// Where job folders are made: `~/OpenClicky Jobs`, outside Desktop,
     /// Documents and Downloads so creating it asks for no permission.
@@ -208,18 +210,35 @@ final class JobsModel: ObservableObject {
     /// expands the stack if the card would otherwise sit past the collapsed
     /// stack's cards, so the click always shows it.
     func showCard(of jobID: JobID) {
-        guard var shownJobRecord = jobRecordsByJobID[jobID] else { return }
-        let wasDismissed = shownJobRecord.isDismissed
-        // The stack as it will be once the center has brought the card back.
-        shownJobRecord.isDismissed = false
-        var jobRecordsOnceShown = jobRecordsByJobID
-        jobRecordsOnceShown[jobID] = shownJobRecord
-        let collapsedCardStackOnceShown = JobCardPresentation.cardStack(from: Array(jobRecordsOnceShown.values))
-        if !collapsedCardStackOnceShown.visibleCards.contains(where: { $0.jobID == jobID }) {
-            isCardStackExpanded = true
+        guard let shownJobRecord = jobRecordsByJobID[jobID] else { return }
+        guard shownJobRecord.isDismissed else {
+            expandCardStackIfCardIsHidden(jobID)
+            return
         }
-        if wasDismissed {
-            setDismissed(false, for: jobID)
+        // The stack is expanded, if needed, when the un-dismissed record
+        // arrives (`apply`): deciding now would read the card as dismissed, and
+        // other jobs' changes arriving first could collapse the stack again.
+        jobIDWaitingToBeShown = jobID
+        Task {
+            do {
+                try await jobCenter.setDismissed(false, for: jobID)
+            } catch {
+                let failureDescription = String(describing: error)
+                Self.logger.error("Job \(jobID.shortID.rawValue, privacy: .public) couldn't be shown: \(failureDescription, privacy: .private)")
+                actionFailureLineByJobID[jobID] = failureDescription
+                if jobIDWaitingToBeShown == jobID {
+                    jobIDWaitingToBeShown = nil
+                }
+            }
+        }
+    }
+
+    /// Expands the stack when the job's card sits past the collapsed stack's
+    /// cards, so a Jobs list click always shows it.
+    private func expandCardStackIfCardIsHidden(_ jobID: JobID) {
+        let collapsedCardStack = JobCardPresentation.cardStack(from: Array(jobRecordsByJobID.values))
+        if !collapsedCardStack.visibleCards.contains(where: { $0.jobID == jobID }) {
+            isCardStackExpanded = true
         }
     }
 
@@ -370,11 +389,18 @@ final class JobsModel: ObservableObject {
             }
             jobRecordsByJobID[changedJobRecord.id] = changedJobRecord
             collapseCardStackIfEverythingFits()
+            if changedJobRecord.id == jobIDWaitingToBeShown, !changedJobRecord.isDismissed {
+                jobIDWaitingToBeShown = nil
+                expandCardStackIfCardIsHidden(changedJobRecord.id)
+            }
         case .storeChanged(.recordRemoved(let removedJobID)):
             jobRecordsByJobID[removedJobID] = nil
             activityLineByJobID[removedJobID] = nil
             turnNotesByJobID[removedJobID] = nil
             actionFailureLineByJobID[removedJobID] = nil
+            if removedJobID == jobIDWaitingToBeShown {
+                jobIDWaitingToBeShown = nil
+            }
             collapseCardStackIfEverythingFits()
         case .recordsFailedToLoad(let loadFailures):
             recordLoadFailures = loadFailures

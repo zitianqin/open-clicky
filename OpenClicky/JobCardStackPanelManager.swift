@@ -58,6 +58,10 @@ private struct JobCardStackPanelContent: View {
                 cardStackContentHeight = newCardStackContentHeight
             }
         }
+        // A legacy scroll bar (shown with a mouse attached, or "Show scroll
+        // bars: Always") would take its width from the cards and cover their
+        // right edge and buttons; the stack scrolls with the wheel or trackpad.
+        .scrollIndicators(.never)
         .frame(width: JobCardStackView.cardWidth, height: min(cardStackContentHeight, maximumCardStackHeight))
         .fixedSize(horizontal: false, vertical: true)
         // The panel re-fits as cards and lines come and go (the menu panel's pattern).
