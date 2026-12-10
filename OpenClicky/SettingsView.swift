@@ -19,6 +19,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     case jobs
     case routines
     case skills
+    case connectors
 
     var id: Self { self }
 
@@ -31,6 +32,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .jobs: return "Jobs"
         case .routines: return "Routines"
         case .skills: return "Skills"
+        case .connectors: return "Connectors"
         }
     }
 
@@ -43,6 +45,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .jobs: return "briefcase"
         case .routines: return "clock.arrow.circlepath"
         case .skills: return "puzzlepiece.extension"
+        case .connectors: return "point.3.connected.trianglepath.dotted"
         }
     }
 }
@@ -69,13 +72,16 @@ struct SettingsView: View {
     @ObservedObject var shortcutRecorder: ShortcutRecorder
     /// Passed on to the Skills tab, which observes it itself.
     let skillsSettings: SkillsSettings
+    /// Passed on to the Connectors tab, which observes it itself.
+    let connectorsSettings: ConnectorsSettings
     /// Replays the onboarding tour; the window controller also closes this
     /// window so the tour isn't hidden behind it.
     let replayOnboarding: () -> Void
 
-    /// Wide enough for the longest row (a voice name with its region) to sit
+    /// Wide enough for the eight tab buttons and their spacing (476 pt, see
+    /// `SettingsTabButton`), and for the longest row (a voice name with its region) to sit
     /// on one line beside its label.
-    private static let settingsContentWidth: CGFloat = 420
+    private static let settingsContentWidth: CGFloat = 480
 
     /// Leaves room beside the slider for its Default button within the
     /// content width.
@@ -140,6 +146,8 @@ struct SettingsView: View {
             )
         case .skills:
             SkillsSettingsTab(skillsSettings: skillsSettings)
+        case .connectors:
+            ConnectorsSettingsTab(connectorsSettings: connectorsSettings, jobsModel: companionManager.jobsModel)
         }
     }
 
@@ -1090,7 +1098,7 @@ private struct SpeakerSettingsRow: View {
 /// saved device is away it reads "System default (…)", which is what plays or
 /// records.
 private struct AudioDeviceMenu: View {
-    /// About half the settings row (420 pt of content less 16 pt padding each
+    /// Under half the settings row (480 pt of content less 16 pt padding each
     /// side): leaves room on the Microphone row for its icon and title, the
     /// level meter and their spacing, so a long device name is cut short
     /// instead of widening the window. The items in the menu show full names.
@@ -1185,11 +1193,14 @@ private struct SettingsTabButton: View {
 
     @State private var isHovering = false
 
-    /// Room for the longest tab title at the tab font size ("Routines" and
-    /// "Shortcut", 47 pt at 11 pt medium, measured) with 4 pt either side, so
-    /// all seven tabs and their spacing (7 × 56 + 6 × 2 = 404 pt) fit the
-    /// settings content width, as six did at 64 pt with 4 pt spacing.
-    private static let tabButtonWidth: CGFloat = 56
+    /// Room for most tab titles at the tab font size ("Routines" and "Shortcut",
+    /// 47 pt at 11 pt medium, measured) with 4 pt either side. A longer title
+    /// widens only its own tab, the way the system's settings toolbars do:
+    /// "Connectors" measures 62.2 pt (`NSString.size(withAttributes:)`, 11 pt
+    /// medium), so its tab is 70 pt and all eight with their spacing take
+    /// 7 × 56 + 70 + 7 × 2 = 476 pt of the settings content width.
+    private static let minimumTabButtonWidth: CGFloat = 56
+    private static let tabTitleHorizontalPadding: CGFloat = 4
     static let tabButtonSpacing: CGFloat = 2
     private static let tabButtonHeight: CGFloat = 46
 
@@ -1200,9 +1211,12 @@ private struct SettingsTabButton: View {
                     .font(.system(size: 15, weight: .medium))
                 Text(settingsTab.title)
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize()
             }
+            .padding(.horizontal, Self.tabTitleHorizontalPadding)
             .foregroundColor(tabForegroundColor)
-            .frame(width: Self.tabButtonWidth, height: Self.tabButtonHeight)
+            .frame(minWidth: Self.minimumTabButtonWidth, minHeight: Self.tabButtonHeight, maxHeight: Self.tabButtonHeight)
             .background(
                 RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
                     .fill(tabBackgroundColor)
@@ -1309,7 +1323,7 @@ private struct ShortcutField: View {
 
 // MARK: - Rows
 
-private enum SettingsRowLayout {
+enum SettingsRowLayout {
     /// Lines a hint up with the row title, past the icon column and its
     /// spacing.
     static let hintLeadingInset: CGFloat = 24
@@ -1319,7 +1333,7 @@ private enum SettingsRowLayout {
 /// and an optional one-line hint under it. The icon and title are hidden
 /// from VoiceOver because each control carries its own accessibility label,
 /// so the row is read once, as the control.
-private struct SettingsRow<Control: View>: View {
+struct SettingsRow<Control: View>: View {
     let systemImageName: String
     let title: String
     var hintText: String? = nil

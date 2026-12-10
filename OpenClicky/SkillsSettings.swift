@@ -88,20 +88,6 @@ final class SkillsSettings: ObservableObject {
         return freshSkillLibrary.skills(enabledSkillNames: enabledSkillNames)
     }
 
-    /// The names-only abilities block for a chat turn on `chatAgentKind`, or
-    /// nil. Jobs run on Claude Code only, so a Codex turn gets none; so does
-    /// a turn with no usable skill enabled. Read from the library as last
-    /// read, so the turn doesn't wait on the disk.
-    func makeAbilitiesBlock(forChatAgentKind chatAgentKind: AgentKind) -> JobAbilitiesBlock? {
-        guard chatAgentKind == .claudeCode else { return nil }
-        do {
-            return try JobAbilitiesBlock(enabledSkillNames: enabledUsableSkills.map(\.name))
-        } catch {
-            Self.logger.error("Couldn't make the job abilities block: \(String(describing: error), privacy: .private)")
-            return nil
-        }
-    }
-
     /// Settings › Skills › Open skills folder: creates the user's skills
     /// folder if it isn't there yet, without following links
     /// (`SkillLibrary.createUserSkillsFolder`), then shows it in Finder. A

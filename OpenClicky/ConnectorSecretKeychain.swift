@@ -54,7 +54,72 @@ struct ConnectorSecretKeychain: JobConnectorSecretReading {
         }
     }
 
+    // MARK: - Saving and removing (Settings › Connectors)
+
+    /// Saves (or replaces) one secret. Not synchronised, and only usable once this Mac
+    /// has been unlocked after starting up, since jobs run in the background.
+    static func saveSecret(_ secretValue: String, ofVariableNamed variableName: String, inConnector connectorID: JobConnectorID) async throws(ConnectorSecretKeychainWriteError) {
+        try await onKeychainQueue {
+            let itemQuery: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword,
+                kSecAttrService: serviceName(for: connectorID),
+                kSecAttrAccount: variableName,
+            ]
+            let secretData = Data(secretValue.utf8)
+            let updateStatus = SecItemUpdate(itemQuery as CFDictionary, [kSecValueData: secretData] as CFDictionary)
+            if updateStatus == errSecSuccess { return nil }
+            guard updateStatus == errSecItemNotFound else { return describe(updateStatus) }
+            var newItemAttributes = itemQuery
+            newItemAttributes[kSecValueData] = secretData
+            newItemAttributes[kSecAttrSynchronizable] = false
+            newItemAttributes[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            newItemAttributes[kSecAttrLabel] = "OpenClicky connector secret \(variableName)"
+            let addStatus = SecItemAdd(newItemAttributes as CFDictionary, nil)
+            return addStatus == errSecSuccess ? nil : describe(addStatus)
+        }
+    }
+
+    /// Removes one secret, or every secret of the connector when `variableName` is nil.
+    /// Nothing saved is not an error.
+    static func deleteSecrets(ofVariableNamed variableName: String?, inConnector connectorID: JobConnectorID) async throws(ConnectorSecretKeychainWriteError) {
+        try await onKeychainQueue {
+            var itemQuery: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword,
+                kSecAttrService: serviceName(for: connectorID),
+            ]
+            if let variableName {
+                itemQuery[kSecAttrAccount] = variableName
+            }
+            // Measured on macOS 27.2 (login keychain): without a limit SecItemDelete
+            // removed one of a service's three items per call; with `kSecMatchLimitAll`
+            // it removed all three.
+            itemQuery[kSecMatchLimit] = kSecMatchLimitAll
+            let deleteStatus = SecItemDelete(itemQuery as CFDictionary)
+            return deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound ? nil : describe(deleteStatus)
+        }
+    }
+
+    // Runs a Keychain write on the Keychain's queue; `keychainWrite` returns the failure's
+    // description, or nil.
+    private static func onKeychainQueue(_ keychainWrite: @escaping @Sendable () -> String?) async throws(ConnectorSecretKeychainWriteError) {
+        let failureDescription = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            keychainQueue.async {
+                continuation.resume(returning: keychainWrite())
+            }
+        }
+        if let failureDescription {
+            throw ConnectorSecretKeychainWriteError(detail: failureDescription)
+        }
+    }
+
     static func describe(_ status: OSStatus) -> String {
         (SecCopyErrorMessageString(status, nil) as String?) ?? "Keychain error \(status)"
     }
+}
+
+/// A Keychain save or delete that failed, in the Keychain's own words.
+struct ConnectorSecretKeychainWriteError: Error, CustomStringConvertible {
+    let detail: String
+
+    var description: String { detail }
 }
