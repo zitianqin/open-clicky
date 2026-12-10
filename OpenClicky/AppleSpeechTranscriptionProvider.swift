@@ -10,6 +10,7 @@
 
 import AVFoundation
 import Foundation
+import OpenClickyCore
 import Speech
 
 enum AppleSpeechTranscriptionProviderError: LocalizedError {
@@ -108,7 +109,11 @@ final class AppleSpeechTranscriptionSession: NSObject {
     private let onFinalTranscriptReady: (String) -> Void
     private let onError: (Error) -> Void
 
+    /// The whole transcript so far. The on-device recognizer starts its
+    /// result over about every 60 s of audio, so each recognized text goes
+    /// through the accumulator, which keeps the segments before a reset.
     private var latestRecognizedText = ""
+    private var segmentedTranscriptAccumulator = SegmentedTranscriptAccumulator()
     private var hasRequestedFinalTranscript = false
     private var hasDeliveredFinalTranscript = false
 
@@ -160,7 +165,9 @@ final class AppleSpeechTranscriptionSession: NSObject {
         error: Error?
     ) {
         if let result {
-            latestRecognizedText = result.bestTranscription.formattedString
+            latestRecognizedText = segmentedTranscriptAccumulator.transcript(
+                afterReceiving: result.bestTranscription.formattedString
+            )
             onTranscriptUpdate(latestRecognizedText)
 
             if result.isFinal {
