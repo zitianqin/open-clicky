@@ -178,7 +178,9 @@ struct BlueCursorView: View {
     private static let dictationPenOffsetFromWaveform: CGFloat = 16
 
     private var isShowingWaveform: Bool {
-        companionManager.voiceState == .listening || companionManager.voiceState == .dictating
+        companionManager.voiceState == .listening
+            || companionManager.voiceState == .dictating
+            || companionManager.voiceState == .dictatingHandsFree
     }
 
     /// The cursor fades in slowly on onboarding so the user notices it
@@ -341,6 +343,19 @@ struct BlueCursorView: View {
                 .foregroundColor(DS.Colors.overlayCursorBlue)
                 .shadow(color: DS.Colors.overlayCursorBlue.opacity(0.6), radius: 6, x: 0, y: 0)
                 .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .dictating ? cursorOpacity : 0)
+                .position(x: cursorPosition.x + Self.dictationPenOffsetFromWaveform, y: cursorPosition.y)
+                .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
+                .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
+                .accessibilityHidden(true)
+
+            // A circled pen during hands-free dictation: it keeps recording
+            // with no key held, so it must not look like a hold. VoiceOver
+            // hears it from DictationController's announcement instead.
+            Image(systemName: "pencil.circle.fill")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(DS.Colors.overlayCursorBlue)
+                .shadow(color: DS.Colors.overlayCursorBlue.opacity(0.6), radius: 6, x: 0, y: 0)
+                .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .dictatingHandsFree ? cursorOpacity : 0)
                 .position(x: cursorPosition.x + Self.dictationPenOffsetFromWaveform, y: cursorPosition.y)
                 .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
                 .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
