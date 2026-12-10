@@ -151,7 +151,8 @@ final class TextInsertionService {
 
     /// Told how a paste settled when that isn't `.pasted`: the dictation
     /// already ended at ⌘V, so a paste that wasn't read is reported late,
-    /// through this. Never called for a paste superseded by a newer one.
+    /// through this. Never called for a paste superseded by a newer one; the
+    /// receiver drops a report that arrives while a newer dictation is under way.
     var reportSettledPasteOutcome: ((DictationInsertionOutcome) -> Void)?
 
     /// The provider of the latest paste. Kept until the next paste replaces
@@ -446,6 +447,7 @@ final class TextInsertionService {
             clipboardSnapshot: clipboardSnapshot,
             wasReadBeforePasteKeyPosted: wasReadBeforePasteKeyPosted
         )
+        let settledPasteboardDataProvider = pasteboardDataProvider
         pasteReadDeadlineTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: Self.pasteReadFailureDeadline)
@@ -453,7 +455,10 @@ final class TextInsertionService {
                 // Cancelled: a newer paste or quitting settled it first.
                 return
             }
-            self?.settleUnsettledPasteAtReadDeadline()
+            // The sleep may have ended while a newer insertion held the main
+            // actor; cancelling then comes too late to stop this task, so it
+            // settles only the paste it was started for, never a newer one.
+            self?.settleUnsettledPasteAtReadDeadline(of: settledPasteboardDataProvider)
         }
         return .pasted
     }
@@ -461,9 +466,9 @@ final class TextInsertionService {
     /// The paste's deadline: read → the user's clipboard is put back if
     /// nothing else wrote it since; not read → the transcript stays on the
     /// clipboard and the user is told.
-    private func settleUnsettledPasteAtReadDeadline() {
+    private func settleUnsettledPasteAtReadDeadline(of settledPasteboardDataProvider: DictationPasteboardDataProvider) {
+        guard let unsettledPaste, unsettledPaste.pasteboardDataProvider === settledPasteboardDataProvider else { return }
         pasteReadDeadlineTask = nil
-        guard let unsettledPaste else { return }
         self.unsettledPaste = nil
 
         let isPasteboardStillOurs = NSPasteboard.general.changeCount == unsettledPaste.insertionChangeCount

@@ -57,7 +57,12 @@ final class DictationController: ObservableObject {
         // The dictation ends at ⌘V; a paste found unread at its deadline
         // is reported afterwards, through the same notices.
         textInsertionService.reportSettledPasteOutcome = { [weak self] dictationInsertionOutcome in
-            self?.showNotice(for: dictationInsertionOutcome)
+            guard let self else { return }
+            // A newer dictation has begun since that ⌘V: its own paste is
+            // about to replace the clipboard, so telling the user to ⌘V the
+            // old transcript would paste the new one instead.
+            guard !self.isDictating else { return }
+            self.showNotice(for: dictationInsertionOutcome)
         }
     }
 
