@@ -109,4 +109,25 @@ struct JobCardPresentationTests {
         try jobRecord.applyLifecycleEvent(.resumeRequested, at: creationDate)
         #expect(!jobRecord.isDismissed)
     }
+
+    // A follow-up (which the chat agent may have chosen on its own) shows while it
+    // waits and for the whole turn that runs it, not just until the model's first answer.
+    @Test func followUpShowsWhileItWaitsAndRuns() throws {
+        var jobRecord = try makeRecord(afterEvents: Self.running + [.turnFinished(.completed), .resumeRequested])
+        try jobRecord.queueFollowUp(message: "Add a section on prices.")
+        #expect(JobCardPresentation(jobRecord: jobRecord).followUpMessage == "Add a section on prices.")
+
+        try jobRecord.applyLifecycleEvent(.slotGranted, at: creationDate)
+        try jobRecord.applyLifecycleEvent(.sessionStarted, at: creationDate)
+        // The model has answered: the turn is no longer unanswered, but still running.
+        jobRecord.unansweredTurn = nil
+        #expect(JobCardPresentation(jobRecord: jobRecord).followUpMessage == "Add a section on prices.")
+
+        try jobRecord.applyLifecycleEvent(.turnFinished(.completed), at: creationDate)
+        #expect(JobCardPresentation(jobRecord: jobRecord).followUpMessage == nil)
+        #expect(jobRecord.turnInProgress == nil)
+
+        // The brief isn't a follow-up.
+        #expect(JobCardPresentation(jobRecord: try makeRecord(afterEvents: Self.running)).followUpMessage == nil)
+    }
 }

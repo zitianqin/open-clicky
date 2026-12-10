@@ -22,6 +22,9 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     // While the job works: its plan. Nil when it has none, or isn't working.
     public let planProgress: JobCardPlanProgress?
     public let usage: JobUsage?
+    // The user's follow-up while it waits or runs. A follow-up can be queued by the chat
+    // agent alone (its directive names the job), so the card shows what was sent.
+    public let followUpMessage: String?
     // When the job last changed state, for a relative time ("2 min ago").
     public let lifecycleStateChangedAt: Date
     public let isDismissed: Bool
@@ -35,6 +38,7 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
         usage = jobRecord.usage
         lifecycleStateChangedAt = jobRecord.updatedAt
         isDismissed = jobRecord.isDismissed
+        followUpMessage = Self.followUpMessage(waitingOrRunningIn: jobRecord)
 
         let workingActions: [JobCardAction] = [.cancel, .dismiss]
         switch jobRecord.lifecycleState {
@@ -104,14 +108,25 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
                 if firstUrgency != secondUrgency {
                     return firstUrgency < secondUrgency
                 }
-                if firstRecord.updatedAt != secondRecord.updatedAt {
-                    return firstRecord.updatedAt > secondRecord.updatedAt
-                }
-                return firstRecord.createdAt > secondRecord.createdAt
+                return firstRecord.wasChangedMoreRecently(than: secondRecord)
             }
             .map(JobCardPresentation.init(jobRecord:))
         let visibleCards = Array(stackedCards.prefix(maximumVisibleCardCount))
         return (visibleCards, stackedCards.count - visibleCards.count)
+    }
+
+    private static func followUpMessage(waitingOrRunningIn jobRecord: JobRecord) -> String? {
+        let waitingOrRunningTurn: JobTurn?
+        switch jobRecord.lifecycleState {
+        case .queued:
+            waitingOrRunningTurn = jobRecord.pendingTurn
+        case .starting, .running, .needsYou, .cancelling:
+            waitingOrRunningTurn = jobRecord.turnInProgress
+        case .finished:
+            waitingOrRunningTurn = nil
+        }
+        guard case .followUp(let message)? = waitingOrRunningTurn else { return nil }
+        return message
     }
 
     // Lower is more urgent.

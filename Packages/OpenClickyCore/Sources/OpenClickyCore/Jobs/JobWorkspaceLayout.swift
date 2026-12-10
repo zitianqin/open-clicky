@@ -28,6 +28,26 @@ public struct JobWorkspace: Hashable, Sendable {
         folderURL.appending(path: Self.memoryFileName, directoryHint: .notDirectory)
     }
 
+    // An output file the job's agent reported (`JobFinalMessage.outputFiles`), as a URL
+    // inside this folder, or nil when the path leads outside it (links resolved; see
+    // `JobStore.isItem`). The path was written by a model that read web pages, so the
+    // app only ever reveals the result in Finder, never opens it. A relative path is
+    // read from the job folder, the agent's working folder.
+    public func outputFileURL(forReportedPath reportedPath: String) -> URL? {
+        let trimmedReportedPath = reportedPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedReportedPath.isEmpty else { return nil }
+        let reportedFileURL = trimmedReportedPath.hasPrefix("/")
+            ? URL(filePath: trimmedReportedPath, directoryHint: .notDirectory)
+            : folderURL.appending(path: trimmedReportedPath, directoryHint: .notDirectory)
+        let standardizedFileURL = reportedFileURL.standardizedFileURL
+        // The folder itself isn't an output file.
+        guard JobStore.isItem(at: standardizedFileURL, insideFolder: folderURL),
+              !JobStore.isItem(at: folderURL, insideFolder: standardizedFileURL) else {
+            return nil
+        }
+        return standardizedFileURL
+    }
+
     // False once the user has moved or deleted the folder. The agent's session is tied to
     // that folder (Claude keys sessions by working folder), so such a job can't be resumed.
     public var isFolderPresent: Bool {

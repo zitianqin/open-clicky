@@ -442,6 +442,17 @@ public actor JobCenter {
         }
     }
 
+    // The job's folder, checked by the store (a real folder or gone, never a link), for
+    // Open folder and revealing output files.
+    public func workspace(for jobID: JobID) async throws(JobCenterError) -> JobWorkspace {
+        try await requireJobsAvailable()
+        do {
+            return try await store.workspace(for: jobID)
+        } catch {
+            throw .store(error)
+        }
+    }
+
     private func runningSession(of jobID: JobID) throws(JobCenterError) -> ClaudeJobSession {
         guard case .running(let session)? = activeJobRunsByJobID[jobID]?.phase else {
             throw .jobNotRunning(jobID)

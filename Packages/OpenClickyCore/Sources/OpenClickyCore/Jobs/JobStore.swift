@@ -168,12 +168,7 @@ public actor JobStore {
     // Every job, the most recently changed first, for the panel's list and the chat's
     // recall block (which bounds how many it quotes).
     public func recordsMostRecentFirst() -> [JobRecord] {
-        recordsByJobID.values.sorted { firstRecord, secondRecord in
-            if firstRecord.updatedAt != secondRecord.updatedAt {
-                return firstRecord.updatedAt > secondRecord.updatedAt
-            }
-            return firstRecord.createdAt > secondRecord.createdAt
-        }
+        recordsByJobID.values.sorted { $0.wasChangedMoreRecently(than: $1) }
     }
 
     // The job's folder, after checking that it is a real folder (or gone) directly inside

@@ -86,4 +86,26 @@ struct JobWorkspaceLayoutTests {
         #expect(!emojiSlug.isEmpty)
         #expect(emojiSlug.allSatisfy { $0 == Character(familyEmoji) })
     }
+
+    // Output paths are written by the model, so only ones inside the job folder are
+    // revealed: relative or absolute, but never "..", another folder, or a link out.
+    @Test func outputFilesAreOnlyResolvedInsideTheJobFolder() throws {
+        let agentFolderURL = makeTemporaryAgentFolderURL()
+        defer { try? FileManager.default.removeItem(at: agentFolderURL) }
+        let workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: "Report", inAgentFolder: agentFolderURL)
+        let reportURL = workspace.outputFolderURL.appending(path: "report.md")
+        try Data("# Report".utf8).write(to: reportURL)
+        let outsideFolderURL = agentFolderURL.appending(path: "elsewhere", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outsideFolderURL, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: workspace.outputFolderURL.appending(path: "escape"), withDestinationURL: outsideFolderURL)
+
+        #expect(workspace.outputFileURL(forReportedPath: "output/report.md")?.lastPathComponent == "report.md")
+        #expect(workspace.outputFileURL(forReportedPath: reportURL.path)?.lastPathComponent == "report.md")
+        #expect(workspace.outputFileURL(forReportedPath: "../elsewhere") == nil)
+        #expect(workspace.outputFileURL(forReportedPath: "output/../../elsewhere") == nil)
+        #expect(workspace.outputFileURL(forReportedPath: "/Applications/Calculator.app") == nil)
+        #expect(workspace.outputFileURL(forReportedPath: "output/escape") == nil)
+        #expect(workspace.outputFileURL(forReportedPath: ".") == nil)
+        #expect(workspace.outputFileURL(forReportedPath: "  ") == nil)
+    }
 }
