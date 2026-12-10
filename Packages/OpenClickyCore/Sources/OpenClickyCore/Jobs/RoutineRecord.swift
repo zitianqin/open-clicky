@@ -113,6 +113,20 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
     }
 }
 
+extension RoutineRecord {
+    // The one order routines are listed in: the first created first, the id breaking a
+    // tie, so a list of them doesn't reorder as they run or change. The store and the
+    // app's published copy both use it.
+    public static func sortedOldestFirst(_ routineRecords: some Sequence<RoutineRecord>) -> [RoutineRecord] {
+        routineRecords.sorted { firstRoutine, secondRoutine in
+            if firstRoutine.createdAt != secondRoutine.createdAt {
+                return firstRoutine.createdAt < secondRoutine.createdAt
+            }
+            return firstRoutine.id.uuid.uuidString < secondRoutine.id.uuid.uuidString
+        }
+    }
+}
+
 // Which routine started a job, and for which scheduled time. Set when the run's job is
 // created and kept on the job's record for good, so the routine's history is the job
 // records themselves.

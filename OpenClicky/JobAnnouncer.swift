@@ -25,6 +25,17 @@ import os
 /// says when to look again. An announcement's own line is queued speech
 /// too, so the next one waits for it to finish.
 ///
+/// A routine's announcements (its runs' news and its pause) wait while the
+/// displays sleep or the user's session is inactive (fast user switching,
+/// the login window): a 6:00 routine's result isn't said to an empty room.
+/// They keep their places and the user's own jobs play past them, so a
+/// display asleep after two idle minutes never silences "needs you" for
+/// work the user just asked for (`JobAnnouncementQueue.takeNext`). The card
+/// waits either way, and the routines' news plays once the displays wake or
+/// the session comes back. `NSWorkspace`'s notifications say when; no
+/// polling. Both start as "the user is there", since OpenClicky launches
+/// into a session the user is using.
+///
 /// The sound's `NSSoundDelegate` callback starts the line: no timers. A
 /// press that begins while a sound plays stops it, and the announcement goes
 /// back to the front of the queue; once the line has been handed over, a
@@ -60,6 +71,9 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     private static let failedSoundName = NSSound.Name("Basso")
     /// Soft and closing: the user stopped it themselves, so nothing louder.
     private static let stoppedByUserSoundName = NSSound.Name("Bottle")
+    /// An alert unlike the failure's Basso it follows: the routine won't run
+    /// again until the user turns it back on.
+    private static let routinePausedSoundName = NSSound.Name("Funk")
 
     private let answerSpeechRouter: AnswerSpeechRouter
     private let audioDeviceCatalog: AudioDeviceCatalog
@@ -72,6 +86,11 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     private var playingAnnouncementSound: NSSound?
     private var chatOrPressBusyStateCancellable: AnyCancellable?
     private var speakerResolutionCancellable: AnyCancellable?
+    /// Between `screensDidSleep` and `screensDidWake`.
+    private var areDisplaysAsleep = false
+    /// Between `sessionDidResignActive` and `sessionDidBecomeActive`.
+    private var isUserSessionInactive = false
+    private var workspaceNotificationObservers: [NSObjectProtocol] = []
 
     private static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "JobAnnouncer")
 
@@ -106,6 +125,59 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
             .sink { [weak self] _ in
                 self?.speakerChangedDuringSound()
             }
+        observeWhetherTheUserIsThere()
+    }
+
+    deinit {
+        for workspaceNotificationObserver in workspaceNotificationObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(workspaceNotificationObserver)
+        }
+    }
+
+    /// What one `NSWorkspace` notification says about whether the user is there.
+    private enum PresenceChange: Sendable {
+        case displaysSlept
+        case displaysWoke
+        case sessionResignedActive
+        case sessionBecameActive
+    }
+
+    /// `NSWorkspace` posts these on its own notification center, on the main
+    /// thread; the queue is main so the handler can say so.
+    private func observeWhetherTheUserIsThere() {
+        let presenceChangesByNotificationName: [(Notification.Name, PresenceChange)] = [
+            (NSWorkspace.screensDidSleepNotification, .displaysSlept),
+            (NSWorkspace.screensDidWakeNotification, .displaysWoke),
+            (NSWorkspace.sessionDidResignActiveNotification, .sessionResignedActive),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionBecameActive),
+        ]
+        workspaceNotificationObservers = presenceChangesByNotificationName.map { notificationName, presenceChange in
+            NSWorkspace.shared.notificationCenter.addObserver(forName: notificationName, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.apply(presenceChange)
+                }
+            }
+        }
+    }
+
+    private func apply(_ presenceChange: PresenceChange) {
+        switch presenceChange {
+        case .displaysSlept:
+            areDisplaysAsleep = true
+        case .displaysWoke:
+            areDisplaysAsleep = false
+        case .sessionResignedActive:
+            isUserSessionInactive = true
+        case .sessionBecameActive:
+            isUserSessionInactive = false
+        }
+        Self.logger.notice("\(String(describing: presenceChange), privacy: .public): routine announcements \(self.isUserAway ? "wait" : "may play", privacy: .public)")
+        playNextAnnouncementIfFree()
+    }
+
+    /// Nobody is looking at or listening to this session.
+    private var isUserAway: Bool {
+        areDisplaysAsleep || isUserSessionInactive
     }
 
     func setJobSoundsEnabled(_ isJobSoundsEnabled: Bool) {
@@ -123,8 +195,15 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     /// `JobAnnouncementQueue.apply`). A new one plays as soon as nothing else
     /// has the floor.
     func apply(_ jobAnnouncementFeedEvent: JobAnnouncementFeedEvent) {
-        if case .jobRecordChanged(_, let newAnnouncement?) = jobAnnouncementFeedEvent {
-            Self.logger.notice("Job \(newAnnouncement.jobID.shortID.rawValue, privacy: .public): announcing \(String(describing: newAnnouncement.kind), privacy: .public)")
+        let newAnnouncement: JobAnnouncement?
+        switch jobAnnouncementFeedEvent {
+        case .jobRecordChanged(_, let jobAnnouncement), .routineChanged(_, let jobAnnouncement):
+            newAnnouncement = jobAnnouncement
+        case .jobRecordRemoved, .routineRemoved:
+            newAnnouncement = nil
+        }
+        if let newAnnouncement {
+            Self.logger.notice("\(newAnnouncement.subject.logDescription, privacy: .public): announcing \(String(describing: newAnnouncement.kind), privacy: .public)")
         }
         announcementQueue.apply(jobAnnouncementFeedEvent)
         playNextAnnouncementIfFree()
@@ -160,7 +239,7 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
 
     private func playNextAnnouncementIfFree() {
         guard playingAnnouncementSound == nil, !isChatOrPressBusy() else { return }
-        guard let nextAnnouncement = announcementQueue.takeNext() else { return }
+        guard let nextAnnouncement = announcementQueue.takeNext(isHoldingRoutineAnnouncements: isUserAway) else { return }
 
         guard isJobSoundsEnabled, !answerSpeechRouter.isKeepingQuiet else {
             // No sound (switched off, or quiet during a call: the caption
@@ -215,7 +294,7 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
         switch announcementKind {
         case .needsYou:
             return .high
-        case .started, .done, .failed, .stoppedByUser:
+        case .started, .done, .failed, .stoppedByUser, .routinePausedAfterFailures:
             return .medium
         }
     }
@@ -232,6 +311,8 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
             return failedSoundName
         case .stoppedByUser:
             return stoppedByUserSoundName
+        case .routinePausedAfterFailures:
+            return routinePausedSoundName
         }
     }
 }

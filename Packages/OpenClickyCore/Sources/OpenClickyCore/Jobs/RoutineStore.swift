@@ -162,12 +162,7 @@ public actor RoutineStore {
     // Every routine, the first created first, so a list of them doesn't reorder as they
     // run or change.
     public func routinesOldestFirst() -> [RoutineRecord] {
-        routinesByRoutineID.values.sorted { firstRoutine, secondRoutine in
-            if firstRoutine.createdAt != secondRoutine.createdAt {
-                return firstRoutine.createdAt < secondRoutine.createdAt
-            }
-            return firstRoutine.id.uuid.uuidString < secondRoutine.id.uuid.uuidString
-        }
+        RoutineRecord.sortedOldestFirst(routinesByRoutineID.values)
     }
 
     // Every routine, for the planner; refused while routines are off or not loaded yet, so
