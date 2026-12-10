@@ -1297,6 +1297,11 @@ final class CompanionManager: ObservableObject {
                 }
             }
 
+            // A turn replaced while its JOB directive was handled (Return,
+            // a suggestion or a press during it) must not finish: the newer
+            // turn now owns `currentResponseTask` and the voice state, and
+            // `endInFlightVoiceInteraction` already cleaned up after this one.
+            guard !Task.isCancelled else { return }
             finishCurrentResponse()
         }
     }
@@ -1416,7 +1421,11 @@ final class CompanionManager: ObservableObject {
         guard let lineToSay else { return }
         guard isAnswerSpoken else {
             conversationTranscript.jobDirectiveOutcomeAdded(lineToSay, to: conversationEntryID)
-            announceUnspokenTextToVoiceOver(lineToSay)
+            // Shown either way, but read to VoiceOver only if nothing newer
+            // began, so it can't talk over the user's next press.
+            if !Task.isCancelled {
+                announceUnspokenTextToVoiceOver(lineToSay)
+            }
             return
         }
         guard !Task.isCancelled else { return }

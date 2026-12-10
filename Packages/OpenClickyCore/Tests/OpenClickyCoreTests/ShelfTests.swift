@@ -181,7 +181,7 @@ struct ShelfPresentationTests {
     @Test func aPeekClosesOnAnOutsideClickAndExpandsOnAClick() {
         var shelfPresentation = ShelfPresentation()
         shelfPresentation.handle(.answerStarted)
-        shelfPresentation.handle(.dismissRequested)
+        shelfPresentation.handle(.dismissRequested(isUnspokenAnswerStreaming: false))
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
 
         shelfPresentation.handle(.answerStarted)
@@ -218,7 +218,7 @@ struct ShelfPresentationTests {
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
 
         // Closed while the same job still waits: other changes don't reopen it.
-        shelfPresentation.handle(.dismissRequested)
+        shelfPresentation.handle(.dismissRequested(isUnspokenAnswerStreaming: false))
         shelfPresentation.handle(.jobCardsChanged([needingYouCard]))
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
 
@@ -233,7 +233,7 @@ struct ShelfPresentationTests {
         var shelfPresentation = ShelfPresentation()
         shelfPresentation.handle(.pillClicked)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
-        shelfPresentation.handle(.dismissRequested)
+        shelfPresentation.handle(.dismissRequested(isUnspokenAnswerStreaming: false))
         shelfPresentation.handle(.messageComposerRequested)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
         // Without a notch it opens too: the Message button is the way back to the chat.
@@ -256,16 +256,20 @@ struct ShelfPresentationTests {
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
     }
 
-    // A typed answer starts in the expanded shelf it was typed in. If the user closes
-    // the shelf (Esc, a click outside) while it streams, the next answer still peeks,
-    // so a typed answer never runs with nothing on screen.
-    @Test func aTypedAnswerWithTheShelfClosedPeeks() {
+    // A typed answer starts in the expanded shelf it was typed in. Closing the shelf
+    // (Esc, a click outside) while it streams leaves it as a peek, since it's never
+    // spoken; dismissing that peek closes it. The next answer peeks too.
+    @Test func closingTheShelfMidwayThroughATypedAnswerPeeks() {
         var shelfPresentation = ShelfPresentation()
         shelfPresentation.handle(.messageComposerRequested)
         shelfPresentation.handle(.answerStarted)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
 
-        shelfPresentation.handle(.dismissRequested)
+        shelfPresentation.handle(.dismissRequested(isUnspokenAnswerStreaming: true))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .peek)
+        shelfPresentation.handle(.dismissRequested(isUnspokenAnswerStreaming: true))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
+
         shelfPresentation.handle(.answerStarted)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .peek)
     }
@@ -297,7 +301,7 @@ struct ShelfPresentationTests {
         focusedByUser.handle(.composerFocused)
         focusedByUser.handle(.jobCardsChanged([]))
         #expect(focusedByUser.mode(anchor: notchAnchor) == .expanded)
-        focusedByUser.handle(.dismissRequested)
+        focusedByUser.handle(.dismissRequested(isUnspokenAnswerStreaming: false))
         #expect(focusedByUser.mode(anchor: .screenEdge) == .hidden)
     }
 

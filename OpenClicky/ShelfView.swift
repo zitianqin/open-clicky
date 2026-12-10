@@ -100,6 +100,9 @@ struct ShelfView: View {
     /// The bottom of the conversation in the scrolled content's own
     /// coordinates (it moves only as the content grows, never with scrolling).
     @State private var conversationBottomInContent: CGFloat = 0
+    /// The scrolled content's top in the scroll view (it moves only as the
+    /// user scrolls).
+    @State private var scrolledContentTop: CGFloat = 0
     /// The height of the shelf's scroll view: what can be seen at once.
     @State private var scrollViewportHeight: CGFloat = 0
     /// Layout rounds fractional points, so "at the bottom" allows this much.
@@ -187,16 +190,6 @@ struct ShelfView: View {
             // A legacy scroll bar (a mouse attached, or "Show scroll bars:
             // Always") would cover the cards' right edge; the wheel scrolls.
             .scrollIndicators(.never)
-            // The last answer growing (streaming text, its suggestions, a JOB
-            // line) keeps the newest text in view while the user is at the
-            // bottom; scrolled up, they're left where they are. No
-            // `defaultScrollAnchor(.bottom)`: the job cards sit below the
-            // conversation in the same scroll view, so a bottom anchor
-            // would hold the cards in view, not the newest text.
-            .onChange(of: shelfState.conversationTranscript.entries.last) {
-                guard isFollowingConversationBottom, shelfState.mode != .collapsed else { return }
-                scrollViewProxy.scrollTo(Self.conversationBottomScrollIdentifier, anchor: .bottom)
-            }
         }
         .background {
             if shelfState.isNotchAnchored {
@@ -217,8 +210,23 @@ struct ShelfView: View {
     /// it's derived from geometry macOS 14 reports: the content's top in the
     /// scroll view plus the conversation's bottom within the content.
     private func followConversationBottomIfScrolledThere(scrolledContentTop: CGFloat) {
+        self.scrolledContentTop = scrolledContentTop
         let conversationBottomInScrollView = scrolledContentTop + conversationBottomInContent
         isFollowingConversationBottom = conversationBottomInScrollView <= scrollViewportHeight + Self.conversationBottomTolerance
+    }
+
+    /// The conversation growing (streaming text, its suggestions, a JOB line)
+    /// scrolls down only once its bottom has gone below the visible part, and
+    /// only while following. It never scrolls up: a user who scrolled down
+    /// to the job cards below the conversation stays on them. No
+    /// `defaultScrollAnchor(.bottom)`: the cards sit below the conversation
+    /// in the same scroll view, so a bottom anchor would hold the cards in
+    /// view, not the newest text.
+    private func keepConversationBottomInViewIfFollowing(scrollViewProxy: ScrollViewProxy) {
+        guard isFollowingConversationBottom, shelfState.mode != .collapsed else { return }
+        let conversationBottomInScrollView = scrolledContentTop + conversationBottomInContent
+        guard conversationBottomInScrollView > scrollViewportHeight + Self.conversationBottomTolerance else { return }
+        scrollViewProxy.scrollTo(Self.conversationBottomScrollIdentifier, anchor: .bottom)
     }
 
     /// The composer's place in the scrolling shelf, scrolled to when the user
@@ -287,6 +295,7 @@ struct ShelfView: View {
                         geometry.frame(in: .named(Self.scrolledContentCoordinateSpaceName)).maxY
                     } action: { newConversationBottomInContent in
                         conversationBottomInContent = newConversationBottomInContent
+                        keepConversationBottomInViewIfFollowing(scrollViewProxy: scrollViewProxy)
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)

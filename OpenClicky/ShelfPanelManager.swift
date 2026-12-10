@@ -220,7 +220,7 @@ final class ShelfPanelManager {
                 readAloud: { [weak self] conversationEntryID in self?.companionManager.readAloud(conversationEntryID) },
                 stopAnswer: { [weak self] in self?.companionManager.stopAnswer() },
                 startNewChat: { [weak self] in self?.companionManager.startNewChat() },
-                dismiss: { [weak self] in self?.handle(.dismissRequested) },
+                dismiss: { [weak self] in self?.dismissShelf() },
                 composerFocused: { [weak self] in self?.handle(.composerFocused) },
                 reportOpenContentMeasurement: { [weak self] openContentMeasurement in
                     self?.openContentMeasurementDidChange(openContentMeasurement)
@@ -262,7 +262,7 @@ final class ShelfPanelManager {
         shelfPanel.contentView = hostingView
         self.hostingView = hostingView
         shelfPanel.escapePressed = { [weak self] in
-            self?.handle(.dismissRequested)
+            self?.dismissShelf()
         }
         panel = shelfPanel
     }
@@ -304,6 +304,17 @@ final class ShelfPanelManager {
         guard isPillHovered != newIsPillHovered else { return }
         isPillHovered = newIsPillHovered
         placePanel()
+    }
+
+    /// Esc or a click outside. A silent (typed) answer still streaming stays
+    /// as a peek, since it's never spoken and would otherwise go on with
+    /// nothing on screen.
+    private func dismissShelf() {
+        let latestConversationEntry = shelfState.conversationTranscript.entries.last
+        let isUnspokenAnswerStreaming = latestConversationEntry.map { conversationEntry in
+            conversationEntry.state == .streaming && !conversationEntry.isAnswerSpoken
+        } ?? false
+        handle(.dismissRequested(isUnspokenAnswerStreaming: isUnspokenAnswerStreaming))
     }
 
     private func handle(_ shelfEvent: ShelfEvent) {
@@ -447,7 +458,7 @@ final class ShelfPanelManager {
                 MainActor.assumeIsolated {
                     guard let self, let panel = self.panel else { return }
                     guard !panel.frame.contains(NSEvent.mouseLocation) else { return }
-                    self.handle(.dismissRequested)
+                    self.dismissShelf()
                 }
             }
         } else if !isShelfOpen, let outsideClickMonitor {

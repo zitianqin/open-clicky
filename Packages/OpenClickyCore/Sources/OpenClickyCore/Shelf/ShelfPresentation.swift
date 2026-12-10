@@ -47,8 +47,10 @@ public enum ShelfEvent: Hashable, Sendable {
     // The composer's field took the keyboard focus: the user clicked into it, or the
     // app focused it for one of the requests above.
     case composerFocused
-    // Esc, or a click outside the shelf.
-    case dismissRequested
+    // Esc, or a click outside the shelf. `isUnspokenAnswerStreaming`: the latest
+    // answer is a silent (typed) one still streaming, which would otherwise go on
+    // with nothing on screen.
+    case dismissRequested(isUnspokenAnswerStreaming: Bool)
     // A push-to-talk or dictation press turned out to be the user talking.
     case shortcutPressConfirmed
     // A message was sent (by voice, typing or a suggestion: all peek alike) and its
@@ -112,8 +114,14 @@ public struct ShelfPresentation: Hashable, Sendable {
             if case .expanded = openness {
                 openness = .expanded(isOpenedByUser: true)
             }
-        case .dismissRequested:
-            openness = .closed
+        case .dismissRequested(let isUnspokenAnswerStreaming):
+            // Closing the expanded shelf mid-way through a typed answer leaves it as a
+            // peek, since that answer is never spoken; dismissing the peek closes it.
+            if isUnspokenAnswerStreaming, case .expanded = openness {
+                openness = .peeking
+            } else {
+                openness = .closed
+            }
         case .shortcutPressConfirmed, .answerShownSilently:
             if openness == .peeking {
                 openness = .closed
@@ -127,8 +135,9 @@ public struct ShelfPresentation: Hashable, Sendable {
             }
         case .answerStarted:
             hasConversation = true
-            // Whatever the origin: a typed answer that started in the expanded shelf
-            // finds it open, and one whose shelf was closed peeks rather than vanishing.
+            // Whatever the origin: a typed answer starts in the expanded shelf and
+            // finds it open (closing it mid-answer peeks, see `dismissRequested`);
+            // any answer starting with the shelf closed peeks.
             if openness == .closed {
                 openness = .peeking
             }
