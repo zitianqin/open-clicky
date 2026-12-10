@@ -72,6 +72,12 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     /// Microphone row.
     @Published private(set) var microphoneLevelMeterFailureExplanation: String?
 
+    /// Sends when one of OpenClicky's own microphone engines (dictation or
+    /// the level meter) stops. `MicrophoneUseMonitor` re-reads then, because
+    /// another app that stopped recording while OpenClicky's engine ran left
+    /// the device running, and Core Audio reported nothing (measured).
+    let ownMicrophoneCaptureStopped = PassthroughSubject<Void, Never>()
+
     var isDictationInProgress: Bool {
         isPreparingToRecord || isRecordingFromKeyboardShortcut || isFinalizingTranscript
     }
@@ -410,8 +416,12 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
     private func stopDictationAudioCapture() {
         guard let dictationAudioEngine else { return }
+        let wasCapturing = dictationAudioEngine.isRunning
         dictationAudioEngine.stop()
         dictationAudioEngine.inputNode.removeTap(onBus: 0)
+        if wasCapturing {
+            ownMicrophoneCaptureStopped.send()
+        }
     }
 
     private func discardDictationAudioEngine() {
@@ -562,6 +572,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         if let microphoneLevelMeterAudioEngine {
             microphoneLevelMeterAudioEngine.stop()
             microphoneLevelMeterAudioEngine.inputNode.removeTap(onBus: 0)
+            ownMicrophoneCaptureStopped.send()
         }
         if let microphoneLevelMeterConfigurationObserver {
             NotificationCenter.default.removeObserver(microphoneLevelMeterConfigurationObserver)
