@@ -13,10 +13,7 @@ import SwiftUI
 
 struct AgentSettingsSection: View {
     @ObservedObject var agentSetupManager: AgentSetupManager
-    @ObservedObject var buddyDictationManager: BuddyDictationManager
-
-    /// System Settings › Keyboard, where Dictation and its languages live.
-    private static let dictationSettingsURL = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+    @ObservedObject var speechRecognitionSettings: SpeechRecognitionSettings
     /// Names the CLI's own default model while the CLI hasn't listed it
     /// (once listed, the CLI's own name for its default entry is shown).
     private static let unlistedCommandLineDefaultModelDisplayName = "Default"
@@ -43,12 +40,12 @@ struct AgentSettingsSection: View {
                 modelPickerRow
             }
 
-            if !buddyDictationManager.isOnDeviceSpeechRecognitionAvailable {
+            if !speechRecognitionSettings.isOnDeviceRecognitionAvailable {
                 PanelLinkButton(
                     title: "Turn on Dictation and download your language in System Settings",
                     color: DS.Colors.warning
                 ) {
-                    openSystemSettings(Self.dictationSettingsURL)
+                    openSystemSettings(SpeechRecognitionSettings.dictationSystemSettingsURL)
                 }
                 .padding(.leading, 24)
                 .padding(.bottom, 4)

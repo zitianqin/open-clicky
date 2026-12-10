@@ -66,17 +66,23 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// Speaker row; cleared once speech plays again.
     @Published private(set) var speechPlaybackFailureExplanation: String?
 
-    /// Installed voices for the user's language, best quality first. Novelty
-    /// voices (Bubbles, Zarvox…) are left out. Refreshed when macOS reports
-    /// that voices were installed or removed.
+    /// Installed voices for the language push-to-talk listens in (any
+    /// region), best quality first; see `SpeechVoiceSelection`. Novelty voices
+    /// (Bubbles, Zarvox…) are left out. Refreshed when macOS reports that
+    /// voices were installed or removed, and when the listening language
+    /// changes.
     @Published private(set) var availableVoiceOptions: [VoiceOption] = []
 
-    /// The voice the user picked in the panel, if any. Stored by identifier;
-    /// when that voice is no longer installed the best one is used instead.
+    /// The voice the user picked in Settings, if any. Stored by identifier;
+    /// when that voice is no longer installed, or isn't offered for the
+    /// listening language, the best offered one is used instead.
     @Published private var userChosenVoiceIdentifier: String? = UserDefaults.standard.string(forKey: chosenVoiceIdentifierUserDefaultsKey)
 
-    /// The voice answers are spoken with: the user's choice while it's still
-    /// installed, otherwise the highest-quality installed voice.
+    /// The voice answers are spoken with: the user's choice while it's
+    /// offered, otherwise the highest-quality offered voice. A choice that
+    /// isn't offered is kept rather than cleared, so a user who picked an
+    /// English voice, switched to French and back gets their English voice
+    /// again without picking it twice.
     var selectedVoiceOption: VoiceOption? {
         availableVoiceOptions.first { $0.id == userChosenVoiceIdentifier } ?? availableVoiceOptions.first
     }
@@ -92,6 +98,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     }
 
     private let audioDeviceCatalog: AudioDeviceCatalog
+    private let speechRecognitionSettings: SpeechRecognitionSettings
     private let speechSynthesizer = AVSpeechSynthesizer()
     private var speechPlaybackQueue = PlaybackQueue()
 
@@ -109,6 +116,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
 
     private var availableVoicesChangeObserver: NSObjectProtocol?
     private var speakerResolutionCancellable: AnyCancellable?
+    private var listeningLocaleResolutionCancellable: AnyCancellable?
 
     /// True while anything queued hasn't finished being spoken, including a
     /// sentence handed over a moment ago that hasn't started yet.
@@ -116,20 +124,32 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
         speechPlaybackQueue.hasQueuedSpeech
     }
 
-    init(audioDeviceCatalog: AudioDeviceCatalog) {
+    init(audioDeviceCatalog: AudioDeviceCatalog, speechRecognitionSettings: SpeechRecognitionSettings) {
         self.audioDeviceCatalog = audioDeviceCatalog
+        self.speechRecognitionSettings = speechRecognitionSettings
         super.init()
         speechSynthesizer.delegate = self
-        availableVoiceOptions = Self.loadVoiceOptionsForCurrentLanguage()
+        availableVoiceOptions = Self.loadVoiceOptions(for: speechRecognitionSettings.listeningLocale)
         availableVoicesChangeObserver = NotificationCenter.default.addObserver(
             forName: AVSpeechSynthesizer.availableVoicesDidChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.availableVoiceOptions = Self.loadVoiceOptionsForCurrentLanguage()
+                guard let self else { return }
+                self.availableVoiceOptions = Self.loadVoiceOptions(for: self.speechRecognitionSettings.listeningLocale)
             }
         }
+        // Like the speaker below, the new value is passed along rather than
+        // read back, because the sink runs before the property holds it.
+        listeningLocaleResolutionCancellable = speechRecognitionSettings.$listeningLocaleResolution
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] newListeningLocaleResolution in
+                self?.availableVoiceOptions = Self.loadVoiceOptions(
+                    for: SpeechRecognitionSettings.listeningLocale(for: newListeningLocaleResolution)
+                )
+            }
         // The sink receives the new value before the catalog's property holds
         // it, so the value is passed along rather than read back.
         speakerResolutionCancellable = audioDeviceCatalog.$speakerResolution
@@ -434,44 +454,29 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
 
     // MARK: - Voice list
 
-    /// Voices whose language matches the user's (any region), without novelty
-    /// voices and without duplicates (macOS lists some voices twice in
-    /// different compression sizes). Sorted by quality, then voices for the
-    /// user's own region, then name.
-    private static func loadVoiceOptionsForCurrentLanguage() -> [VoiceOption] {
-        let currentLocale = Locale.autoupdatingCurrent
-        let currentLanguageCode = currentLocale.language.languageCode
-        let currentRegion = currentLocale.region
-
-        var seenVoiceKeys = Set<String>()
-        var voiceOptionsWithRegionMatch: [(voiceOption: VoiceOption, isUserRegion: Bool)] = []
-
-        for voice in AVSpeechSynthesisVoice.speechVoices() {
-            let voiceLocale = Locale(identifier: voice.language)
-            guard voiceLocale.language.languageCode == currentLanguageCode,
-                  !voice.voiceTraits.contains(.isNoveltyVoice) else { continue }
-
-            let duplicateDetectionKey = "\(voice.name)|\(voice.language)|\(voice.quality.rawValue)"
-            guard seenVoiceKeys.insert(duplicateDetectionKey).inserted else { continue }
-
-            let regionName = voiceLocale.region.flatMap { currentLocale.localizedString(forRegionCode: $0.identifier) }
-            voiceOptionsWithRegionMatch.append((
-                voiceOption: VoiceOption(id: voice.identifier, name: voice.name, regionName: regionName, quality: voice.quality),
-                isUserRegion: voiceLocale.region == currentRegion
-            ))
+    /// The installed voices `SpeechVoiceSelection` offers for
+    /// `listeningLocale`, with their region named in the user's language
+    /// ("Karen (Australia)").
+    private static func loadVoiceOptions(for listeningLocale: Locale) -> [VoiceOption] {
+        let installedVoices = AVSpeechSynthesisVoice.speechVoices().map { voice in
+            InstalledSpeechVoice(
+                identifier: voice.identifier,
+                name: voice.name,
+                languageIdentifier: voice.language,
+                qualityRank: voice.quality.rawValue,
+                isNoveltyVoice: voice.voiceTraits.contains(.isNoveltyVoice)
+            )
         }
-
-        return voiceOptionsWithRegionMatch
-            .sorted { first, second in
-                if first.voiceOption.quality != second.voiceOption.quality {
-                    return first.voiceOption.quality.rawValue > second.voiceOption.quality.rawValue
-                }
-                if first.isUserRegion != second.isUserRegion {
-                    return first.isUserRegion
-                }
-                return first.voiceOption.displayName.localizedStandardCompare(second.voiceOption.displayName) == .orderedAscending
-            }
-            .map(\.voiceOption)
+        return SpeechVoiceSelection.voicesForListeningLocale(listeningLocale, from: installedVoices).map { offeredVoice in
+            let regionName = Locale(identifier: offeredVoice.languageIdentifier).region
+                .flatMap { Locale.current.localizedString(forRegionCode: $0.identifier) }
+            return VoiceOption(
+                id: offeredVoice.identifier,
+                name: offeredVoice.name,
+                regionName: regionName,
+                quality: AVSpeechSynthesisVoiceQuality(rawValue: offeredVoice.qualityRank) ?? .default
+            )
+        }
     }
 }
 

@@ -51,6 +51,9 @@ struct SettingsView: View {
     /// Passed on to the Microphone and Speaker rows, which observe them
     /// themselves so the level meter's updates redraw only that row.
     let audioDeviceCatalog: AudioDeviceCatalog
+    /// Passed on to the Language and Custom words rows, which observe it
+    /// themselves.
+    let speechRecognitionSettings: SpeechRecognitionSettings
     let buddyDictationManager: BuddyDictationManager
     @ObservedObject var globalPushToTalkShortcutMonitor: GlobalPushToTalkShortcutMonitor
     /// Owned by SettingsWindowController, which cancels a recording when the
@@ -218,10 +221,11 @@ struct SettingsView: View {
     // MARK: - Voice
 
     /// What hears the user and what answers them: the microphone (with its live
-    /// level), the speaker, the voice and its speed, then captions of what it
-    /// says. Device rows live here rather than in a tab of their own because
-    /// they are about speech in and out, and the tab stays short enough to
-    /// need no scrolling.
+    /// level), the language it listens in and the custom words it listens
+    /// for, then the speaker, the voice (offered for that language) and its
+    /// speed, then captions of what it says. Device rows live here rather
+    /// than in a tab of their own because they are about speech in and out.
+    /// The Language row sits above Voice because the voice list follows it.
     private var voiceSettingsTab: some View {
         VStack(alignment: .leading, spacing: 2) {
             MicrophoneSettingsRow(
@@ -229,6 +233,10 @@ struct SettingsView: View {
                 buddyDictationManager: buddyDictationManager,
                 hasMicrophonePermission: companionManager.hasMicrophonePermission
             )
+
+            ListeningLanguageSettingsRow(speechRecognitionSettings: speechRecognitionSettings)
+
+            CustomWordsSettingsRow(speechRecognitionSettings: speechRecognitionSettings)
 
             SpeakerSettingsRow(
                 audioDeviceCatalog: audioDeviceCatalog,
@@ -391,6 +399,249 @@ struct SettingsView: View {
                 )
             )
         }
+    }
+}
+
+// MARK: - Listening
+
+/// The Language row: a menu of "System default (<system language>)" and every
+/// language this Mac can recognise on-device. Under it, a reason when a saved
+/// language isn't on-device any more, and one link to System Settings ›
+/// Keyboard: a warning when push-to-talk can't transcribe at all, otherwise
+/// where to add languages (the menu lists only downloaded ones, which it
+/// can't say itself).
+private struct ListeningLanguageSettingsRow: View {
+    @ObservedObject var speechRecognitionSettings: SpeechRecognitionSettings
+
+    /// The same cap as the device menus, so a long language name is cut short
+    /// instead of widening the window.
+    private static let maximumWidth: CGFloat = 200
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(
+                systemImageName: "globe",
+                title: "Language",
+                hintText: unavailableSavedLanguageHintText,
+                isHintAFailure: true
+            ) {
+                PanelMenu(selectedOptionDisplayName: selectedOptionDisplayName, maximumWidth: Self.maximumWidth) {
+                    Picker("Language", selection: savedListeningLocaleIdentifierBinding) {
+                        Section {
+                            Text(systemDefaultOptionTitle).tag(String?.none)
+                        }
+                        Section {
+                            ForEach(speechRecognitionSettings.onDeviceListeningLanguageOptions) { listeningLanguageOption in
+                                Text(listeningLanguageOption.displayName).tag(String?.some(listeningLanguageOption.localeIdentifier))
+                            }
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+                .accessibilityLabel("Language")
+                .accessibilityValue(selectedOptionDisplayName)
+            }
+
+            PanelLinkButton(
+                title: speechRecognitionSettings.isOnDeviceRecognitionAvailable
+                    ? "Add languages in Dictation settings"
+                    : "Turn on Dictation and download your language in System Settings",
+                color: speechRecognitionSettings.isOnDeviceRecognitionAvailable ? DS.Colors.blue400 : DS.Colors.warning
+            ) {
+                if let dictationSystemSettingsURL = SpeechRecognitionSettings.dictationSystemSettingsURL {
+                    NSWorkspace.shared.open(dictationSystemSettingsURL)
+                }
+            }
+            .padding(.leading, SettingsRowLayout.hintLeadingInset)
+            .padding(.bottom, 4)
+        }
+    }
+
+    private var systemDefaultOptionTitle: String {
+        guard let systemLanguageDisplayName = speechRecognitionSettings.systemLanguageDisplayName else { return "System default" }
+        return "System default (\(systemLanguageDisplayName))"
+    }
+
+    private var selectedOptionDisplayName: String {
+        guard let chosenLocaleIdentifierToUse = speechRecognitionSettings.listeningLocaleResolution.chosenLocaleIdentifierToUse else {
+            return systemDefaultOptionTitle
+        }
+        return Locale.current.localizedString(forIdentifier: chosenLocaleIdentifierToUse) ?? chosenLocaleIdentifierToUse
+    }
+
+    private var unavailableSavedLanguageHintText: String? {
+        guard let unavailableSavedListeningLanguageDisplayName = speechRecognitionSettings.unavailableSavedListeningLanguageDisplayName else { return nil }
+        return "\(unavailableSavedListeningLanguageDisplayName) isn't downloaded for Dictation, so System default is used"
+    }
+
+    /// The saved language's identifier, or nil for System default. A saved
+    /// language that isn't on-device has no item, so none is ticked until it
+    /// is downloaded again or another is picked.
+    private var savedListeningLocaleIdentifierBinding: Binding<String?> {
+        Binding(
+            get: { speechRecognitionSettings.savedListeningLocaleIdentifier },
+            set: { speechRecognitionSettings.chooseListeningLocale(identifier: $0) }
+        )
+    }
+}
+
+/// The Custom words row: a field and Add button, then the words as removable
+/// chips. Return in the field adds too. The hint appears only when the list is
+/// full, to say why Add is disabled.
+private struct CustomWordsSettingsRow: View {
+    @ObservedObject var speechRecognitionSettings: SpeechRecognitionSettings
+
+    @State private var newCustomWordText = ""
+
+    /// Room for a typical name or term without crowding the row's title.
+    private static let newCustomWordFieldWidth: CGFloat = 150
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(
+                systemImageName: "character.book.closed",
+                title: "Custom words",
+                hintText: isCustomWordListFull ? "Up to \(SpeechRecognitionVocabulary.maximumCustomWordCount) words" : nil
+            ) {
+                HStack(spacing: 8) {
+                    TextField("Add a name or term", text: $newCustomWordText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundColor(DS.Colors.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .frame(width: Self.newCustomWordFieldWidth)
+                        .background(
+                            RoundedRectangle(cornerRadius: DS.CornerRadius.small, style: .continuous)
+                                .fill(DS.Colors.surfaceSelected)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DS.CornerRadius.small, style: .continuous)
+                                .stroke(DS.Colors.borderSubtle, lineWidth: 1)
+                        )
+                        .onSubmit(addTypedCustomWord)
+                        .disabled(isCustomWordListFull)
+                        .accessibilityLabel("New custom word")
+
+                    SettingsSecondaryButton(
+                        title: "Add",
+                        isEnabled: speechRecognitionSettings.canAddCustomWord(newCustomWordText)
+                    ) {
+                        addTypedCustomWord()
+                    }
+                    .accessibilityLabel("Add custom word")
+                }
+            }
+
+            if !speechRecognitionSettings.customWords.isEmpty {
+                WrappingHorizontalLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                    ForEach(speechRecognitionSettings.customWords, id: \.self) { customWord in
+                        CustomWordChip(customWord: customWord) {
+                            speechRecognitionSettings.removeCustomWord(customWord)
+                        }
+                    }
+                }
+                .padding(.leading, SettingsRowLayout.hintLeadingInset)
+                .padding(.bottom, 6)
+            }
+        }
+    }
+
+    private var isCustomWordListFull: Bool {
+        speechRecognitionSettings.customWords.count >= SpeechRecognitionVocabulary.maximumCustomWordCount
+    }
+
+    /// A word already in the list (in any case) is ignored but still clears
+    /// the field: its chip is right there, so there's nothing more to say.
+    private func addTypedCustomWord() {
+        speechRecognitionSettings.addCustomWord(newCustomWordText)
+        newCustomWordText = ""
+    }
+}
+
+/// One custom word with a remove button. Only the button is interactive: it
+/// brightens under the pointer and shows the pointer cursor.
+private struct CustomWordChip: View {
+    let customWord: String
+    let removeCustomWord: () -> Void
+
+    @State private var isHoveringRemoveButton = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(customWord)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(DS.Colors.textSecondary)
+                .lineLimit(1)
+
+            Button(action: removeCustomWord) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundColor(isHoveringRemoveButton ? DS.Colors.textPrimary : DS.Colors.textTertiary)
+                    .frame(width: 12, height: 12)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHoveringRemoveButton = $0 }
+            .pointerCursor()
+            .accessibilityLabel("Remove \(customWord)")
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 5)
+        .padding(.vertical, 3)
+        .background(
+            Capsule()
+                .fill(DS.Colors.surfaceSelected)
+        )
+    }
+}
+
+/// Lays its children out left to right, wrapping onto a new line when the
+/// next one wouldn't fit the proposed width, so the custom words take as
+/// many lines as they need and no more.
+private struct WrappingHorizontalLayout: Layout {
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrangement(fittingWidth: proposal.width ?? .infinity, subviews: subviews).totalSize
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let subviewOrigins = arrangement(fittingWidth: bounds.width, subviews: subviews).subviewOrigins
+        for (subview, subviewOrigin) in zip(subviews, subviewOrigins) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + subviewOrigin.x, y: bounds.minY + subviewOrigin.y),
+                proposal: .unspecified
+            )
+        }
+    }
+
+    /// Where each child goes, and the size of the whole, when lines may be
+    /// at most `fittingWidth` wide. A child wider than that gets a line of
+    /// its own.
+    private func arrangement(fittingWidth: CGFloat, subviews: Subviews) -> (subviewOrigins: [CGPoint], totalSize: CGSize) {
+        var subviewOrigins: [CGPoint] = []
+        var currentLineOriginX: CGFloat = 0
+        var currentLineOriginY: CGFloat = 0
+        var currentLineHeight: CGFloat = 0
+        var widestLineWidth: CGFloat = 0
+
+        for subview in subviews {
+            let subviewSize = subview.sizeThatFits(.unspecified)
+            if currentLineOriginX > 0 && currentLineOriginX + subviewSize.width > fittingWidth {
+                currentLineOriginY += currentLineHeight + verticalSpacing
+                currentLineOriginX = 0
+                currentLineHeight = 0
+            }
+            subviewOrigins.append(CGPoint(x: currentLineOriginX, y: currentLineOriginY))
+            widestLineWidth = max(widestLineWidth, currentLineOriginX + subviewSize.width)
+            currentLineOriginX += subviewSize.width + horizontalSpacing
+            currentLineHeight = max(currentLineHeight, subviewSize.height)
+        }
+
+        return (subviewOrigins: subviewOrigins, totalSize: CGSize(width: widestLineWidth, height: currentLineOriginY + currentLineHeight))
     }
 }
 

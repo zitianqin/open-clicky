@@ -84,6 +84,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         if !settingsWindow.isVisible {
             launchAtLoginManager.refreshRegistrationStatusWhenSettingsWindowOpens()
+            companionManager.speechRecognitionSettings.refreshOnDeviceListeningLanguages()
         }
 
         // OpenClicky has no Dock icon and is usually not the active app, so
@@ -110,11 +111,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         settingsWindow?.performClose(nil)
     }
 
-    /// The user may have changed Login Items in System Settings while this
-    /// window stayed open in the background (for example to approve
-    /// OpenClicky), so the status is re-read whenever they come back to it.
+    /// The user may have changed Login Items or Dictation languages in
+    /// System Settings while this window stayed open in the background (for
+    /// example to approve OpenClicky or download a language), so both are
+    /// re-read whenever they come back to it.
     func windowDidBecomeKey(_ notification: Notification) {
         launchAtLoginManager.refreshRegistrationStatus()
+        companionManager.speechRecognitionSettings.refreshOnDeviceListeningLanguages()
     }
 
     /// A shortcut recording only captures keys while this window is key, so
@@ -136,6 +139,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             launchAtLoginManager: launchAtLoginManager,
             localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
             audioDeviceCatalog: companionManager.audioDeviceCatalog,
+            speechRecognitionSettings: companionManager.speechRecognitionSettings,
             buddyDictationManager: companionManager.buddyDictationManager,
             globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor,
             pushToTalkShortcutRecorder: pushToTalkShortcutRecorder,

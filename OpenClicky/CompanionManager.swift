@@ -85,16 +85,25 @@ final class CompanionManager: ObservableObject {
     /// The microphones and speakers, and the ones picked in Settings › Voice.
     /// Dictation and speech bind their audio engines through it.
     let audioDeviceCatalog = AudioDeviceCatalog()
+    /// The listening language and custom words picked in Settings › Voice.
+    /// Dictation listens with them and the voice list follows the language.
+    let speechRecognitionSettings = SpeechRecognitionSettings()
     /// Lazy (like the speech synthesizer below) so it can be given
     /// `audioDeviceCatalog`, which a stored property's initial value can't use.
-    private(set) lazy var buddyDictationManager = BuddyDictationManager(audioDeviceCatalog: audioDeviceCatalog)
+    private(set) lazy var buddyDictationManager = BuddyDictationManager(
+        audioDeviceCatalog: audioDeviceCatalog,
+        speechRecognitionSettings: speechRecognitionSettings
+    )
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
     /// Lazy so it can subscribe to `isShownInScreenRecordings`, which isn't
     /// available to a stored property's initial value.
     private(set) lazy var overlayWindowManager = OverlayWindowManager(
         isShownInScreenRecordingsPublisher: $isShownInScreenRecordings
     )
-    private(set) lazy var localSpeechSynthesizer = LocalSpeechSynthesizer(audioDeviceCatalog: audioDeviceCatalog)
+    private(set) lazy var localSpeechSynthesizer = LocalSpeechSynthesizer(
+        audioDeviceCatalog: audioDeviceCatalog,
+        speechRecognitionSettings: speechRecognitionSettings
+    )
     /// The local agent CLI that answers. It keeps the conversation's memory
     /// itself, so nothing here stores earlier exchanges.
     let agentSetupManager = AgentSetupManager(baseSystemPrompt: CompanionManager.companionVoiceResponseSystemPrompt)
@@ -298,7 +307,7 @@ final class CompanionManager: ObservableObject {
     /// and neither posts a notification.
     func refreshWhenPanelOpens() {
         agentSetupManager.refreshWhenPanelOpens()
-        buddyDictationManager.refreshOnDeviceSpeechRecognitionAvailability()
+        speechRecognitionSettings.refreshOnDeviceListeningLanguages()
     }
 
     /// Ends the agent's session when OpenClicky quits, waiting for its
@@ -601,6 +610,7 @@ final class CompanionManager: ObservableObject {
     rules:
     - default to one or two sentences. be direct and dense. BUT if the user asks you to explain more, go deeper, or elaborate, then go all out — give a thorough, detailed explanation with no length limit.
     - all lowercase, casual, warm. no emojis.
+    - reply in the language the user spoke in. your reply is read aloud by a voice for the language they speak.
     - write for the ear, not the eye. short sentences, each ending with proper punctuation so it can be spoken the moment it's done. no lists, bullet points, markdown, or formatting — just natural speech.
     - don't use abbreviations or symbols that sound weird read aloud. write "for example" not "e.g.", spell out small numbers.
     - if the user's question relates to what's on their screen, reference specific things you see.

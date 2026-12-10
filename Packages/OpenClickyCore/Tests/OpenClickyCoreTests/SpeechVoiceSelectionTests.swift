@@ -31,20 +31,4 @@ struct SpeechVoiceSelectionTests {
         let offeredVoices = SpeechVoiceSelection.voicesForListeningLocale(Locale(identifier: "en-AU"), from: [Self.karenAustralia, compressedKaren])
         #expect(offeredVoices == [Self.karenAustralia])
     }
-
-    // The saved English voice isn't offered to a French listener, so the best French voice
-    // speaks; the pick isn't cleared, so it comes back when the user listens in English again.
-    @Test func aPickFromAnotherLanguageGivesWayToTheBestOfferedVoice() {
-        let frenchVoices = SpeechVoiceSelection.voicesForListeningLocale(Locale(identifier: "fr-FR"), from: Self.installedVoices)
-        #expect(SpeechVoiceSelection.voiceToSpeakWith(userChosenVoiceIdentifier: "samantha", offeredVoices: frenchVoices) == Self.amelieCanada)
-
-        let englishVoices = SpeechVoiceSelection.voicesForListeningLocale(Locale(identifier: "en-AU"), from: Self.installedVoices)
-        #expect(SpeechVoiceSelection.voiceToSpeakWith(userChosenVoiceIdentifier: "samantha", offeredVoices: englishVoices) == Self.samanthaUnitedStates)
-    }
-
-    @Test func noPickSpeaksWithTheBestOfferedVoice() {
-        let englishVoices = SpeechVoiceSelection.voicesForListeningLocale(Locale(identifier: "en-US"), from: Self.installedVoices)
-        #expect(SpeechVoiceSelection.voiceToSpeakWith(userChosenVoiceIdentifier: nil, offeredVoices: englishVoices) == Self.karenAustralia)
-        #expect(SpeechVoiceSelection.voiceToSpeakWith(userChosenVoiceIdentifier: nil, offeredVoices: []) == nil)
-    }
 }

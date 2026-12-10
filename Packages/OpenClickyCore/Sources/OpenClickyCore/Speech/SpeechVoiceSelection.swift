@@ -69,15 +69,4 @@ public enum SpeechVoiceSelection {
             }
             .map(\.voice)
     }
-
-    /// The voice that speaks: the user's pick while it is offered for the
-    /// listening language, otherwise the first (best) one offered. The pick is
-    /// kept, not cleared, when it isn't offered, so switching back to its
-    /// language brings it back.
-    public static func voiceToSpeakWith(
-        userChosenVoiceIdentifier: String?,
-        offeredVoices: [InstalledSpeechVoice]
-    ) -> InstalledSpeechVoice? {
-        offeredVoices.first { $0.identifier == userChosenVoiceIdentifier } ?? offeredVoices.first
-    }
 }

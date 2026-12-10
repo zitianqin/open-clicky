@@ -70,28 +70,9 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     /// Microphone row.
     @Published private(set) var microphoneLevelMeterFailureExplanation: String?
 
-    /// Whether the user's language can be transcribed on this Mac. Refreshed
-    /// on every push-to-talk and whenever the panel opens, because the user
-    /// fixes it in System Settings (turning on Dictation, downloading the
-    /// language) and macOS posts no notification for it.
-    @Published private(set) var isOnDeviceSpeechRecognitionAvailable = AppleSpeechTranscriptionProvider.isOnDeviceRecognitionAvailableForCurrentLocale
-
     var isDictationInProgress: Bool {
         isPreparingToRecord || isRecordingFromKeyboardShortcut || isFinalizingTranscript
     }
-
-    /// Words the recognizer is biased towards (`contextualStrings`): names it
-    /// would otherwise mishear in questions about this app and its agent.
-    private static let transcriptionKeyterms = [
-        "OpenClicky",
-        "Claude",
-        "Claude Code",
-        "Codex",
-        "Anthropic",
-        "OpenAI",
-        "Xcode",
-        "SwiftUI",
-    ]
 
     /// The tap's buffer size in frames: about 20 ms at 48 kHz, small enough
     /// for a responsive waveform and meter.
@@ -110,6 +91,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private static let audioLevelDecayPerBuffer: CGFloat = 0.72
 
     private let audioDeviceCatalog: AudioDeviceCatalog
+    /// The listening language and the words the recognizer is biased towards.
+    private let speechRecognitionSettings: SpeechRecognitionSettings
 
     /// The engine push-to-talk records with, bound to the microphone in
     /// `dictationAudioEngineInputDevice`. Kept between recordings, and
@@ -142,8 +125,9 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private var pendingStartRequestIdentifier = UUID()
     private var activePermissionRequestTask: Task<Bool, Never>?
 
-    init(audioDeviceCatalog: AudioDeviceCatalog) {
+    init(audioDeviceCatalog: AudioDeviceCatalog, speechRecognitionSettings: SpeechRecognitionSettings) {
         self.audioDeviceCatalog = audioDeviceCatalog
+        self.speechRecognitionSettings = speechRecognitionSettings
         super.init()
         // The sink receives the new value before the catalog's property holds
         // it, so the value is passed along rather than read back (as the
@@ -154,13 +138,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             .sink { [weak self] newMicrophoneResolution in
                 self?.restartMicrophoneLevelMeter(on: newMicrophoneResolution.deviceToUse)
             }
-    }
-
-    func refreshOnDeviceSpeechRecognitionAvailability() {
-        let isAvailableNow = AppleSpeechTranscriptionProvider.isOnDeviceRecognitionAvailableForCurrentLocale
-        if isOnDeviceSpeechRecognitionAvailable != isAvailableNow {
-            isOnDeviceSpeechRecognitionAvailable = isAvailableNow
-        }
     }
 
     func startPushToTalkFromKeyboardShortcut(
@@ -289,7 +266,10 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             return
         }
 
-        refreshOnDeviceSpeechRecognitionAvailability()
+        // For the panel and the next press: this press uses the language
+        // resolved so far, and the recognizer refuses it if it isn't
+        // on-device any more.
+        speechRecognitionSettings.refreshOnDeviceListeningLanguages()
 
         do {
             try startRecognitionSession()
@@ -302,8 +282,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             }
             isPreparingToRecord = false
             print("🎙️ BuddyDictationManager: recognition session started")
-        } catch AppleSpeechTranscriptionProviderError.onDeviceRecognitionUnavailable {
-            print("❌ BuddyDictationManager: on-device speech recognition is unavailable for this locale")
+        } catch let AppleSpeechTranscriptionProviderError.onDeviceRecognitionUnavailable(localeIdentifier) {
+            print("❌ BuddyDictationManager: on-device speech recognition is unavailable for \(localeIdentifier)")
             resetSessionState()
             reportDictationStartFailure(.onDeviceRecognitionUnavailable)
         } catch {
@@ -320,7 +300,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         activeTranscriptionSession = nil
 
         let activeTranscriptionSession = try AppleSpeechTranscriptionProvider.startStreamingSession(
-            keyterms: Self.transcriptionKeyterms,
+            listeningLocale: speechRecognitionSettings.listeningLocale,
+            contextualStrings: speechRecognitionSettings.contextualStrings,
             onTranscriptUpdate: { [weak self] transcriptText in
                 Task { @MainActor in
                     self?.latestRecognizedText = transcriptText
