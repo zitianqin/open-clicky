@@ -480,7 +480,8 @@ private struct JobAutonomySettingsRow: View {
         SettingsRow(
             systemImageName: "hand.raised",
             title: "Autonomy",
-            hintText: selectedAutonomyLevel.settingsMeaning
+            // "For new jobs": a running job keeps the level it started with.
+            hintText: "For new jobs. \(selectedAutonomyLevel.settingsMeaning)"
         ) {
             PanelMenu(selectedOptionDisplayName: selectedAutonomyLevel.settingsDisplayName) {
                 Picker("Autonomy", selection: Binding(

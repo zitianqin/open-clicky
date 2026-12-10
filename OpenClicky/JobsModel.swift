@@ -331,8 +331,9 @@ final class JobsModel: ObservableObject {
     /// while quitting: those are moments, not problems.
     var routinesUnavailableLine: String? {
         switch routinesTurnedOffReason {
-        case .couldNotReadRoutinesFile(_, let detail)?:
-            return "Routines are off until OpenClicky restarts: the routines file couldn't be read. \(detail)"
+        case .couldNotReadRoutinesFile?:
+            // Its detail can be a decoder's developer dump; it is logged privately when routines turn off.
+            return "Routines are off until OpenClicky restarts: the routines file couldn't be read (it may be from a newer OpenClicky or edited by hand)."
         case .saveFailed(let detail)?:
             return "Routines are off until OpenClicky restarts: they couldn't be saved. \(detail)"
         case .routinesNotLoaded?, .routineAlreadyExists?, .unknownRoutine?:

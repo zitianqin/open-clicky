@@ -255,7 +255,12 @@ struct RoutineEditorView: View {
     /// chat agent) can carry characters the field draws as nothing.
     @ViewBuilder
     private func hiddenCharactersLine(showing fieldText: String, keepingLineBreaks: Bool = false) -> some View {
-        let shownText = JobApprovalCardText.showingInvisibleScalars(in: fieldText, keeping: keepingLineBreaks ? ["\n"] : [])
+        // ZWJ and ZWNJ are kept (emoji and scripts need them, as in `SkillManifest`),
+        // and in the brief the line breaks and tabs a paste brings, so the line only
+        // appears for characters that hide something.
+        let joinerScalars: Set<Unicode.Scalar> = ["\u{200D}", "\u{200C}"]
+        let keptScalars = keepingLineBreaks ? joinerScalars.union(["\n", "\r", "\t"]) : joinerScalars
+        let shownText = JobApprovalCardText.showingInvisibleScalars(in: fieldText, keeping: keptScalars)
         if shownText != fieldText {
             Text("Hidden characters: \(shownText)")
                 .font(.system(size: 10))
