@@ -32,32 +32,32 @@ struct OnDeviceRecognitionLanguages: Sendable {
     let localeIdentifiers: [String]
     /// Whether the system locale itself can be recognised on-device.
     let isSystemLanguageOnDevice: Bool
+    /// The locale the Speech framework recognises the system language as
+    /// (it maps `en_US_POSIX` or `en` onto a locale it lists, such as
+    /// `en-AU`), while that is on-device; nil otherwise.
+    let systemRecognitionLocaleIdentifier: String?
 }
 
 /// Creates on-device recognition sessions for the listening locale.
 /// Stateless, so the availability checks can be re-run whenever the panel
 /// opens (the user may have downloaded a language in the meantime).
 enum AppleSpeechTranscriptionProvider {
-    /// True when speech in `listeningLocale` can be recognized on this Mac
-    /// without a server.
-    nonisolated static func isOnDeviceRecognitionAvailable(for listeningLocale: Locale) -> Bool {
-        makeOnDeviceSpeechRecognizer(for: listeningLocale) != nil
-    }
-
     /// Every supported locale whose recognizer runs on-device, plus the system
-    /// locale's answer. Makes one recognizer per supported locale (62 on
-    /// macOS 27), about 140 ms the first time, so callers run it off the main
-    /// actor. Nothing is hardcoded: the list is whatever this Mac has
-    /// downloaded.
+    /// locale's answer and the locale the framework maps it to. Makes one
+    /// recognizer per supported locale (62 on macOS 27), about 140 ms the
+    /// first time, so callers run it off the main actor. Nothing is
+    /// hardcoded: the list is whatever this Mac has downloaded.
     nonisolated static func readOnDeviceRecognitionLanguages() -> OnDeviceRecognitionLanguages {
         let onDeviceLocaleIdentifiers = SFSpeechRecognizer.supportedLocales()
             .filter { supportedLocale in
                 SFSpeechRecognizer(locale: supportedLocale)?.supportsOnDeviceRecognition == true
             }
             .map(\.identifier)
+        let systemOnDeviceSpeechRecognizer = makeOnDeviceSpeechRecognizer(for: .autoupdatingCurrent)
         return OnDeviceRecognitionLanguages(
             localeIdentifiers: onDeviceLocaleIdentifiers,
-            isSystemLanguageOnDevice: isOnDeviceRecognitionAvailable(for: .autoupdatingCurrent)
+            isSystemLanguageOnDevice: systemOnDeviceSpeechRecognizer != nil,
+            systemRecognitionLocaleIdentifier: systemOnDeviceSpeechRecognizer?.locale.identifier
         )
     }
 

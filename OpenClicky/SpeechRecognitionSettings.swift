@@ -25,9 +25,9 @@ struct ListeningLanguageOption: Identifiable, Equatable {
 /// for the listening language and custom words.
 ///
 /// The on-device languages are read from the Speech framework at launch, when
-/// the panel or the settings window opens, and on every push-to-talk, because
-/// the user adds and removes them in System Settings and macOS posts no
-/// notification for it. (`SFSpeechRecognizerDelegate.availabilityDidChange`
+/// the panel opens or the settings window becomes key, and on every
+/// push-to-talk, because the user adds and removes them in System Settings
+/// and macOS posts no notification for it. (`SFSpeechRecognizerDelegate.availabilityDidChange`
 /// doesn't help: it reports `isAvailable`, which was measured true for French
 /// before French could be recognised on-device.) Reading them takes about
 /// 140 ms the first time (10 ms after), so it runs off the main actor.
@@ -45,14 +45,27 @@ final class SpeechRecognitionSettings: ObservableObject {
 
     /// Whether the system language can be recognised on-device, as the Speech
     /// framework answers for the system locale itself.
-    @Published private(set) var isSystemLanguageOnDevice: Bool
+    ///
+    /// True until the first read (about 140 ms after launch) says otherwise.
+    /// Asking at launch would make a recognizer on the main thread, and the
+    /// only cost of guessing is on a Mac without Dictation, whose warning
+    /// appears a moment late (a press before then is refused by the
+    /// recognizer with the same warning). Guessing false would flash the
+    /// warning on every Mac where dictation works.
+    @Published private(set) var isSystemLanguageOnDevice = true
+
+    /// The locale the Speech framework recognises the system language as,
+    /// which names the System default entry. Nil until the first read, or
+    /// while the system language isn't on-device.
+    @Published private(set) var systemRecognitionLocaleIdentifier: String?
 
     /// What the user picked in the Language menu, or nil for "System default".
     @Published private(set) var savedListeningLocaleIdentifier: String?
 
     /// The language push-to-talk listens in right now. Until the on-device
     /// languages have been read once, the saved pick is used as it is; if it
-    /// can't be recognised on-device, the recognizer refuses it at the press.
+    /// can't be recognised on-device, the press listens in the system
+    /// language instead (see `BuddyDictationManager`).
     @Published private(set) var listeningLocaleResolution: ListeningLocaleResolution
 
     /// The user's words, cleaned, in the order they were added.
@@ -72,7 +85,6 @@ final class SpeechRecognitionSettings: ObservableObject {
         self.customWords = SpeechRecognitionVocabulary.cleanedCustomWords(
             UserDefaults.standard.stringArray(forKey: Self.customVocabularyWordsUserDefaultsKey) ?? []
         )
-        self.isSystemLanguageOnDevice = AppleSpeechTranscriptionProvider.isOnDeviceRecognitionAvailable(for: .autoupdatingCurrent)
         refreshOnDeviceListeningLanguages()
     }
 
@@ -97,19 +109,17 @@ final class SpeechRecognitionSettings: ObservableObject {
         !listeningLocaleResolution.isUsingSystemLanguage || isSystemLanguageOnDevice
     }
 
-    /// The system language's name for the System default entry, or nil when
-    /// it can't be recognised on-device (the entry then reads "System default"
-    /// and the row says how to fix it).
-    /// Named from the language and region only, because the system locale's
-    /// full identifier can carry extras (a separate region for formats, a
-    /// calendar) that would read as noise in a menu.
+    /// The name of the language System default actually listens in, for its
+    /// menu entry, or nil before the first read and when the system language
+    /// can't be recognised on-device (the entry then reads "System default"
+    /// and the row says how to fix it). Named from the recognizer's own
+    /// locale rather than the system locale, because the framework maps the
+    /// system locale onto one it lists (`en` becomes `en-AU`), and the system
+    /// locale's identifier can carry extras (a separate region for formats,
+    /// a calendar) that would read as noise in a menu.
     var systemLanguageDisplayName: String? {
-        guard isSystemLanguageOnDevice else { return nil }
-        let systemLocale = Locale.autoupdatingCurrent
-        let systemLanguageAndRegionIdentifier = [systemLocale.language.languageCode?.identifier, systemLocale.region?.identifier]
-            .compactMap { $0 }
-            .joined(separator: "-")
-        return Locale.current.localizedString(forIdentifier: systemLanguageAndRegionIdentifier)
+        guard let systemRecognitionLocaleIdentifier else { return nil }
+        return Locale.current.localizedString(forIdentifier: systemRecognitionLocaleIdentifier) ?? systemRecognitionLocaleIdentifier
     }
 
     /// The saved language's name while it isn't on-device any more, for the
@@ -154,7 +164,8 @@ final class SpeechRecognitionSettings: ObservableObject {
     }
 
     /// Re-reads which languages can be recognised on-device. Called at launch,
-    /// when the panel or settings window opens and on every push-to-talk.
+    /// when the panel opens, when the settings window becomes key and on
+    /// every push-to-talk.
     func refreshOnDeviceListeningLanguages() {
         let onDeviceLanguagesReadIdentifier = UUID()
         latestOnDeviceLanguagesReadIdentifier = onDeviceLanguagesReadIdentifier
@@ -181,6 +192,9 @@ final class SpeechRecognitionSettings: ObservableObject {
         }
         if isSystemLanguageOnDevice != onDeviceRecognitionLanguages.isSystemLanguageOnDevice {
             isSystemLanguageOnDevice = onDeviceRecognitionLanguages.isSystemLanguageOnDevice
+        }
+        if systemRecognitionLocaleIdentifier != onDeviceRecognitionLanguages.systemRecognitionLocaleIdentifier {
+            systemRecognitionLocaleIdentifier = onDeviceRecognitionLanguages.systemRecognitionLocaleIdentifier
         }
         updateListeningLocaleResolution()
     }

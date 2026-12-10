@@ -267,12 +267,11 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
 
         // For the panel and the next press: this press uses the language
-        // resolved so far, and the recognizer refuses it if it isn't
-        // on-device any more.
+        // resolved so far (see `startRecognitionSessionInListeningLanguage`).
         speechRecognitionSettings.refreshOnDeviceListeningLanguages()
 
         do {
-            try startRecognitionSession()
+            try startRecognitionSessionInListeningLanguage()
             guard !Task.isCancelled else {
                 print("🎙️ BuddyDictationManager: start cancelled (shortcut released during session start)")
                 stopDictationAudioCapture()
@@ -295,12 +294,31 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
     }
 
-    private func startRecognitionSession() throws {
+    /// Starts recording in the language resolved so far. If the user removed
+    /// their chosen language in System Settings since the last read, the
+    /// resolution still names it until the read this press started finishes,
+    /// and its recognizer refuses it. The read would then switch to the
+    /// system language, so this press listens in the system language straight
+    /// away instead of saying "Turn on Dictation" on a Mac where dictation
+    /// works; it fails only if the system language can't be recognised
+    /// either. The retry is one more recognizer made right here, without
+    /// waiting for the read, so the press is no slower.
+    private func startRecognitionSessionInListeningLanguage() throws {
+        do {
+            try startRecognitionSession(listeningLocale: speechRecognitionSettings.listeningLocale)
+        } catch let AppleSpeechTranscriptionProviderError.onDeviceRecognitionUnavailable(unavailableLocaleIdentifier)
+            where !speechRecognitionSettings.listeningLocaleResolution.isUsingSystemLanguage {
+            print("🎙️ BuddyDictationManager: \(unavailableLocaleIdentifier) isn't on-device any more, listening in the system language")
+            try startRecognitionSession(listeningLocale: .autoupdatingCurrent)
+        }
+    }
+
+    private func startRecognitionSession(listeningLocale: Locale) throws {
         activeTranscriptionSession?.cancel()
         activeTranscriptionSession = nil
 
         let activeTranscriptionSession = try AppleSpeechTranscriptionProvider.startStreamingSession(
-            listeningLocale: speechRecognitionSettings.listeningLocale,
+            listeningLocale: listeningLocale,
             contextualStrings: speechRecognitionSettings.contextualStrings,
             onTranscriptUpdate: { [weak self] transcriptText in
                 Task { @MainActor in

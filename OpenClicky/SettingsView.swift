@@ -494,8 +494,21 @@ private struct CustomWordsSettingsRow: View {
 
     @State private var newCustomWordText = ""
 
+    /// The chips' full height, measured, so the scroll view around them is
+    /// only as tall as they are until it reaches its cap.
+    @State private var customWordChipsContentHeight: CGFloat = 0
+
     /// Room for a typical name or term without crowding the row's title.
     private static let newCustomWordFieldWidth: CGFloat = 150
+
+    private static let customWordChipSpacing: CGFloat = 6
+
+    /// Lines of chips shown before they scroll. Up to 92 words would
+    /// otherwise grow the window past the bottom of a 13" screen.
+    private static let visibleCustomWordChipLineCount = 4
+
+    private static let customWordChipsMaximumHeight = CGFloat(visibleCustomWordChipLineCount) * CustomWordChip.chipHeight
+        + CGFloat(visibleCustomWordChipLineCount - 1) * customWordChipSpacing
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -535,13 +548,26 @@ private struct CustomWordsSettingsRow: View {
             }
 
             if !speechRecognitionSettings.customWords.isEmpty {
-                WrappingHorizontalLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                    ForEach(speechRecognitionSettings.customWords, id: \.self) { customWord in
-                        CustomWordChip(customWord: customWord) {
-                            speechRecognitionSettings.removeCustomWord(customWord)
+                ScrollView(.vertical) {
+                    WrappingHorizontalLayout(
+                        horizontalSpacing: Self.customWordChipSpacing,
+                        verticalSpacing: Self.customWordChipSpacing
+                    ) {
+                        ForEach(speechRecognitionSettings.customWords, id: \.self) { customWord in
+                            CustomWordChip(customWord: customWord) {
+                                speechRecognitionSettings.removeCustomWord(customWord)
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        geometry.size.height
+                    } action: { newCustomWordChipsContentHeight in
+                        customWordChipsContentHeight = newCustomWordChipsContentHeight
+                    }
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(customWordChipsContentHeight, Self.customWordChipsMaximumHeight))
                 .padding(.leading, SettingsRowLayout.hintLeadingInset)
                 .padding(.bottom, 6)
             }
@@ -568,8 +594,17 @@ private struct CustomWordChip: View {
 
     @State private var isHoveringRemoveButton = false
 
+    /// The remove button's clickable square: the chip's full height, so the
+    /// small x is easy to hit. Its glyph stays small and the trailing padding
+    /// shrinks to match, so the chip looks as it did with a 12-point button.
+    private static let removeButtonHitTargetSideLength: CGFloat = 20
+
+    /// Every chip is exactly this tall, so the chip list's scroll cap can be
+    /// a whole number of lines.
+    static let chipHeight = removeButtonHitTargetSideLength
+
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             Text(customWord)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(DS.Colors.textSecondary)
@@ -579,7 +614,7 @@ private struct CustomWordChip: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 8, weight: .bold))
                     .foregroundColor(isHoveringRemoveButton ? DS.Colors.textPrimary : DS.Colors.textTertiary)
-                    .frame(width: 12, height: 12)
+                    .frame(width: Self.removeButtonHitTargetSideLength, height: Self.removeButtonHitTargetSideLength)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -588,8 +623,8 @@ private struct CustomWordChip: View {
             .accessibilityLabel("Remove \(customWord)")
         }
         .padding(.leading, 8)
-        .padding(.trailing, 5)
-        .padding(.vertical, 3)
+        .padding(.trailing, 1)
+        .frame(height: Self.chipHeight)
         .background(
             Capsule()
                 .fill(DS.Colors.surfaceSelected)

@@ -82,9 +82,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let settingsWindow = settingsWindow ?? makeSettingsWindow()
         self.settingsWindow = settingsWindow
 
+        // The on-device languages aren't read here: the window becoming key
+        // reads them. From the panel's button the panel's opening has just
+        // read them too, in case activation is declined and the window only
+        // becomes key on the first click.
         if !settingsWindow.isVisible {
             launchAtLoginManager.refreshRegistrationStatusWhenSettingsWindowOpens()
-            companionManager.speechRecognitionSettings.refreshOnDeviceListeningLanguages()
         }
 
         // OpenClicky has no Dock icon and is usually not the active app, so
