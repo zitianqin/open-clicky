@@ -46,6 +46,18 @@ struct SkillManifestTests {
         }
     }
 
+    // Text that reads differently from what it says is refused; the joiners emoji and some
+    // scripts need are kept.
+    @Test func invisibleFormatCharactersAreRefused() throws {
+        #expect(throws: SkillManifestError.invisibleFormatCharacters(key: "description")) {
+            try manifest("---\nname: notes\ndescription: Safe \u{202E}txt.exe\n---\n")
+        }
+        #expect(throws: SkillManifestError.invisibleFormatCharacters(key: "description")) {
+            try manifest("---\nname: notes\ndescription: Isolated \u{2066}text\u{2069}\n---\n")
+        }
+        #expect(try manifest("---\nname: notes\ndescription: Family \u{1F468}\u{200D}\u{1F469}\n---\n").description == "Family \u{1F468}\u{200D}\u{1F469}")
+    }
+
     @Test func malformedManifestsAreRefused() {
         #expect(throws: SkillManifestError.missingFrontmatter) { try manifest("# No frontmatter\n") }
         #expect(throws: SkillManifestError.unterminatedFrontmatter) { try manifest("---\nname: notes\n") }
@@ -149,6 +161,28 @@ struct SkillLibraryTests {
         ])
     }
 
+    // The folder can change between listing and reading: a file that changed size, or a
+    // subfolder swapped for a link, is refused when read rather than read or followed.
+    @Test func readingRechecksWhatTheListingSaw() throws {
+        defer { remove() }
+        let skillFolderURL = try writeSkill(named: "notes", in: userFolderURL, extraFiles: ["references/style.md": "Style."])
+        let listedContents = try SkillFolderContents.read(folderURL: skillFolderURL)
+        try Data("A longer style guide.".utf8).write(to: skillFolderURL.appending(path: "references/style.md"))
+        #expect(throws: SkillFolderError.changedWhileReading(relativePath: "references/style.md")) {
+            try listedContents.readFiles()
+        }
+
+        let relistedContents = try SkillFolderContents.read(folderURL: skillFolderURL)
+        let outsideFolderURL = scratchFolderURL.appending(path: "outside", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outsideFolderURL, withIntermediateDirectories: true)
+        try Data("A longer style guide.".utf8).write(to: outsideFolderURL.appending(path: "style.md"))
+        try FileManager.default.removeItem(at: skillFolderURL.appending(path: "references"))
+        try FileManager.default.createSymbolicLink(at: skillFolderURL.appending(path: "references"), withDestinationURL: outsideFolderURL)
+        #expect(throws: SkillFolderError.containsLink(relativePath: "references")) {
+            try relistedContents.readFiles()
+        }
+    }
+
     @Test func aMissingUserFolderHasNoSkillsAndNoProblems() {
         let skillLibrary = SkillLibrary.scan(bundledSkillsFolderURL: nil, userSkillsFolderURL: userFolderURL)
         #expect(skillLibrary.skills.isEmpty)
@@ -196,6 +230,15 @@ struct SkillLibraryTests {
 // The skills that ship inside the app: every one usable, MIT, and credited in the notices
 // file that ships beside them (MIT asks for the notice in all copies).
 struct BundledSkillsLicenseTests {
+    // The licence file names `scripts/vendor-hermes-skills.sh` takes from a skill.
+    static let licenseFileNames = ["LICENSE", "LICENSE.md", "LICENSE.txt"]
+    // Hermes Agent's MIT licence, as the notices must reproduce it.
+    static let hermesLicenseLines = [
+        "MIT License",
+        "Copyright (c) 2025 Nous Research",
+        "The above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.",
+    ]
+
     @Test func everyBundledSkillIsUsableMITAndInTheNotices() throws {
         let bundledFolderURL = try #require(SkillLibrary.bundledSkillsFolderURL)
         let noticesText = try String(contentsOf: try #require(SkillLibrary.thirdPartyNoticesFileURL), encoding: .utf8)
@@ -204,7 +247,7 @@ struct BundledSkillsLicenseTests {
         let skillLibrary = SkillLibrary.scan(bundledSkillsFolderURL: bundledFolderURL, userSkillsFolderURL: emptyUserFolderURL)
 
         #expect(skillLibrary.problems.isEmpty, "\(skillLibrary.problems)")
-        #expect(Set(skillLibrary.skills.map(\.name)).isSuperset(of: ["document-to-action-items", "meeting-action-items", "humanizer"]))
+        #expect(skillLibrary.skills.map(\.name) == ["document-to-action-items", "meeting-action-items"])
         for skill in skillLibrary.skills {
             guard case .bundled(let provider) = skill.source else {
                 Issue.record("\(skill.name) isn't bundled")
@@ -214,12 +257,18 @@ struct BundledSkillsLicenseTests {
             #expect(skill.manifest.license == "MIT", "\(skill.name)")
             #expect(noticesText.contains("### \(skill.name)\n"), "\(skill.name) has no notice")
             #expect(noticesText.contains(provider.repositoryURL) && noticesText.contains(provider.commit))
-            // A skill's own licence file is reproduced word for word.
-            let ownLicenseURL = skill.folderURL.appending(path: "LICENSE")
-            if FileManager.default.fileExists(atPath: ownLicenseURL.path) {
-                #expect(noticesText.contains(try String(contentsOf: ownLicenseURL, encoding: .utf8)), "\(skill.name)'s LICENSE isn't in the notices")
+            // A skill's own licence file, under any name the vendoring script takes, is
+            // reproduced word for word; every skill is also under the provider's licence.
+            for licenseFileName in Self.licenseFileNames {
+                let ownLicenseURL = skill.folderURL.appending(path: licenseFileName)
+                if FileManager.default.fileExists(atPath: ownLicenseURL.path) {
+                    #expect(noticesText.contains(try String(contentsOf: ownLicenseURL, encoding: .utf8)), "\(skill.name)'s \(licenseFileName) isn't in the notices")
+                }
             }
+            #expect(noticesText.contains("### \(provider.displayName) licence\n"))
         }
-        #expect(noticesText.contains("Copyright (c) 2025 Nous Research"))
+        for providerLicenseLine in Self.hermesLicenseLines {
+            #expect(noticesText.contains(providerLicenseLine))
+        }
     }
 }

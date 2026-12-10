@@ -15,6 +15,9 @@ public enum SkillManifestError: Error, Hashable, Sendable, CustomStringConvertib
     case missingDescription
     case descriptionTooLong(characterCount: Int)
     case descriptionHasControlCharacters
+    // Bidi overrides and isolates and other invisible format characters can make text
+    // read differently from what it says.
+    case invisibleFormatCharacters(key: String)
     // `name`, `description` or `license` written in a YAML form this reader doesn't take
     // (a block, a list, an escape sequence).
     case unsupportedValue(key: String)
@@ -43,6 +46,8 @@ public enum SkillManifestError: Error, Hashable, Sendable, CustomStringConvertib
             return "The description is \(characterCount) characters; the limit is \(SkillManifest.maximumDescriptionLength)"
         case .descriptionHasControlCharacters:
             return "The description has line breaks or other control characters"
+        case .invisibleFormatCharacters(let key):
+            return "SKILL.md's \(key) has invisible formatting characters"
         case .unsupportedValue(let key):
             return "SKILL.md's \(key) must be plain text on one line"
         case .grantsPowersWhenLoaded(let key):
@@ -64,6 +69,10 @@ public struct SkillManifest: Hashable, Sendable {
     public static let maximumNameLength = 64
     public static let maximumDescriptionLength = 1024
     static let frontmatterDelimiterLine = "---"
+    // The format characters a name or description may hold: the zero-width joiner and
+    // non-joiner, which emoji sequences and some scripts need. Every other format
+    // character (bidi overrides and isolates, zero-width spaces, …) is refused.
+    static let allowedFormatCharacters: Set<Unicode.Scalar> = ["\u{200C}", "\u{200D}"]
 
     // Keys a skill can't have. OpenClicky never lets Claude Code load a skill (a job reads
     // its copy like any file), so they do nothing today; they are refused so that no
@@ -96,6 +105,9 @@ public struct SkillManifest: Hashable, Sendable {
         guard let rawName = frontmatterValuesByKey["name"], let name = try Self.scalar(rawName, key: "name"), !name.isEmpty else {
             throw .missingName
         }
+        guard !Self.hasInvisibleFormatCharacters(name) else {
+            throw .invisibleFormatCharacters(key: "name")
+        }
         guard name.count <= Self.maximumNameLength, name.wholeMatch(of: /[a-z0-9]+(-[a-z0-9]+)*/) != nil else {
             throw .invalidName(name)
         }
@@ -108,6 +120,9 @@ public struct SkillManifest: Hashable, Sendable {
         guard description.count <= Self.maximumDescriptionLength else {
             throw .descriptionTooLong(characterCount: description.count)
         }
+        guard !Self.hasInvisibleFormatCharacters(description) else {
+            throw .invisibleFormatCharacters(key: "description")
+        }
         // The description goes into the job's instructions as one line.
         guard !description.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
             throw .descriptionHasControlCharacters
@@ -119,6 +134,12 @@ public struct SkillManifest: Hashable, Sendable {
             try Self.scalar(rawLicense, key: "license")
         }
         ignoredFrontmatterKeys = frontmatterValuesByKey.keys.filter { !["name", "description", "license"].contains($0) }.sorted()
+    }
+
+    private static func hasInvisibleFormatCharacters(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            scalar.properties.generalCategory == .format && !allowedFormatCharacters.contains(scalar)
+        }
     }
 
     // The frontmatter's top-level keys and the raw text after each one's colon.

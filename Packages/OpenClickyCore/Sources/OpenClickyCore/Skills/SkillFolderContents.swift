@@ -14,6 +14,8 @@ public enum SkillFolderError: Error, Hashable, Sendable, CustomStringConvertible
     case tooLarge(byteLimit: Int)
     case skillFileTooLarge(byteLimit: Int)
     case unreadable(relativePath: String, detail: String)
+    // A listed file or folder changed between listing the folder and reading it.
+    case changedWhileReading(relativePath: String)
 
     public var description: String {
         switch self {
@@ -35,14 +37,16 @@ public enum SkillFolderError: Error, Hashable, Sendable, CustomStringConvertible
             return "\(SkillFolderContents.skillFileName) is larger than \(ByteCountFormatter.string(fromByteCount: Int64(byteLimit), countStyle: .file))"
         case .unreadable(let relativePath, let detail):
             return "Couldn't read \(relativePath): \(detail)"
+        case .changedWhileReading(let relativePath):
+            return "\(relativePath) changed while it was being read; try again"
         }
     }
 }
 
 // The files of one skill's folder, checked: regular files and folders only (no links, at
 // any depth), bounded in count, size and depth. Hidden files (.DS_Store and the like) are
-// skipped, here and in the copy. Reading the folder again before a copy is what makes the
-// copy safe: the folder is the user's and can change between a scan and a job's start.
+// skipped, here and in the copy. The folder is the user's and can change at any time, so
+// `readFiles` checks again as it reads, and a copy reads the folder afresh.
 struct SkillFolderContents: Hashable, Sendable {
     static let skillFileName = "SKILL.md"
     // A skill is instructions plus a few references or templates. The limits keep one
@@ -84,20 +88,38 @@ struct SkillFolderContents: Hashable, Sendable {
         return SkillFolderContents(folderURL: folderURL, files: files, skillFile: skillFile)
     }
 
-    // The file's bytes, read without following a link in its place (a check made when the
-    // folder was read can't be relied on now) and refused past the folder's size limit.
-    func data(of file: File) throws(SkillFolderError) -> Data {
-        let fileURL = file.relativePathComponents.reduce(folderURL) { partialURL, pathComponent in
-            partialURL.appending(path: pathComponent, directoryHint: .notDirectory)
-        }
-        let fileDescriptor = open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fileDescriptor >= 0 else {
-            let openErrorNumber = errno
-            if openErrorNumber == ELOOP {
-                throw .containsLink(relativePath: file.relativePath)
+    // A file's bytes, as read from the folder.
+    struct ReadFile: Hashable, Sendable {
+        let file: File
+        let data: Data
+    }
+
+    // Every file's bytes, in `files` order. The folder can change after `read` listed it,
+    // so the listing's checks are made again on what is opened and read: each path is
+    // opened one component at a time from the skill's folder without following links, so
+    // a folder swapped for a link since the listing is refused rather than followed; each
+    // file must still be a regular file of the listed size; and the SKILL.md limit and
+    // the folder's running total are applied to the bytes actually read. What this
+    // returns is exactly what the caller may show or copy.
+    func readFiles() throws(SkillFolderError) -> [ReadFile] {
+        var readFiles: [ReadFile] = []
+        var totalByteCount = 0
+        for file in files {
+            let fileData = try data(of: file)
+            if file == skillFile, fileData.count > Self.maximumSkillFileByteCount {
+                throw .skillFileTooLarge(byteLimit: Self.maximumSkillFileByteCount)
             }
-            throw .unreadable(relativePath: file.relativePath, detail: String(cString: strerror(openErrorNumber)))
+            totalByteCount += fileData.count
+            guard totalByteCount <= Self.maximumTotalByteCount else {
+                throw .tooLarge(byteLimit: Self.maximumTotalByteCount)
+            }
+            readFiles.append(ReadFile(file: file, data: fileData))
         }
+        return readFiles
+    }
+
+    private func data(of file: File) throws(SkillFolderError) -> Data {
+        let fileDescriptor = try openWithoutFollowingLinks(file)
         let fileHandle = FileHandle(fileDescriptor: fileDescriptor, closeOnDealloc: true)
         var fileStatus = stat()
         guard fstat(fileDescriptor, &fileStatus) == 0 else {
@@ -106,13 +128,72 @@ struct SkillFolderContents: Hashable, Sendable {
         guard fileStatus.st_mode & S_IFMT == S_IFREG else {
             throw .containsSpecialFile(relativePath: file.relativePath)
         }
-        guard fileStatus.st_size <= Self.maximumTotalByteCount else {
-            throw .tooLarge(byteLimit: Self.maximumTotalByteCount)
+        guard Int(fileStatus.st_size) == file.byteCount else {
+            throw .changedWhileReading(relativePath: file.relativePath)
         }
+        let fileData: Data
         do {
-            return try fileHandle.readToEnd() ?? Data()
+            fileData = try fileHandle.readToEnd() ?? Data()
         } catch {
             throw .unreadable(relativePath: file.relativePath, detail: error.localizedDescription)
+        }
+        // Grown or cut between `fstat` and the read.
+        guard fileData.count == file.byteCount else {
+            throw .changedWhileReading(relativePath: file.relativePath)
+        }
+        return fileData
+    }
+
+    // Opens the skill's folder, each folder on the way with `O_DIRECTORY | O_NOFOLLOW`
+    // through `openat`, then the file with `O_NOFOLLOW` (and `O_NONBLOCK`, so a FIFO put in
+    // its place can't block the read; `fstat` then refuses it). The folder's own path
+    // above the skill is the user's setting and is used as it is.
+    private func openWithoutFollowingLinks(_ file: File) throws(SkillFolderError) -> Int32 {
+        let directoryOpenFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        var directoryDescriptor = open(folderURL.path, directoryOpenFlags)
+        guard directoryDescriptor >= 0 else {
+            throw Self.openError(errno, relativePath: "the skill's folder")
+        }
+        defer { close(directoryDescriptor) }
+        var openedPathComponents: [String] = []
+        for folderName in file.relativePathComponents.dropLast() {
+            openedPathComponents.append(folderName)
+            let subfolderDescriptor = openat(directoryDescriptor, folderName, directoryOpenFlags)
+            guard subfolderDescriptor >= 0 else {
+                throw Self.openError(errno, of: folderName, in: directoryDescriptor, relativePath: openedPathComponents.joined(separator: "/"))
+            }
+            close(directoryDescriptor)
+            directoryDescriptor = subfolderDescriptor
+        }
+        guard let fileName = file.relativePathComponents.last else {
+            throw .unreadable(relativePath: file.relativePath, detail: "empty path")
+        }
+        let fileDescriptor = openat(directoryDescriptor, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fileDescriptor >= 0 else {
+            throw Self.openError(errno, of: fileName, in: directoryDescriptor, relativePath: file.relativePath)
+        }
+        return fileDescriptor
+    }
+
+    // Why `openat` refused `itemName`. A link where a file was listed gives ELOOP
+    // (O_NOFOLLOW), but where a folder was, ENOTDIR (O_DIRECTORY is checked first, measured
+    // on macOS 27.2), as a file there does; so the item is looked at, without following it.
+    private static func openError(_ openErrorNumber: Int32, of itemName: String, in directoryDescriptor: Int32, relativePath: String) -> SkillFolderError {
+        var itemStatus = stat()
+        if fstatat(directoryDescriptor, itemName, &itemStatus, AT_SYMLINK_NOFOLLOW) == 0, itemStatus.st_mode & S_IFMT == S_IFLNK {
+            return .containsLink(relativePath: relativePath)
+        }
+        return openError(openErrorNumber, relativePath: relativePath)
+    }
+
+    private static func openError(_ openErrorNumber: Int32, relativePath: String) -> SkillFolderError {
+        switch openErrorNumber {
+        case ELOOP:
+            return .containsLink(relativePath: relativePath)
+        case ENOTDIR, ENOENT:
+            return .changedWhileReading(relativePath: relativePath)
+        default:
+            return .unreadable(relativePath: relativePath, detail: String(cString: strerror(openErrorNumber)))
         }
     }
 

@@ -465,12 +465,40 @@ struct ClaudeJobSessionTests {
         (#""skills":[]"#, #""skills":["oc-skills:canary-note"]"#, "skills: oc-skills:canary-note"),
         (#""slash_commands":[]"#, #""slash_commands":["loop"]"#, "slash commands: loop"),
         (#""additional_directories":[]"#, #""additional_directories":["/Users/someone"]"#, "folders beyond the job's: /Users/someone"),
-        (#""path":"builtin""#, #""path":"/private/tmp/plugin/oc-skills""#, "plugins that aren't built in: cc-plugin-agents-md"),
     ])
     func initWithSomethingTheLockdownKeepsOutStopsTheJob(lockdownCase: (lockedDownField: String, reportedField: String, expectedDetail: String)) async throws {
         try await expectCouldNotStart(scriptLines: { harness in [
             FakeClaudeJobCLI.emit(harness.initialization().replacingOccurrences(of: lockdownCase.lockedDownField, with: lockdownCase.reportedField)),
         ] }, detailContaining: lockdownCase.expectedDetail)
+    }
+
+    // An admin-managed plugin has a path of its own and loads under the lockdown; what it
+    // could add that matters shows in the fields that are checked.
+    @Test(.timeLimit(.minutes(1)))
+    func aPluginThatIsntBuiltInIsAllowed() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization().replacingOccurrences(of: #""path":"builtin""#, with: #""path":"/Library/Application Support/ClaudeCode/plugins/managed""#)),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Done.")),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        #expect(try await harness.finalRecord().lifecycleState == .finished(outcome: .completed))
+    }
+
+    // An init that doesn't say whether plugins or skills loaded can't show the lockdown held.
+    @Test(.timeLimit(.minutes(1)))
+    func initWithoutThePluginsFieldStopsTheJob() async throws {
+        try await expectCouldNotStart(scriptLines: { harness in [
+            FakeClaudeJobCLI.emit(harness.initialization().replacing(#/"plugins":\[[^\]]*\],/#, with: "")),
+        ] }, detailContaining: "couldn't be read")
     }
 
     // An init that doesn't say whether skills loaded can't show the lockdown held.

@@ -51,8 +51,8 @@ public enum JobSkillSnapshotError: Error, Hashable, Sendable, CustomStringConver
 // Skills can't run: jobs have no shell.
 enum JobSkillSnapshot {
     // Each skill's folder is read again (`SkillLibrary.readSkillFolder`), with every check
-    // the library made, and only what was read now is written: the user's folder may have
-    // changed since the library was read. Fails on the first skill that can't be copied;
+    // the library made, made again on the bytes as they are read, and exactly those bytes
+    // are written: the user's folder may have changed since the library was read. Fails on the first skill that can't be copied;
     // the caller removes the half-made job folder. No skills, no `skills/` folder.
     static func copy(_ skills: [LibrarySkill], into workspace: JobWorkspace) throws(JobSkillSnapshotError) -> [JobAttachedSkill] {
         guard !skills.isEmpty else { return [] }
@@ -74,18 +74,13 @@ enum JobSkillSnapshot {
                 try fileManager.createDirectory(at: workspace.skillsFolderURL, withIntermediateDirectories: true)
                 // Fails if two enabled skills share a name rather than merging them.
                 try fileManager.createDirectory(at: skillCopyFolderURL, withIntermediateDirectories: false)
-                for file in readSkillFolder.contents.files {
-                    let fileData = file == readSkillFolder.contents.skillFile
-                        ? readSkillFolder.skillFileData
-                        : try readSkillFolder.contents.data(of: file)
-                    let copiedFileURL = file.relativePathComponents.reduce(skillCopyFolderURL) { partialURL, pathComponent in
+                for readFile in readSkillFolder.readFiles {
+                    let copiedFileURL = readFile.file.relativePathComponents.reduce(skillCopyFolderURL) { partialURL, pathComponent in
                         partialURL.appending(path: pathComponent, directoryHint: .notDirectory)
                     }
                     try fileManager.createDirectory(at: copiedFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fileData.write(to: copiedFileURL, options: .withoutOverwriting)
+                    try readFile.data.write(to: copiedFileURL, options: .withoutOverwriting)
                 }
-            } catch let folderError as SkillFolderError {
-                throw .skillUnusable(skillName: skill.name, reason: .folder(folderError))
             } catch {
                 throw .couldNotCopy(skillName: skill.name, detail: error.localizedDescription)
             }

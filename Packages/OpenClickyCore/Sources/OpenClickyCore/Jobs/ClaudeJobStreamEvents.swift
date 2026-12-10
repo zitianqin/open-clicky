@@ -77,7 +77,8 @@ struct ClaudeJobStreamLineKind: Decodable {
 // it doesn't decode and the job fails (every recorded init, 2.1.340 and 2.1.341, has them all).
 struct ClaudeJobSystemInitialization: Sendable, Equatable, Decodable {
     // A plugin the session loaded. `path` is "builtin" for Claude Code's own, and the
-    // plugin's folder for any other (FINDINGS M2 §13, §20).
+    // plugin's folder for any other (FINDINGS M2 §13, §20). Read so that an init without
+    // the field fails, but not checked (see `ClaudeJobSession.checkLockdown`).
     struct Plugin: Sendable, Equatable, Decodable {
         let name: String
         let path: String

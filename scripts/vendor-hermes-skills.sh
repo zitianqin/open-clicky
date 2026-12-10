@@ -20,14 +20,47 @@ SOURCE_FILE_NAME="source.json"
 REQUIRED_LICENSE="MIT"
 
 # Skills that pass every rule below but are still left out, each with its reason.
-EXCLUDED_SKILL_NAMES=("claude-design")
+EXCLUDED_SKILL_NAMES=("claude-design" "humanizer")
 excluded_skill_reason() {
   case "$1" in
     claude-design) echo "reproduces the behaviour of a proprietary product's design tool; its provenance can't be checked" ;;
+    humanizer) echo "based on and quoting Wikipedia's \"Signs of AI writing\" (CC BY-SA 4.0), whose share-alike terms may bind it beyond what the MIT notice covers" ;;
   esac
 }
 
+# Shell commands a skill might tell the reader to run in inline code, for example
+# `hermes skills install …`. A job has no shell, so such a step would only mislead it.
+INLINE_SHELL_COMMAND_PATTERN='`(hermes|bash|sh|zsh|sudo|cd|ls|cat|cp|mv|rm|mkdir|chmod|grep|find|curl|wget|brew|apt|apt-get|pip|pip3|python|python3|node|npm|npx|uv|make|docker|open|osascript)[[:space:]][^`]*`'
+
 die() { echo "error: $*" >&2; exit 1; }
+
+# `grep -q` that stops the run on a read error (exit 2) instead of taking it as no match,
+# which would let a skill pass a rule that was never checked. Called inside the
+# `$(rejection_reason …)` substitution, whose failure stops the run under `set -e`.
+matches() {
+  local grep_status=0
+  grep -q "$@" || grep_status=$?
+  [[ $grep_status -le 1 ]] || die "grep failed with status $grep_status"
+  return "$grep_status"
+}
+
+# Succeeds when a Markdown file opens a code fence without a language (so it may be
+# shell) or uses a ~~~ fence. Closing ``` lines are told apart from opening ones by
+# tracking whether a fence is open.
+has_untagged_or_tilde_fence() {
+  awk '
+    /^[[:space:]]*~~~/ { found = 1; exit }
+    /^[[:space:]]*```/ {
+      if (in_fence) { in_fence = 0; next }
+      in_fence = 1
+      language = $0
+      sub(/^[[:space:]]*```/, "", language)
+      gsub(/[[:space:]]/, "", language)
+      if (language == "") { found = 1; exit }
+    }
+    END { exit found ? 0 : 1 }
+  ' "$1"
+}
 usage() {
   cat <<'USAGE'
 usage: scripts/vendor-hermes-skills.sh <commit>
@@ -89,13 +122,13 @@ rejection_reason() {
   skill_file="$skill_dir/SKILL.md"
   skill_frontmatter=$(frontmatter "$skill_file")
 
-  grep -qxE "name:[[:space:]]*\"?$skill_name\"?[[:space:]]*" <<<"$skill_frontmatter" \
+  matches -xE "name:[[:space:]]*\"?$skill_name\"?[[:space:]]*" <<<"$skill_frontmatter" \
     || { echo "its frontmatter name isn't its folder name"; return; }
-  grep -qxE "license:[[:space:]]*\"?$REQUIRED_LICENSE\"?[[:space:]]*" <<<"$skill_frontmatter" \
+  matches -xE "license:[[:space:]]*\"?$REQUIRED_LICENSE\"?[[:space:]]*" <<<"$skill_frontmatter" \
     || { echo "its frontmatter licence isn't $REQUIRED_LICENSE"; return; }
   # Both would grant powers if Claude Code ever loaded the skill itself; OpenClicky's
   # skill library refuses them too (SkillManifest).
-  grep -qE '^(allowed-tools|hooks):' <<<"$skill_frontmatter" \
+  matches -E '^(allowed-tools|hooks):' <<<"$skill_frontmatter" \
     && { echo "it declares allowed-tools or hooks"; return; }
   [[ -e "$skill_dir/scripts" ]] && { echo "it ships scripts/"; return; }
   [[ -n "$(find "$skill_dir" ! -type f ! -type d -print -quit)" ]] && { echo "it holds a link or special file"; return; }
@@ -104,19 +137,24 @@ rejection_reason() {
 
   local text_files=()
   while IFS= read -r -d '' text_file; do text_files+=("$text_file"); done < <(find "$skill_dir" -type f -name '*.md' -print0)
-  grep -qiE '^[[:space:]]*```(bash|sh|shell|zsh|fish|console|terminal)([[:space:]]|$)' "${text_files[@]}" \
+  matches -iE '^[[:space:]]*```(bash|sh|shell|zsh|fish|console|terminal)([[:space:]]|$)' "${text_files[@]}" \
     && { echo "it has shell instructions"; return; }
-  grep -qiwE 'cron|cronjob|crontab' "${text_files[@]}" \
+  for text_file in "${text_files[@]}"; do
+    has_untagged_or_tilde_fence "$text_file" && { echo "it has a code fence with no language or a ~~~ fence, which may hold shell"; return; }
+  done
+  matches -E "$INLINE_SHELL_COMMAND_PATTERN" "${text_files[@]}" \
+    && { echo "it tells the reader to run a shell command"; return; }
+  matches -iwE 'cron|cronjob|crontab' "${text_files[@]}" \
     && { echo "it relies on cron"; return; }
-  grep -qE '(^|[^[:alnum:]_-])git (clone|commit|push|pull|checkout|fetch|log|diff|status|add|rebase|merge|reset|branch|stash|init|worktree)([^[:alnum:]_-]|$)|`git`' "${text_files[@]}" \
+  matches -E '(^|[^[:alnum:]_-])git (clone|commit|push|pull|checkout|fetch|log|diff|status|add|rebase|merge|reset|branch|stash|init|worktree)([^[:alnum:]_-]|$)|`git`' "${text_files[@]}" \
     && { echo "it has git instructions"; return; }
   # Hermes Agent tools a job has no counterpart for. File and web tools (`read_file`,
   # `web_extract`) map onto Read and WebFetch, so they don't count.
-  grep -qwE 'terminal|execute_code|browser_[a-z_]+|send_message|delegate_task|himalaya|vision_analyze|image_generate|text_to_speech' "${text_files[@]}" \
+  matches -wE 'terminal|execute_code|browser_[a-z_]+|send_message|delegate_task|himalaya|vision_analyze|image_generate|text_to_speech' "${text_files[@]}" \
     && { echo "it needs a Hermes Agent tool jobs don't have"; return; }
   # A port carries its upstream author's copyright, which hermes-agent's own licence
   # doesn't cover: take it only with the upstream licence file beside it.
-  if grep -qiE 'adapted from|ported from|ported by|port of' "${text_files[@]}" && [[ -z "$(own_license_file "$skill_dir")" ]]; then
+  if matches -iE 'adapted from|ported from|ported by|port of' "${text_files[@]}" && [[ -z "$(own_license_file "$skill_dir")" ]]; then
     echo "it is a port without its upstream licence file"
     return
   fi

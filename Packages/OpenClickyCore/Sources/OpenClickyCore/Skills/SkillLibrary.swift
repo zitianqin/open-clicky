@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Where a bundled skill came from, read from its provider folder's `source.json`, which
 // `scripts/vendor-hermes-skills.sh` writes. Shown as the skill's source in Settings; the
@@ -84,8 +85,48 @@ public struct SkillLibrary: Hashable, Sendable {
     public let problems: [SkillLibraryProblem]
 
     // The skills shipped inside OpenClickyCore's resource bundle (and so inside the app).
-    public static var bundledSkillsFolderURL: URL? {
-        Bundle.module.url(forResource: bundledSkillsResourceName, withExtension: nil)
+    // Nil (logged) when the bundle can't be found: the app then runs with no bundled
+    // skills rather than stopping. Not `Bundle.module`, whose accessor calls `fatalError`
+    // when the bundle is missing, which would stop OpenClicky at launch.
+    public static let bundledSkillsFolderURL: URL? = locateBundledSkillsFolder()
+
+    // The user's own skills, beside the job records in Application Support and, like them,
+    // outside every folder a job may write. The one place this path is spelled: the app
+    // and the Settings tab read it here. Not created until something needs it.
+    public static let userSkillsFolderURL = URL.applicationSupportDirectory
+        .appending(path: "OpenClicky/Skills", directoryHint: .isDirectory)
+
+    // The folders no job folder may hold (`JobCenter`'s `skillsFolderURLs`), or a job
+    // could rewrite the skills later jobs copy.
+    public static var foldersJobsMustNotHold: [URL] {
+        [userSkillsFolderURL] + [bundledSkillsFolderURL].compactMap { $0 }
+    }
+
+    // The name SwiftPM and Xcode give OpenClickyCore's resource bundle.
+    static let resourceBundleName = "OpenClickyCore_OpenClickyCore.bundle"
+
+    private static let logger = Logger(subsystem: "com.openclicky.core", category: "SkillLibrary")
+
+    // A class in this module, to find where the module was loaded from.
+    private final class ModuleLocator {}
+
+    // Where the resource bundle can be: in the app's Resources (Xcode embeds it there), or
+    // beside the binary the module is linked into (`swift test`'s build folder).
+    private static func locateBundledSkillsFolder() -> URL? {
+        let candidateFolderURLs = [
+            Bundle.main.resourceURL,
+            Bundle.main.bundleURL,
+            Bundle(for: ModuleLocator.self).bundleURL.deletingLastPathComponent(),
+        ].compactMap { $0 }
+        for candidateFolderURL in candidateFolderURLs {
+            let resourceBundleURL = candidateFolderURL.appending(path: resourceBundleName, directoryHint: .isDirectory)
+            if let resourceBundle = Bundle(url: resourceBundleURL),
+               let bundledSkillsFolderURL = resourceBundle.url(forResource: bundledSkillsResourceName, withExtension: nil) {
+                return bundledSkillsFolderURL
+            }
+        }
+        logger.error("No bundled skills: \(resourceBundleName, privacy: .public) wasn't found")
+        return nil
     }
 
     // The licence notices for the bundled skills, which ship beside them.
@@ -153,11 +194,11 @@ public struct SkillLibrary: Hashable, Sendable {
         }
     }
 
-    // A skill's folder read once: its checked contents, and its SKILL.md's bytes with the
-    // manifest parsed from those same bytes, so what is shown or copied is what was checked.
+    // A skill's folder read once: every file's bytes, checked as they were read
+    // (`SkillFolderContents.readFiles`), and the manifest parsed from SKILL.md's bytes
+    // among them, so what is shown or copied is exactly what was checked.
     struct ReadSkillFolder {
-        let contents: SkillFolderContents
-        let skillFileData: Data
+        let readFiles: [SkillFolderContents.ReadFile]
         let manifest: SkillManifest
     }
 
@@ -166,11 +207,15 @@ public struct SkillLibrary: Hashable, Sendable {
     }
 
     static func readSkillFolder(at skillFolderURL: URL) throws(SkillLibraryProblemReason) -> ReadSkillFolder {
-        let contents: SkillFolderContents
+        let readFiles: [SkillFolderContents.ReadFile]
         let skillFileData: Data
         do throws(SkillFolderError) {
-            contents = try SkillFolderContents.read(folderURL: skillFolderURL)
-            skillFileData = try contents.data(of: contents.skillFile)
+            let contents = try SkillFolderContents.read(folderURL: skillFolderURL)
+            readFiles = try contents.readFiles()
+            guard let readSkillFile = readFiles.first(where: { $0.file == contents.skillFile }) else {
+                throw SkillFolderError.missingSkillFile
+            }
+            skillFileData = readSkillFile.data
         } catch {
             throw .folder(error)
         }
@@ -180,7 +225,7 @@ public struct SkillLibrary: Hashable, Sendable {
         } catch {
             throw .manifest(error)
         }
-        return ReadSkillFolder(contents: contents, skillFileData: skillFileData, manifest: manifest)
+        return ReadSkillFolder(readFiles: readFiles, manifest: manifest)
     }
 
     // The visible subfolders of `folderURL`, sorted. Anything else there (a file, a link)
