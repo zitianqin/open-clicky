@@ -172,7 +172,7 @@ struct RoutineRunsJobCenterTests {
         let (routineRecord, occurrence) = try await makeHourlyRoutine(on: harness.jobCenter, autonomyLevel: .searchWithoutAsking, spendLimitPerTurnUSD: spendLimit)
         #expect(routineRecord.spendLimitPerTurnUSD == spendLimit)
 
-        _ = await harness.jobCenter.runDueRoutines(at: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "")
+        _ = await harness.jobCenter.runDueRoutines(at: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "", skillsForNewRuns: [])
         let run = try #require(await harness.routineRuns(of: routineRecord.id).first)
         #expect(run.autonomyLevel == .searchWithoutAsking)
         #expect(run.routineRun?.spendLimit == spendLimit)
