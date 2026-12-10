@@ -93,9 +93,16 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
                 self?.playNextAnnouncementIfFree()
             }
         // The same publisher `LocalSpeechSynthesizer` rebinds its engine on.
+        // Only the device in use counts: picking the device that is already
+        // the system default changes the resolution but not the speaker.
+        // Delivered on the next main-queue turn, because `@Published` sends
+        // before the property holds the new value, and the next sound,
+        // started from here, reads it.
         speakerResolutionCancellable = audioDeviceCatalog.$speakerResolution
+            .map { speakerResolution in speakerResolution.deviceToUse?.uniqueIdentifier }
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.speakerChangedDuringSound()
             }

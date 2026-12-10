@@ -214,7 +214,7 @@ Background jobs: the chat agent hands work to a separate Claude Code process tha
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobApproval.swift` | ~115 | Approval requests from both CLIs (raw input kept exactly) and the user's decision. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/AgentReplyParser.swift` | ~200 | Reads POINT and JOB directives at the end of a streamed chat reply; the brief is never spoken. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobRecallBlock.swift` | ~120 | The fenced, tag-stripped "your jobs" block added to chat turns. |
-| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobAnnouncement.swift` | ~240 | Which job changes are announced and their spoken lines (`JobAnnouncement.forTransition`), the feed of record changes and removals, and the queue that keeps only waiting announcements that are still news. |
+| `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobAnnouncement.swift` | ~270 | Which job changes are announced and their spoken lines (`JobAnnouncement.forTransition`), the feed of record changes and removals, and the queue that keeps only waiting announcements that are still news. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobWorkspaceLayout.swift` | ~175 | Job folders: sanitised `<slug>-<shortID>` names, the one path builder, output/, tmp/, memory.md, and reported output files resolved inside the folder. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Jobs/JobProcessLiveness.swift` | ~110 | Process identity from the kernel and the launch-recovery decisions. |
 | `Packages/OpenClickyCore/Sources/OpenClickyCore/Claude/ClaudeLockdownArguments.swift` | ~25 | The `claude` print-mode and lockdown flags chat and jobs share. |
