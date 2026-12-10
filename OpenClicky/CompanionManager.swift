@@ -164,6 +164,9 @@ final class CompanionManager: ObservableObject {
     /// before each step get the enabled ones, and the chat agent learns
     /// their names.
     let connectorsSettings = ConnectorsSettings()
+    /// Settings › Context › Calendar in chat: when it's on and access is
+    /// granted, each chat turn carries the user's next calendar events.
+    let calendarInChatSettings = CalendarInChatSettings()
     /// Background jobs the chat agent starts, continues and cancels with a
     /// JOB tag; their cards and the panel's Jobs list read it. Lazy so it can
     /// be given `skillsSettings` and `connectorsSettings`, which a stored
@@ -1301,6 +1304,10 @@ final class CompanionManager: ObservableObject {
             // the connectors a new job would get at that level; nil on Codex
             // or with neither.
             let jobAbilitiesBlock = makeJobAbilitiesBlock(forChatAgentKind: chatAgentKind, newJobAutonomyLevel: newJobAutonomyLevel)
+            // Read alongside the screenshots within the reader's own budget,
+            // so a slow EventKit never holds the turn; nil when Calendar in
+            // chat is off or access isn't granted. Both agents get it (D1).
+            async let calendarAgendaForTurn = calendarInChatSettings.agendaForChatTurn()
 
             let screenCaptures: [CompanionScreenCapture]
             do {
@@ -1320,6 +1327,7 @@ final class CompanionManager: ObservableObject {
                 return
             }
             let jobRecallBlock = await jobRecallBlockForTurn
+            let screenContextBlock = Self.makeScreenContextBlock(calendarAgenda: await calendarAgendaForTurn)
             guard !Task.isCancelled else { return }
 
             do {
@@ -1327,7 +1335,7 @@ final class CompanionManager: ObservableObject {
                     to: AgentTurnInput(
                         userText: userText,
                         images: screenCaptures.map(Self.makeAgentTurnImage(from:)),
-                        turnContext: Self.turnContext(jobRecallBlock: jobRecallBlock, jobAbilitiesBlock: jobAbilitiesBlock)
+                        turnContext: Self.turnContext(screenContextBlock: screenContextBlock, jobRecallBlock: jobRecallBlock, jobAbilitiesBlock: jobAbilitiesBlock)
                     ),
                     conversationEntryID: conversationEntryID,
                     isAnswerSpoken: isAnswerSpoken,
@@ -1570,11 +1578,23 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// A chat turn's context, in the one order `ChatTurnContext` keeps (no
-    /// screen context block yet). Never remembered by either harness, so each
-    /// turn carries only what is true now.
-    private static func turnContext(jobRecallBlock: JobRecallBlock?, jobAbilitiesBlock: JobAbilitiesBlock?) -> String? {
-        ChatTurnContext.text(screenContextBlock: nil, jobRecallBlock: jobRecallBlock?.promptText, jobAbilitiesBlock: jobAbilitiesBlock?.promptText)
+    /// The screen context block for a chat turn: for now only the calendar
+    /// agenda (S4). Nil when there's nothing to put in it, or if a line
+    /// can't be encoded (logged; the turn goes on without the block).
+    private static func makeScreenContextBlock(calendarAgenda: CalendarAgenda?) -> ScreenContextBlock? {
+        do {
+            return try ScreenContextBlock(screenContext: ScreenContext(calendarAgenda: calendarAgenda))
+        } catch {
+            logger.error("Couldn't make the screen context block: \(String(describing: error), privacy: .private)")
+            return nil
+        }
+    }
+
+    /// A chat turn's context, in the one order `ChatTurnContext` keeps.
+    /// Never remembered by either harness, so each turn carries only what is
+    /// true now.
+    private static func turnContext(screenContextBlock: ScreenContextBlock?, jobRecallBlock: JobRecallBlock?, jobAbilitiesBlock: JobAbilitiesBlock?) -> String? {
+        ChatTurnContext.text(screenContextBlock: screenContextBlock?.promptText, jobRecallBlock: jobRecallBlock?.promptText, jobAbilitiesBlock: jobAbilitiesBlock?.promptText)
     }
 
     /// Labels each screenshot with its pixel dimensions so the agent's

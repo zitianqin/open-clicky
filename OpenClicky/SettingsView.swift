@@ -16,6 +16,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     case shortcut
     case voice
     case cursor
+    case context
     case jobs
     case routines
     case skills
@@ -29,6 +30,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .shortcut: return "Shortcut"
         case .voice: return "Voice"
         case .cursor: return "Cursor"
+        case .context: return "Context"
         case .jobs: return "Jobs"
         case .routines: return "Routines"
         case .skills: return "Skills"
@@ -42,6 +44,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .shortcut: return "keyboard"
         case .voice: return "speaker.wave.2"
         case .cursor: return "cursorarrow"
+        case .context: return "text.viewfinder"
         case .jobs: return "briefcase"
         case .routines: return "clock.arrow.circlepath"
         case .skills: return "puzzlepiece.extension"
@@ -152,6 +155,8 @@ struct SettingsView: View {
             voiceSettingsTab
         case .cursor:
             cursorSettingsTab
+        case .context:
+            ContextSettingsTab(calendarInChatSettings: companionManager.calendarInChatSettings)
         case .jobs:
             jobsSettingsTab
         case .routines:
@@ -1388,7 +1393,7 @@ struct SettingsRow<Control: View>: View {
 
 /// A settings row whose control is an on/off switch. The switch keeps the
 /// row's title as its (visually hidden) label, so VoiceOver reads it.
-private struct SettingsToggleRow: View {
+struct SettingsToggleRow: View {
     let systemImageName: String
     let title: String
     let isOn: Binding<Bool>
