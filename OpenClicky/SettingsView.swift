@@ -250,7 +250,8 @@ struct SettingsView: View {
     /// What hears the user and what answers them: the microphone (with its live
     /// level), the language it listens in and the custom words it listens
     /// for, then the speaker, the voice (offered for that language) and its
-    /// speed, then captions of what it says and staying quiet during calls. Device rows live here rather
+    /// speed, then captions of what it says, staying quiet during calls, and
+    /// job sounds and spoken job updates. Device rows live here rather
     /// than in a tab of their own because they are about speech in and out.
     /// The Language row sits above Voice because the voice list follows it.
     private var voiceSettingsTab: some View {
@@ -312,6 +313,8 @@ struct SettingsView: View {
                 answerSpeechRouter: companionManager.answerSpeechRouter,
                 microphoneUseMonitor: companionManager.microphoneUseMonitor
             )
+
+            JobAnnouncementSettingsRows(jobAnnouncer: companionManager.jobAnnouncer)
         }
     }
 
@@ -784,6 +787,34 @@ private struct QuietDuringCallsSettingsRow: View {
             ),
             hintText: monitoringFailureExplanation,
             isHintAFailure: monitoringFailureExplanation != nil
+        )
+    }
+}
+
+/// "Job sounds" and "Speak job updates": what OpenClicky plays and says when
+/// a background job starts, finishes, fails, needs the user or is cancelled.
+/// Their own view so they re-render when the announcer changes (SettingsView
+/// observes CompanionManager, which doesn't republish it).
+private struct JobAnnouncementSettingsRows: View {
+    @ObservedObject var jobAnnouncer: JobAnnouncer
+
+    var body: some View {
+        SettingsToggleRow(
+            systemImageName: "bell",
+            title: "Job sounds",
+            isOn: Binding(
+                get: { jobAnnouncer.isJobSoundsEnabled },
+                set: { jobAnnouncer.setJobSoundsEnabled($0) }
+            )
+        )
+
+        SettingsToggleRow(
+            systemImageName: "text.bubble",
+            title: "Speak job updates",
+            isOn: Binding(
+                get: { jobAnnouncer.isJobSpeechEnabled },
+                set: { jobAnnouncer.setJobSpeechEnabled($0) }
+            )
         )
     }
 }

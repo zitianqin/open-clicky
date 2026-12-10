@@ -61,6 +61,15 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
 
     @Published private(set) var isSpeaking = false
 
+    /// Sends each time everything queued has been played or was stopped,
+    /// so `hasQueuedSpeech` is now false. `isSpeaking` can't say so: speech
+    /// stopped before its first audio never turned it on. `JobAnnouncer`
+    /// waits on this to play the next announcement.
+    var speechQueueEmptied: AnyPublisher<Void, Never> {
+        speechQueueEmptiedSubject.eraseToAnyPublisher()
+    }
+    private let speechQueueEmptiedSubject = PassthroughSubject<Void, Never>()
+
     /// The sentence the listener is hearing right now, for captions. Set when
     /// its audio starts playing (not when it renders, which runs ahead), and
     /// cleared when the queue empties or speech is stopped. Between two
@@ -314,6 +323,7 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
                 // Bluetooth headphones) can idle between answers. Starting it
                 // again adds about 10 ms (measured) before the next sound.
                 speechAudioOutput?.stopEngine()
+                speechQueueEmptiedSubject.send()
             }
         }
     }
