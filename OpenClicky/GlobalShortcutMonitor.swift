@@ -56,13 +56,13 @@ final class GlobalShortcutMonitor: ObservableObject {
         listeningFailureExplanationsByPurpose[.pushToTalk]
     }
 
+
     /// The tap for every modifier-only shortcut. `observesKeyPresses` says
     /// whether it got `keyDown` too (see `installModifierOnlyEventTap`), and
     /// `hadListenEventAccessWhenCreated` whether macOS reported listen access
     /// then, so `start()` knows when granting it is worth a retry.
     private struct ModifierOnlyEventTap {
-        let eventTap: CFMachPort
-        let eventTapRunLoopSource: CFRunLoopSource
+        let listenOnlyEventTap: ListenOnlyEventTap
         let observesKeyPresses: Bool
         let hadListenEventAccessWhenCreated: Bool
     }
@@ -336,62 +336,49 @@ final class GlobalShortcutMonitor: ObservableObject {
     /// listen-only tap still sees `flagsChanged` but no `keyDown` (measured),
     /// so there a shortcut held with another key isn't cancelled.
     private func installModifierOnlyEventTap() {
-        let flagsChangedEventMask = CGEventMask(1) << CGEventType.flagsChanged.rawValue
-        let keyDownEventMask = CGEventMask(1) << CGEventType.keyDown.rawValue
+        let flagsChangedEventMask = ListenOnlyEventTap.eventMask(for: [.flagsChanged])
+        let keyDownEventMask = ListenOnlyEventTap.eventMask(for: [.keyDown])
 
         let hasListenEventAccess = CGPreflightListenEventAccess()
 
-        if let eventTap = createListenOnlyEventTap(eventMask: flagsChangedEventMask | keyDownEventMask) {
-            addModifierOnlyEventTap(eventTap, observesKeyPresses: true, hadListenEventAccessWhenCreated: hasListenEventAccess)
+        do {
+            try addModifierOnlyEventTap(
+                eventMask: flagsChangedEventMask | keyDownEventMask,
+                observesKeyPresses: true,
+                hadListenEventAccessWhenCreated: hasListenEventAccess
+            )
             return
+        } catch {
+            print("⚠️ Global shortcuts: couldn't create an event tap for key presses (\(error), listen access preflight: \(hasListenEventAccess)); watching modifiers only")
         }
-        print("⚠️ Global shortcuts: couldn't create an event tap for key presses (listen access preflight: \(hasListenEventAccess)); watching modifiers only")
-        if let eventTap = createListenOnlyEventTap(eventMask: flagsChangedEventMask) {
-            addModifierOnlyEventTap(eventTap, observesKeyPresses: false, hadListenEventAccessWhenCreated: hasListenEventAccess)
-            return
+        do {
+            try addModifierOnlyEventTap(
+                eventMask: flagsChangedEventMask,
+                observesKeyPresses: false,
+                hadListenEventAccessWhenCreated: hasListenEventAccess
+            )
+        } catch {
+            switch error {
+            case .tapCreationRefused:
+                print("⚠️ Global shortcuts: couldn't create CGEvent tap")
+                modifierOnlyEventTapFailureExplanation = "Couldn't listen for the shortcut. Check Accessibility in System Settings."
+            case .runLoopSourceUnavailable:
+                print("⚠️ Global shortcuts: couldn't create event tap run loop source")
+                modifierOnlyEventTapFailureExplanation = "Couldn't listen for the shortcut."
+            }
         }
-        print("⚠️ Global shortcuts: couldn't create CGEvent tap")
-        modifierOnlyEventTapFailureExplanation = "Couldn't listen for the shortcut. Check Accessibility in System Settings."
     }
 
-    private func createListenOnlyEventTap(eventMask: CGEventMask) -> CFMachPort? {
-        let eventTapCallback: CGEventTapCallBack = { _, eventType, event, userInfo in
-            guard let userInfo else {
-                return Unmanaged.passUnretained(event)
-            }
-            // The tap's run loop source is on the main run loop, so this
-            // always runs on the main thread.
-            MainActor.assumeIsolated {
-                let globalShortcutMonitor = Unmanaged<GlobalShortcutMonitor>
-                    .fromOpaque(userInfo)
-                    .takeUnretainedValue()
-                globalShortcutMonitor.handleModifierOnlyEventTapEvent(eventType: eventType, event: event)
-            }
-            return Unmanaged.passUnretained(event)
+    private func addModifierOnlyEventTap(
+        eventMask: CGEventMask,
+        observesKeyPresses: Bool,
+        hadListenEventAccessWhenCreated: Bool
+    ) throws(ListenOnlyEventTapFailure) {
+        let listenOnlyEventTap = try ListenOnlyEventTap(eventMask: eventMask) { [weak self] eventType, event in
+            self?.handleModifierOnlyEventTapEvent(eventType: eventType, event: event)
         }
-
-        return CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: eventMask,
-            callback: eventTapCallback,
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
-        )
-    }
-
-    private func addModifierOnlyEventTap(_ eventTap: CFMachPort, observesKeyPresses: Bool, hadListenEventAccessWhenCreated: Bool) {
-        guard let eventTapRunLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0) else {
-            CFMachPortInvalidate(eventTap)
-            print("⚠️ Global shortcuts: couldn't create event tap run loop source")
-            modifierOnlyEventTapFailureExplanation = "Couldn't listen for the shortcut."
-            return
-        }
-        CFRunLoopAddSource(CFRunLoopGetMain(), eventTapRunLoopSource, .commonModes)
-        CGEvent.tapEnable(tap: eventTap, enable: true)
         modifierOnlyEventTap = ModifierOnlyEventTap(
-            eventTap: eventTap,
-            eventTapRunLoopSource: eventTapRunLoopSource,
+            listenOnlyEventTap: listenOnlyEventTap,
             observesKeyPresses: observesKeyPresses,
             hadListenEventAccessWhenCreated: hadListenEventAccessWhenCreated
         )
@@ -400,17 +387,12 @@ final class GlobalShortcutMonitor: ObservableObject {
 
     private func removeModifierOnlyEventTap() {
         guard let modifierOnlyEventTap else { return }
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), modifierOnlyEventTap.eventTapRunLoopSource, .commonModes)
-        CFMachPortInvalidate(modifierOnlyEventTap.eventTap)
+        modifierOnlyEventTap.listenOnlyEventTap.invalidate()
         self.modifierOnlyEventTap = nil
     }
 
     private func handleModifierOnlyEventTapEvent(eventType: CGEventType, event: CGEvent) {
         switch eventType {
-        case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            if let modifierOnlyEventTap {
-                CGEvent.tapEnable(tap: modifierOnlyEventTap.eventTap, enable: true)
-            }
         case .flagsChanged:
             let heldModifierKeys = PushToTalkModifierKey.heldModifierKeys(eventFlagsRawValue: event.flags.rawValue)
             let shortcutEventTime = ShortcutEventTime(cgEventTimestampNanoseconds: event.timestamp)
