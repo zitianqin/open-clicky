@@ -4,11 +4,12 @@ import Foundation
 // recorded inits (FINDINGS M2) can drive it. `ClaudeJobSession.checkLockdown` runs it with
 // the rest; anything it finds fails the job before the session may act.
 //
-// - MCP servers: exactly the job's `openclicky-…` servers. One the job doesn't have (a
-//   plain job has none) breaks the lockdown. One of the job's that is missing (the CLI
+// - MCP servers: only the turn's `openclicky-…` servers. One the turn didn't start (a
+//   plain job starts none) breaks the lockdown. One of the turn's that is missing (the CLI
 //   drops a server entry it can't use without a word, FINDINGS M2 §23) or not connected
-//   (failed to start or answer in time, §22) is the connector's own problem, reported so
-//   the user can fix its command and Resume.
+//   (failed to start or answer in time, §22) only has no tools: the turn goes on without
+//   it and the card says so (`JobConnectorTurnNotice.didNotStart`), so the user can fix
+//   its command and Resume.
 // - MCP resource tools read connector data without asking (§16): disallowed at launch, so
 //   either one listed breaks the lockdown.
 // - Plugins, for connector jobs only: these run without `--safe-mode`, which is what
@@ -21,11 +22,15 @@ import Foundation
 struct ClaudeJobConnectorInitializationCheck: Equatable {
     static let builtinPluginPath = "builtin"
 
-    var lockdownViolations: [String] = []
-    // One line per connector that didn't start, naming it as the user does.
-    var connectorsNotStarted: [String] = []
+    // Why a connector of the turn didn't start, when init doesn't list it or gives no status.
+    static let notListedReason = "Claude Code didn't list it"
+    static let noStatusReason = "no status"
 
-    init(systemInitialization: ClaudeJobSystemInitialization, attachedConnectors: [JobConnector]) {
+    var lockdownViolations: [String] = []
+    // One per connector of the turn that didn't start, for the card.
+    var connectorsNotStarted: [JobConnectorTurnNotice] = []
+
+    init(systemInitialization: ClaudeJobSystemInitialization, attachedConnectors: [JobAttachedConnector]) {
         let attachedServerNames = Set(attachedConnectors.map(\.serverName))
         let unattachedServerNames = systemInitialization.mcpServers.map(\.name).filter { !attachedServerNames.contains($0) }
         if !unattachedServerNames.isEmpty {
@@ -38,34 +43,28 @@ struct ClaudeJobConnectorInitializationCheck: Equatable {
         if !attachedConnectors.isEmpty {
             let nonBuiltinPluginNames = systemInitialization.plugins.filter { $0.path != Self.builtinPluginPath }.map(\.name)
             if !nonBuiltinPluginNames.isEmpty {
-                lockdownViolations.append("plugins that aren't Claude Code's own: \(nonBuiltinPluginNames.joined(separator: ", ")) (connectors don't work while plugins are installed by an administrator)")
+                lockdownViolations.append("plugins that aren't Claude Code's own: \(nonBuiltinPluginNames.joined(separator: ", ")). Connectors don't work while plugins are installed by an administrator: turn the job's connectors off in Settings › Connectors, then Resume")
             }
         }
         for attachedConnector in attachedConnectors {
             guard let reportedServer = systemInitialization.mcpServers.first(where: { $0.name == attachedConnector.serverName }) else {
-                connectorsNotStarted.append("\(attachedConnector.displayName) wasn't started")
+                connectorsNotStarted.append(.didNotStart(connectorName: attachedConnector.displayName, reason: Self.notListedReason))
                 continue
             }
             if reportedServer.status != ClaudeJobSystemInitialization.MCPServer.connectedStatus {
-                connectorsNotStarted.append("\(attachedConnector.displayName) didn't connect (\(reportedServer.status ?? "no status"))")
+                connectorsNotStarted.append(.didNotStart(connectorName: attachedConnector.displayName, reason: reportedServer.status ?? Self.noStatusReason))
             }
         }
     }
 
     // Whether `toolName` is one of the job's connectors' tools, which init lists after the
     // built-in tools (FINDINGS M2 §15) and which the general tool check must let through.
-    static func isAttachedConnectorTool(_ toolName: String, attachedConnectors: [JobConnector]) -> Bool {
+    static func isAttachedConnectorTool(_ toolName: String, attachedConnectors: [JobAttachedConnector]) -> Bool {
         attachedConnectors.contains { toolName.hasPrefix($0.toolNamePrefix) }
     }
 
     // Whether `toolName` is any MCP tool (`mcp__<server>__<tool>`).
     static func isMCPTool(_ toolName: String) -> Bool {
-        toolName.hasPrefix(JobConnector.mcpToolNamePrefix)
-    }
-
-    // The job's failure detail when connectors didn't start.
-    var connectorsNotStartedDetail: String? {
-        guard !connectorsNotStarted.isEmpty else { return nil }
-        return "A connector didn't start: \(connectorsNotStarted.joined(separator: "; ")). Check its command in Settings › Connectors, then Resume."
+        toolName.hasPrefix(JobAttachedConnector.mcpToolNamePrefix)
     }
 }

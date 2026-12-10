@@ -18,3 +18,20 @@ struct FakeConnectorSecretReader: JobConnectorSecretReading {
         return secretValue
     }
 }
+
+// Connectors as Settings would have them; one taken out is "removed or switched off".
+actor FakeConnectorLookup: JobConnectorLookup {
+    private var connectorsByID: [JobConnectorID: JobConnector]
+
+    init(connectors: [JobConnector] = []) {
+        connectorsByID = Dictionary(uniqueKeysWithValues: connectors.map { ($0.id, $0) })
+    }
+
+    func remove(_ connectorID: JobConnectorID) {
+        connectorsByID[connectorID] = nil
+    }
+
+    func currentDefinition(of connectorID: JobConnectorID) async -> JobConnector? {
+        connectorsByID[connectorID]
+    }
+}

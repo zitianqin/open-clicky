@@ -27,14 +27,19 @@ public struct JobApprovalRequest: Codable, Hashable, Sendable {
     // answer echoes it back as `updatedInput`.
     public let toolInput: JobJSONValue
     public let target: JobApprovalTarget
+    // Claude Code's `decision_reason_type`, when it gives one: `safetyCheck` marks a write
+    // to a file the CLI treats as its own configuration (FINDINGS M2 §19). Nil from Codex
+    // and in records saved before it was kept.
+    public let decisionReasonType: String?
 
-    public init(requestID: String, toolName: String, displayName: String, inputSummary: String, toolInput: JobJSONValue, target: JobApprovalTarget) {
+    public init(requestID: String, toolName: String, displayName: String, inputSummary: String, toolInput: JobJSONValue, target: JobApprovalTarget, decisionReasonType: String? = nil) {
         self.requestID = requestID
         self.toolName = toolName
         self.displayName = displayName
         self.inputSummary = inputSummary
         self.toolInput = toolInput
         self.target = target
+        self.decisionReasonType = decisionReasonType
     }
 }
 

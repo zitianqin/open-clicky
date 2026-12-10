@@ -167,13 +167,15 @@ final class AgentProcess: Sendable {
         return AgentProcess(generation: generation, spawnedChildProcess: spawnedChildProcess)
     }
 
-    private static let extraInputWritingQueue = DispatchQueue(label: "com.openclicky.core.agent-process-extra-input")
+    static let extraInputWritingQueueLabel = "com.openclicky.core.agent-process-extra-input"
 
     // Writes everything, then shuts the write side down and closes the parent's end. A
     // child that exits first makes the write fail (EPIPE: SIGPIPE is ignored and the socket
     // set not to raise it); that is logged, and the child's own exit reports the rest.
+    // The write blocks until the child reads, so each gets a queue of its own: a child slow
+    // to read its input never holds up another's.
     private static func writeExtraInput(_ contents: Data, to parentEnd: Int32) {
-        extraInputWritingQueue.async {
+        DispatchQueue(label: extraInputWritingQueueLabel).async {
             defer { close(parentEnd) }
             var writtenByteCount = 0
             while writtenByteCount < contents.count {

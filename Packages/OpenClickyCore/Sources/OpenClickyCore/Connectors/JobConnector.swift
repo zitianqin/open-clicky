@@ -47,7 +47,9 @@ public struct JobConnectorEnvironmentVariable: Codable, Hashable, Sendable {
 // background job's Claude Code starts over stdio. Only local programs: a remote server
 // answering 401 makes the CLI run its own OAuth and write the user's Claude Keychain item,
 // which nothing turns off (FINDINGS M2 §23). Holds no secret, so it can be saved in the
-// settings and snapshotted onto every job record that has it (`JobRecord.attachedConnectors`).
+// settings; a job keeps only its id and name (`JobAttachedConnector`) and reads the rest at
+// each turn (`JobConnectorLookup`), so a connector removed, turned off or fixed in Settings
+// is removed, left out or fixed for the jobs that have it too.
 public struct JobConnector: Codable, Hashable, Sendable, Identifiable {
     public let id: JobConnectorID
     // What the user calls it: the Settings list, the approval card and the chat's
@@ -67,6 +69,33 @@ public struct JobConnector: Codable, Hashable, Sendable, Identifiable {
         self.environmentVariables = environmentVariables
     }
 
+    // What a job keeps of this connector: its id and its name now. The job's MCP server
+    // name and its card's wording come from that, so they don't change when the user
+    // renames the connector later; everything else is looked up again at each turn.
+    public var attachment: JobAttachedConnector {
+        JobAttachedConnector(id: id, displayName: displayName)
+    }
+
+    // Which connectors a new job at `autonomyLevel` gets (`JobAutonomyLevel.canHaveConnectors`).
+    public static func attachable(_ connectors: [JobConnector], toJobAt autonomyLevel: JobAutonomyLevel) -> [JobConnector] {
+        autonomyLevel.canHaveConnectors ? connectors : []
+    }
+}
+
+// A connector as a job record keeps it (`JobRecord.attachedConnectors`): its id and the name
+// it had when the job was created. No command, argument or variable: each turn looks the
+// connector up again (`JobConnectorLookup`), so the record never holds a stale copy.
+public struct JobAttachedConnector: Codable, Hashable, Sendable {
+    public let id: JobConnectorID
+    // The connector's name when the job was created: the card and the job's instructions
+    // name it so, and its MCP server name is made from it.
+    public let displayName: String
+
+    public init(id: JobConnectorID, displayName: String) {
+        self.id = id
+        self.displayName = displayName
+    }
+
     // Every MCP server OpenClicky configures is named with this prefix, so the init check,
     // the approval card and the log cleanup can tell them from anything else.
     static let serverNamePrefix = "openclicky-"
@@ -78,7 +107,8 @@ public struct JobConnector: Codable, Hashable, Sendable, Identifiable {
     // The server's name in the job's MCP configuration, `openclicky-<slug>-<short id>`:
     // lowercase letters, digits and dashes only, so the CLI uses it unchanged in tool
     // names (`mcp__<server>__<tool>`). The short id makes it unique without any check, and
-    // it is derived, never stored, so it can't disagree with the id.
+    // it is derived from what the record keeps, never stored, so it can't disagree with it
+    // and stays the same for the job's whole life.
     public var serverName: String {
         Self.serverNamePrefix + Self.serverNameSlug(fromDisplayName: displayName) + "-" + JobShortID(derivedFrom: id.uuid).rawValue
     }
@@ -107,19 +137,57 @@ public struct JobConnector: Codable, Hashable, Sendable, Identifiable {
 
     static let mcpToolNamePrefix = "mcp__"
     static let mcpToolNameSeparator = "__"
+}
 
-    // Which connectors a new job at `autonomyLevel` gets. Every MCP call asks the user
-    // (FINDINGS M2 §16), so a job that can't ask (`denyAndCarryOn`, `searchWithoutAsking`)
-    // could only have every call refused: it gets none, and the chat is told so (no
-    // connectors in its block).
-    public static func attachable(_ connectors: [JobConnector], toJobAt autonomyLevel: JobAutonomyLevel) -> [JobConnector] {
-        switch autonomyLevel {
+extension JobAutonomyLevel {
+    // Every MCP call asks the user (FINDINGS M2 §16), so a job that can't ask
+    // (`denyAndCarryOn`, `searchWithoutAsking`) could only have every call refused: it gets
+    // no connectors, and the chat is told so (no connectors in its block).
+    public var canHaveConnectors: Bool {
+        switch self {
         case .askEachTime:
-            return connectors
+            return true
         case .denyAndCarryOn, .searchWithoutAsking:
-            return []
+            return false
         }
     }
+}
+
+// What the card says about one of the job's connectors after a turn. The names are the
+// record's; the card shows them with hidden characters escaped (`JobApprovalCardText`).
+public enum JobConnectorTurnNotice: Codable, Hashable, Sendable {
+    // Removed or switched off in Settings › Connectors since the job was created: the turn
+    // ran without it.
+    case leftOut(connectorName: String)
+    // Given to Claude Code but not connected when the session started (the program failed,
+    // didn't answer within `MCP_TIMEOUT`, or the CLI dropped it): the turn ran without its
+    // tools. `reason` is the CLI's status, or why there is none.
+    case didNotStart(connectorName: String, reason: String)
+
+    public var line: String {
+        switch self {
+        case .leftOut(let connectorName):
+            return "\(connectorName) was removed or turned off in Settings, so this turn ran without it."
+        case .didNotStart(let connectorName, let reason):
+            return "\(connectorName) didn't start: \(reason). Check its command in Settings › Connectors, then Resume."
+        }
+    }
+}
+
+// One connector in one turn: what the record keeps, and its definition as Settings has it
+// now. The server is named from the record; the program, arguments and variables are the
+// definition's.
+struct JobTurnConnector: Hashable, Sendable {
+    let attachment: JobAttachedConnector
+    let definition: JobConnector
+}
+
+// Where a job's turn finds its connectors' current definitions. The app implements it with
+// Settings › Connectors.
+public protocol JobConnectorLookup: Sendable {
+    // The connector as saved now, or nil when it was removed or switched off: the turn then
+    // runs without it and its card says so.
+    func currentDefinition(of connectorID: JobConnectorID) async -> JobConnector?
 }
 
 // Why a connector can't be saved or attached to a job.
@@ -138,6 +206,9 @@ public enum JobConnectorProblem: Error, Hashable, Sendable, CustomStringConverti
     // from its own environment (FINDINGS M2 §14), so such text wouldn't reach the program
     // as written. Refused rather than changed.
     case containsVariableExpansion
+    // Another connector already has this name, ignoring case: their approval cards would
+    // read the same.
+    case displayNameTaken(displayName: String)
     // Two connectors in one job with the same id, so the same MCP server name.
     case connectorAttachedTwice(displayName: String)
 
@@ -159,6 +230,8 @@ public enum JobConnectorProblem: Error, Hashable, Sendable, CustomStringConverti
             return "A value contains a NUL character."
         case .containsVariableExpansion:
             return "Claude Code would replace ${…} with its own variables, so it can't be used in the command, arguments or values."
+        case .displayNameTaken(let displayName):
+            return "Another connector is called \(displayName)."
         case .connectorAttachedTwice(let displayName):
             return "The connector \(displayName) is listed twice."
         }
@@ -215,15 +288,63 @@ extension JobConnector {
         }
     }
 
-    // The connectors a job is created with, checked together: each valid, none twice.
-    static func validateForOneJob(_ connectors: [JobConnector]) throws(JobConnectorProblem) {
-        var seenConnectorIDs = Set<JobConnectorID>()
+    // The connector Settings saves from what the user typed: the name, path and variable
+    // names trimmed of surrounding spaces (arguments and values are kept exactly), then
+    // every rule `validate` holds, and a name no other saved connector has, ignoring case.
+    // The one set of save rules: Settings calls it, and a new job's list
+    // (`usableForOneJob`) holds the same name rule.
+    public static func preparedForSaving(
+        id: JobConnectorID,
+        displayName: String,
+        executablePath: String,
+        arguments: [String],
+        environmentVariables: [JobConnectorEnvironmentVariable],
+        otherSavedConnectors: [JobConnector]
+    ) throws(JobConnectorProblem) -> JobConnector {
+        let connector = JobConnector(
+            id: id,
+            displayName: displayName.trimmingCharacters(in: .whitespaces),
+            executablePath: executablePath.trimmingCharacters(in: .whitespaces),
+            arguments: arguments,
+            environmentVariables: environmentVariables.map { environmentVariable in
+                JobConnectorEnvironmentVariable(name: environmentVariable.name.trimmingCharacters(in: .whitespaces), value: environmentVariable.value)
+            }
+        )
+        try connector.validate()
+        let isDisplayNameTaken = otherSavedConnectors.contains { otherConnector in
+            otherConnector.id != connector.id && otherConnector.hasSameDisplayName(as: connector)
+        }
+        guard !isDisplayNameTaken else { throw .displayNameTaken(displayName: connector.displayName) }
+        return connector
+    }
+
+    func hasSameDisplayName(as otherConnector: JobConnector) -> Bool {
+        displayName.caseInsensitiveCompare(otherConnector.displayName) == .orderedSame
+    }
+
+    // The connectors a new job is created with, from those enabled in Settings: each that
+    // breaks a rule (settings saved before a rule existed, or edited by hand) is left out
+    // with its problem, as is a second one with an id or name already listed, so one bad
+    // connector never keeps the others or the job from starting.
+    static func usableForOneJob(_ connectors: [JobConnector]) -> (usable: [JobConnector], leftOut: [(connector: JobConnector, problem: JobConnectorProblem)]) {
+        var usableConnectors: [JobConnector] = []
+        var leftOutConnectors: [(connector: JobConnector, problem: JobConnectorProblem)] = []
         for connector in connectors {
-            try connector.validate()
-            guard seenConnectorIDs.insert(connector.id).inserted else {
-                throw .connectorAttachedTwice(displayName: connector.displayName)
+            do throws(JobConnectorProblem) {
+                try connector.validate()
+            } catch {
+                leftOutConnectors.append((connector, error))
+                continue
+            }
+            if usableConnectors.contains(where: { $0.id == connector.id }) {
+                leftOutConnectors.append((connector, .connectorAttachedTwice(displayName: connector.displayName)))
+            } else if usableConnectors.contains(where: { $0.hasSameDisplayName(as: connector) }) {
+                leftOutConnectors.append((connector, .displayNameTaken(displayName: connector.displayName)))
+            } else {
+                usableConnectors.append(connector)
             }
         }
+        return (usableConnectors, leftOutConnectors)
     }
 }
 

@@ -31,29 +31,29 @@ struct ConnectorFixtureTests {
 
     @Test func attachedConnectedServerPasses() throws {
         let connector = JobConnectorTests.makeConnector()
-        let systemInitialization = try initialization(in: "claude-mcp-config-dev-fd-socketpair.transcript", renamingServers: ["openclicky-fd3-socketpair": connector.serverName])
-        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [connector])
+        let systemInitialization = try initialization(in: "claude-mcp-config-dev-fd-socketpair.transcript", renamingServers: ["openclicky-fd3-socketpair": connector.attachment.serverName])
+        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [connector.attachment])
         #expect(check.lockdownViolations.isEmpty)
-        #expect(check.connectorsNotStartedDetail == nil)
-        #expect(systemInitialization.toolNames.filter { ClaudeJobConnectorInitializationCheck.isAttachedConnectorTool($0, attachedConnectors: [connector]) }.count == 4)
+        #expect(check.connectorsNotStarted.isEmpty)
+        #expect(systemInitialization.toolNames.filter { ClaudeJobConnectorInitializationCheck.isAttachedConnectorTool($0, attachedConnectors: [connector.attachment]) }.count == 4)
     }
 
     // A server that never answered is `failed` (FINDINGS M2 §22): the job fails naming it.
     @Test func failedServerIsAConnectorProblem() throws {
         let hanging = JobConnectorTests.makeConnector(displayName: "Hanging")
         let working = JobConnectorTests.makeConnector(displayName: "Working")
-        let systemInitialization = try initialization(in: "claude-mcp-hanging-server-mcp-timeout-5000.transcript", renamingServers: ["openclicky-hang": hanging.serverName, "openclicky-ok": working.serverName])
-        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [hanging, working])
+        let systemInitialization = try initialization(in: "claude-mcp-hanging-server-mcp-timeout-5000.transcript", renamingServers: ["openclicky-hang": hanging.attachment.serverName, "openclicky-ok": working.attachment.serverName])
+        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [hanging.attachment, working.attachment])
         #expect(check.lockdownViolations.isEmpty)
-        #expect(check.connectorsNotStarted == ["Hanging didn't connect (failed)"])
+        #expect(check.connectorsNotStarted == [.didNotStart(connectorName: "Hanging", reason: "failed")])
     }
 
     // The CLI drops an entry it can't use without a word (FINDINGS M2 §23): missing.
     @Test func missingServerIsAConnectorProblem() throws {
         let connector = JobConnectorTests.makeConnector()
         let systemInitialization = try initialization(in: "claude-mcp-config-oauth-false-entry-dropped.transcript")
-        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [connector])
-        #expect(check.connectorsNotStarted == ["Canary Notes wasn't started"])
+        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [connector.attachment])
+        #expect(check.connectorsNotStarted == [.didNotStart(connectorName: "Canary Notes", reason: "Claude Code didn't list it")])
     }
 
     // An unattached server breaks the lockdown, in a plain job or a connector job.
@@ -61,27 +61,27 @@ struct ConnectorFixtureTests {
         let systemInitialization = try initialization(in: "claude-mcp-config-dev-fd-socketpair.transcript")
         #expect(ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: []).lockdownViolations == ["MCP servers that weren't attached: openclicky-fd3-socketpair"])
         let otherConnector = JobConnectorTests.makeConnector()
-        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [otherConnector])
+        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [otherConnector.attachment])
         #expect(check.lockdownViolations == ["MCP servers that weren't attached: openclicky-fd3-socketpair"])
-        #expect(check.connectorsNotStarted == ["Canary Notes wasn't started"])
+        #expect(check.connectorsNotStarted == [.didNotStart(connectorName: "Canary Notes", reason: "Claude Code didn't list it")])
     }
 
     // The resource tools never ask (FINDINGS M2 §16): listed, they break the lockdown.
     @Test func resourceToolsBreakTheLockdown() throws {
         let connector = JobConnectorTests.makeConnector()
-        let systemInitialization = try initialization(in: "claude-mcp-tools-flag-resource-tools-named.transcript", renamingServers: ["openclicky-canary": connector.serverName])
-        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [connector])
+        let systemInitialization = try initialization(in: "claude-mcp-tools-flag-resource-tools-named.transcript", renamingServers: ["openclicky-canary": connector.attachment.serverName])
+        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [connector.attachment])
         #expect(check.lockdownViolations == ["MCP resource tools, which read connector data without asking: ListMcpResourcesTool, ReadMcpResourceTool"])
     }
 
     // Connector jobs run without `--safe-mode`, so only builtin plugins are allowed there.
     @Test func nonBuiltinPluginBreaksTheLockdownOfConnectorJobsOnly() throws {
         let systemInitialization = try initialization(in: "claude-mcp-plugin-dir-with-disable-slash-commands.transcript")
-        let pluginViolations = { (attachedConnectors: [JobConnector]) in
+        let pluginViolations = { (attachedConnectors: [JobAttachedConnector]) in
             ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: attachedConnectors)
                 .lockdownViolations.filter { $0.hasPrefix("plugins") }
         }
-        #expect(pluginViolations([JobConnectorTests.makeConnector()]).count == 1)
+        #expect(pluginViolations([JobConnectorTests.makeConnector().attachment]).count == 1)
         #expect(pluginViolations([]).isEmpty)
     }
 
@@ -90,9 +90,9 @@ struct ConnectorFixtureTests {
     @Test func connectorToolRequestsNameTheConnectorAndTool() throws {
         let connector = JobConnectorTests.makeConnector(displayName: "My Notes")
         let approvalRequests = try receivedLines(in: "claude-mcp-every-call-asks-resource-tools-dont.transcript").compactMap { line -> JobApprovalRequest? in
-            let renamedLine = line.replacingOccurrences(of: "mcp__openclicky-canary__", with: "mcp__\(connector.serverName)__")
+            let renamedLine = line.replacingOccurrences(of: "mcp__openclicky-canary__", with: "mcp__\(connector.attachment.serverName)__")
             guard case .controlRequest(.canUseTool(let canUseToolRequest)) = try ClaudeJobStreamEvent.decode(line: renamedLine) else { return nil }
-            return canUseToolRequest.approvalRequest(attachedConnectors: [connector])
+            return canUseToolRequest.approvalRequest(attachedConnectors: [connector.attachment])
         }
         try #require(!approvalRequests.isEmpty)
         for approvalRequest in approvalRequests {
@@ -101,7 +101,7 @@ struct ConnectorFixtureTests {
                 continue
             }
             #expect(connectorName == "My Notes")
-            #expect(approvalRequest.toolName == connector.toolNamePrefix + toolName)
+            #expect(approvalRequest.toolName == connector.attachment.toolNamePrefix + toolName)
             let cardText = JobApprovalCardText(approvalRequest: approvalRequest)
             #expect(cardText.targetLines == ["Connector: My Notes", "Tool: \(toolName)"])
             #expect(cardText.toolConfigurationWriteNotice == nil)
@@ -109,7 +109,7 @@ struct ConnectorFixtureTests {
         // Without the connector (it isn't the job's), the tool stays unnamed.
         let unattachedRequest = try #require(receivedLines(in: "claude-mcp-every-call-asks-resource-tools-dont.transcript").lazy.compactMap { line -> JobApprovalRequest? in
             guard case .controlRequest(.canUseTool(let canUseToolRequest)) = try? ClaudeJobStreamEvent.decode(line: line) else { return nil }
-            return canUseToolRequest.approvalRequest(attachedConnectors: [connector])
+            return canUseToolRequest.approvalRequest(attachedConnectors: [connector.attachment])
         }.first)
         #expect(unattachedRequest.target == .unspecified)
     }
@@ -123,8 +123,12 @@ struct ConnectorFixtureTests {
         }
         try #require(!approvalRequests.isEmpty)
         for approvalRequest in approvalRequests {
+            #expect(approvalRequest.decisionReasonType == "safetyCheck")
             #expect(JobApprovalCardText(approvalRequest: approvalRequest).toolConfigurationWriteNotice != nil, "\(approvalRequest.target)")
         }
+        // Without the marker, the path is matched ignoring case, as the Mac's file system does.
+        let unmarkedWrite = JobApprovalRequest(requestID: "r", toolName: "Write", displayName: "Write", inputSummary: "", toolInput: .null, target: .files(paths: ["/job/.Claude/Settings.json"]))
+        #expect(JobApprovalCardText(approvalRequest: unmarkedWrite).toolConfigurationWriteNotice != nil)
         let ordinaryWrite = JobApprovalRequest(requestID: "r", toolName: "Write", displayName: "Write", inputSummary: "", toolInput: .null, target: .files(paths: ["/job/output/claude-notes.md"]))
         #expect(JobApprovalCardText(approvalRequest: ordinaryWrite).toolConfigurationWriteNotice == nil)
     }
@@ -143,18 +147,18 @@ struct ConnectorFixtureTests {
     // the connector connects, its one call asks, and the card names it.
     @Test func shippedLaunchConnectsAndAsksForTheCall() throws {
         let connector = JobConnectorTests.makeConnector(displayName: "Canary")
-        let renaming = ["openclicky-canary-cbjmvce2": connector.serverName]
+        let renaming = ["openclicky-canary-cbjmvce2": connector.attachment.serverName]
         let systemInitialization = try initialization(in: "claude-mcp-connector-job-shipped-argv.transcript", renamingServers: renaming)
-        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [connector])
+        let check = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: [connector.attachment])
         #expect(check.lockdownViolations.isEmpty)
         #expect(check.connectorsNotStarted.isEmpty)
-        #expect(systemInitialization.toolNames.filter { !ClaudeJobConnectorInitializationCheck.isAttachedConnectorTool($0, attachedConnectors: [connector]) && !ClaudeJobConnectorInitializationCheck.isMCPTool($0) }.sorted()
+        #expect(systemInitialization.toolNames.filter { !ClaudeJobConnectorInitializationCheck.isAttachedConnectorTool($0, attachedConnectors: [connector.attachment]) && !ClaudeJobConnectorInitializationCheck.isMCPTool($0) }.sorted()
             == ClaudeJobToolName.toolsExpectedAtInitialization(for: .askEachTime).map(\.rawValue).sorted())
 
         let approvalRequests = try receivedLines(in: "claude-mcp-connector-job-shipped-argv.transcript").compactMap { line -> JobApprovalRequest? in
-            let renamedLine = line.replacingOccurrences(of: "openclicky-canary-cbjmvce2", with: connector.serverName)
+            let renamedLine = line.replacingOccurrences(of: "openclicky-canary-cbjmvce2", with: connector.attachment.serverName)
             guard case .controlRequest(.canUseTool(let canUseToolRequest)) = try ClaudeJobStreamEvent.decode(line: renamedLine) else { return nil }
-            return canUseToolRequest.approvalRequest(attachedConnectors: [connector])
+            return canUseToolRequest.approvalRequest(attachedConnectors: [connector.attachment])
         }
         #expect(approvalRequests.map(\.target) == [.connectorTool(connectorName: "Canary", toolName: "list_items")])
     }

@@ -50,6 +50,7 @@ struct ClaudeJobSessionTests {
                         "USER": NSUserName(),
                         "OPENCLICKY_TEST_SECRET": "must not reach the job",
                     ],
+                    connectorLookup: FakeConnectorLookup(),
                     connectorSecretReader: connectorSecretReader
                 )
             )
@@ -481,7 +482,7 @@ struct ClaudeJobSessionTests {
         let session = ClaudeJobSession(
             jobID: harness.jobRecord.id,
             store: storeInsideJobFolder,
-            configuration: .init(executableURL: fakeCLI.executableURL, resolvedEnvironment: ["PATH": "/usr/bin:/bin", "HOME": harness.scratchFolderURL.path, "USER": NSUserName()], connectorSecretReader: FakeConnectorSecretReader())
+            configuration: .init(executableURL: fakeCLI.executableURL, resolvedEnvironment: ["PATH": "/usr/bin:/bin", "HOME": harness.scratchFolderURL.path, "USER": NSUserName()], connectorLookup: FakeConnectorLookup(), connectorSecretReader: FakeConnectorSecretReader())
         )
 
         try await session.run()

@@ -632,3 +632,20 @@ environment PATH, HOME, USER, LANG, TMPDIR and `MCP_TIMEOUT=5000`. The job folde
 ## Safety notes from the S3 recording
 - The run's session file under `~/.claude/projects/<slug>/`, its `session-env` and `file-history` entries, and its MCP
   log cache folder were deleted. The canary's log (an environment dump) stayed in the scratch folder, outside the repo.
+
+## 31. User settings in a connector job (no `--safe-mode`) — measured
+Claude Code 2.1.341, three haiku turns, each the shipped connector-job argv (§30) with the canary attached and every
+`can_use_tool` allowed, asked to call `list_items` once and fetch `https://example.com` once. `HOME` was a scratch
+folder (the real `~/.claude` untouched) whose `Library/Keychains` linked to the user's, so the CLI signed in as usual;
+the CLI wrote its sessions and caches under that scratch home, which was deleted afterwards. No fixture kept.
+- **Allow rule:** scratch `~/.claude/settings.json` `{"permissions":{"allow":["WebFetch","mcp__<server>"]}}`. Both
+  calls still asked (`can_use_tool` for the MCP tool and for WebFetch). Not honoured.
+- **Deny rule (positive control):** `{"permissions":{"allow":["mcp__<server>"],"deny":["WebFetch"]}}`. WebFetch still
+  asked and `permission_denials` was empty: the deny didn't apply either, so the file wasn't read at all (not "allow
+  ignored, deny kept").
+- **Env marker:** the same file plus `"env":{"OPENCLICKY_G_USER_SETTINGS":"loaded"}`. The canary's environment didn't
+  have it.
+- **Why:** `--restricted` "ignores user, project and local settings files (managed settings and --settings still
+  apply)" (`claude --help`, 2.1.341), and connector jobs keep `--restricted`. So dropping `--safe-mode` doesn't let a
+  user's `permissions.allow` pre-approve a connector or web call, and no `--setting-sources` flag is added (it would
+  repeat what `--restricted` already does). Managed settings still apply, as for every job.

@@ -23,10 +23,10 @@ struct JobConnectorTests {
 
     @Test func serverNameIsPrefixedSluggedAndUniquePerConnector() {
         let connector = Self.makeConnector(displayName: "Notion — Work Space!!")
-        #expect(connector.serverName == "openclicky-notion-work-space-" + JobShortID(derivedFrom: connector.id.uuid).rawValue)
-        #expect(Self.makeConnector(displayName: "日本").serverName.hasPrefix("openclicky-connector-"))
-        #expect(Self.makeConnector(displayName: "Notion").serverName != Self.makeConnector(displayName: "Notion").serverName)
-        #expect(connector.toolNamePrefix == "mcp__\(connector.serverName)__")
+        #expect(connector.attachment.serverName == "openclicky-notion-work-space-" + JobShortID(derivedFrom: connector.id.uuid).rawValue)
+        #expect(Self.makeConnector(displayName: "日本").attachment.serverName.hasPrefix("openclicky-connector-"))
+        #expect(Self.makeConnector(displayName: "Notion").attachment.serverName != Self.makeConnector(displayName: "Notion").attachment.serverName)
+        #expect(connector.attachment.toolNamePrefix == "mcp__\(connector.attachment.serverName)__")
     }
 
     @Test func validationRefusesWhatCouldMisleadOrBeRewritten() {
@@ -65,16 +65,16 @@ struct JobConnectorTests {
             .init(connectorID: notes.id, variableName: "CANARY_TOKEN"): "SECRET-NOTES",
             .init(connectorID: tracker.id, variableName: "TRACKER_TOKEN"): "SECRET-TRACKER",
         ])
-        let configurationData = try await ClaudeJobMCPConfiguration.configurationData(for: [notes, tracker], secretReader: secretReader)
+        let configurationData = try await ClaudeJobMCPConfiguration.configurationData(for: Self.turnConnectors([notes, tracker]), secretReader: secretReader)
         let configuration = try JSONDecoder().decode(JobJSONValue.self, from: configurationData)
         #expect(configuration == .object(["mcpServers": .object([
-            notes.serverName: .object([
+            notes.attachment.serverName: .object([
                 "type": .string("stdio"),
                 "command": .string("/usr/bin/python3"),
                 "args": .array([.string("/tmp/canary_mcp.py"), .string("stdio")]),
                 "env": .object(["CANARY_NAME": .string("canary"), "CANARY_TOKEN": .string("SECRET-NOTES")]),
             ]),
-            tracker.serverName: .object([
+            tracker.attachment.serverName: .object([
                 "type": .string("stdio"),
                 "command": .string("/usr/bin/python3"),
                 "args": .array([.string("/tmp/canary_mcp.py"), .string("stdio")]),
@@ -82,26 +82,28 @@ struct JobConnectorTests {
             ]),
         ])]))
 
-        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [notes, tracker])
+        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [notes.attachment, tracker.attachment])
         let encodedRecord = String(decoding: try JSONEncoder().encode(jobRecord), as: UTF8.self)
         #expect(!encodedRecord.contains("SECRET-"))
-        #expect(try JSONDecoder().decode(JobRecord.self, from: Data(encodedRecord.utf8)).attachedConnectors == [notes, tracker])
+        // Only the id and name: no command, argument or variable to go stale.
+        #expect(!encodedRecord.contains("canary_mcp.py") && !encodedRecord.contains("TRACKER_TOKEN"))
+        #expect(try JSONDecoder().decode(JobRecord.self, from: Data(encodedRecord.utf8)).attachedConnectors == [notes.attachment, tracker.attachment])
     }
 
     @Test func secretThatCantBeReadOrUsedFailsTheConfiguration() async {
         let connector = Self.makeConnector()
         await #expect(throws: ClaudeJobMCPConfigurationError.secretUnreadable(displayName: "Canary Notes", variableName: "CANARY_TOKEN", readError: .notFound)) {
-            try await ClaudeJobMCPConfiguration.configurationData(for: [connector], secretReader: FakeConnectorSecretReader())
+            try await ClaudeJobMCPConfiguration.configurationData(for: Self.turnConnectors([connector]), secretReader: FakeConnectorSecretReader())
         }
         let expandingSecretReader = FakeConnectorSecretReader(secretValuesByKey: [.init(connectorID: connector.id, variableName: "CANARY_TOKEN"): "abc${PATH}"])
         await #expect(throws: ClaudeJobMCPConfigurationError.secretUnusable(displayName: "Canary Notes", variableName: "CANARY_TOKEN", problem: .containsVariableExpansion)) {
-            try await ClaudeJobMCPConfiguration.configurationData(for: [connector], secretReader: expandingSecretReader)
+            try await ClaudeJobMCPConfiguration.configurationData(for: Self.turnConnectors([connector]), secretReader: expandingSecretReader)
         }
     }
 
     // A record can't carry connectors at a level that can't ask.
     @Test func recordWithConnectorsAtALevelThatCantAskDoesNotDecode() throws {
-        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [Self.makeConnector()])
+        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [Self.makeConnector().attachment])
         let editedRecordText = String(decoding: try JSONEncoder().encode(jobRecord), as: UTF8.self)
             .replacingOccurrences(of: #""autonomyLevel":"askEachTime""#, with: #""autonomyLevel":"denyAndCarryOn""#)
         #expect(throws: DecodingError.self) {
@@ -113,11 +115,11 @@ struct JobConnectorTests {
     // and the resource tools disallowed; plain jobs keep the full lockdown.
     @Test func connectorJobsDropSafeModeAndReadTheConfigurationFromFileDescriptor3() throws {
         let connector = Self.makeConnector()
-        let connectorJob = JobRecord(id: JobID(uuid: UUID()), title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [connector])
+        let connectorJob = JobRecord(id: JobID(uuid: UUID()), title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [connector.attachment])
         let plainJob = JobRecord(id: JobID(uuid: UUID()), title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .askEachTime, createdAt: .now)
         let sessionChoice = ClaudeJobSessionChoice.startNewSession(sessionID: "s")
 
-        let connectorArguments = ClaudeJobLaunchArguments.arguments(for: connectorJob, sessionChoice: sessionChoice)
+        let connectorArguments = ClaudeJobLaunchArguments.arguments(for: connectorJob, sessionChoice: sessionChoice, turnConnectors: connectorJob.attachedConnectors)
         #expect(!connectorArguments.contains("--safe-mode"))
         #expect(connectorArguments.contains("--restricted") && connectorArguments.contains("--strict-mcp-config") && connectorArguments.contains("--disable-slash-commands"))
         let mcpConfigurationIndex = try #require(connectorArguments.firstIndex(of: "--mcp-config"))
@@ -126,9 +128,12 @@ struct JobConnectorTests {
         #expect(connectorArguments[mcpConfigurationIndex + 3] == "ListMcpResourcesTool,ReadMcpResourceTool")
         #expect(connectorArguments[mcpConfigurationIndex + 4].hasPrefix("--"))
         let systemPrompt = try #require(connectorArguments.firstIndex(of: "--append-system-prompt").map { connectorArguments[$0 + 1] })
-        #expect(systemPrompt.contains("- Canary Notes: tools named \(connector.toolNamePrefix)…"))
+        #expect(systemPrompt.contains("- Canary Notes: tools named \(connector.attachment.toolNamePrefix)…"))
 
-        let plainArguments = ClaudeJobLaunchArguments.arguments(for: plainJob, sessionChoice: sessionChoice)
+        // A connector job whose connectors were all removed runs like a plain job.
+        #expect(ClaudeJobLaunchArguments.arguments(for: connectorJob, sessionChoice: sessionChoice, turnConnectors: []).contains("--safe-mode"))
+
+        let plainArguments = ClaudeJobLaunchArguments.arguments(for: plainJob, sessionChoice: sessionChoice, turnConnectors: [])
         #expect(plainArguments.contains("--safe-mode"))
         #expect(!plainArguments.contains("--mcp-config") && !plainArguments.contains("--disallowedTools"))
 
@@ -160,8 +165,8 @@ struct JobConnectorTests {
         // A link inside a log folder is removed as a link; its target stays.
         try fileManager.createSymbolicLink(at: jobCacheURL.appending(path: "mcp-logs-openclicky-notes-a/escape"), withDestinationURL: outsideURL)
 
-        let removedNames = try ClaudeJobMCPLogCleanup.removeLogFolders(ofWorkingDirectoryPath: jobFolderPath, homeFolderPath: homeURL.path)
-        #expect(removedNames == ["mcp-logs-openclicky-notes-a"])
+        let outcome = ClaudeJobMCPLogCleanup.removeLogFolders(ofWorkingDirectoryPath: jobFolderPath, homeFolderPath: homeURL.path)
+        #expect(outcome == .init(removedLogFolderNames: ["mcp-logs-openclicky-notes-a"], isCacheFolderPresent: true, failures: []))
         #expect(!fileManager.fileExists(atPath: jobCacheURL.appending(path: "mcp-logs-openclicky-notes-a").path))
         #expect(fileManager.fileExists(atPath: jobCacheURL.appending(path: "mcp-logs-users-own/log.jsonl").path))
         #expect(fileManager.fileExists(atPath: otherJobCacheURL.appending(path: "mcp-logs-openclicky-notes-b/log.jsonl").path))
@@ -171,12 +176,69 @@ struct JobConnectorTests {
         try fileManager.removeItem(at: jobCacheURL)
         try fileManager.createDirectory(at: outsideURL.appending(path: "mcp-logs-openclicky-x"), withIntermediateDirectories: true)
         try fileManager.createSymbolicLink(at: jobCacheURL, withDestinationURL: outsideURL)
-        #expect(throws: ClaudeJobMCPLogCleanupError.notAFolder(path: homeURL.path + "/Library/Caches/claude-cli-nodejs/" + jobCacheURL.lastPathComponent)) {
-            try ClaudeJobMCPLogCleanup.removeLogFolders(ofWorkingDirectoryPath: jobFolderPath, homeFolderPath: homeURL.path)
-        }
+        #expect(ClaudeJobMCPLogCleanup.removeLogFolders(ofWorkingDirectoryPath: jobFolderPath, homeFolderPath: homeURL.path).failures == [
+            .notAFolder(path: homeURL.path + "/Library/Caches/claude-cli-nodejs/" + jobCacheURL.lastPathComponent),
+        ])
         #expect(fileManager.fileExists(atPath: outsideURL.appending(path: "mcp-logs-openclicky-x").path))
 
-        // No cache folder for the job: nothing to do.
-        #expect(try ClaudeJobMCPLogCleanup.removeLogFolders(ofWorkingDirectoryPath: "/private/tmp/never-ran", homeFolderPath: homeURL.path).isEmpty)
+        // No cache folder for the job: nothing to do, and the outcome says there was none.
+        #expect(ClaudeJobMCPLogCleanup.removeLogFolders(ofWorkingDirectoryPath: "/private/tmp/never-ran", homeFolderPath: homeURL.path) == .init())
+    }
+
+    // One item that can't be removed doesn't stop the rest: every failure is reported.
+    @Test func logCleanupCarriesOnPastAFailureAndReportsEach() throws {
+        let fileManager = FileManager.default
+        let homeURL = fileManager.temporaryDirectory.appending(path: "openclicky-mcp-logs-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer {
+            try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: homeURL.path + "/locked")
+            try? fileManager.removeItem(at: homeURL)
+        }
+        let jobFolderPath = "/private/tmp/OpenClicky Jobs/notes-abcdefgh"
+        let jobCacheURL = homeURL.appending(path: "Library/Caches/claude-cli-nodejs/" + ClaudeJobMCPLogCleanup.cacheFolderName(forWorkingDirectoryPath: jobFolderPath), directoryHint: .isDirectory)
+        let lockedLogFolderURL = jobCacheURL.appending(path: "mcp-logs-openclicky-a", directoryHint: .isDirectory)
+        let otherLogFolderURL = jobCacheURL.appending(path: "mcp-logs-openclicky-b", directoryHint: .isDirectory)
+        for folderURL in [lockedLogFolderURL, otherLogFolderURL] {
+            try fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
+            try Data("token".utf8).write(to: folderURL.appending(path: "log.jsonl"))
+        }
+        // A folder that can't be listed (no read or search permission).
+        try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedLogFolderURL.path)
+        defer { try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedLogFolderURL.path) }
+
+        let outcome = ClaudeJobMCPLogCleanup.removeLogFolders(ofWorkingDirectoryPath: jobFolderPath, homeFolderPath: homeURL.path)
+        #expect(outcome.removedLogFolderNames == ["mcp-logs-openclicky-b"])
+        #expect(outcome.failures.count == 1)
+        #expect(!fileManager.fileExists(atPath: otherLogFolderURL.path))
+    }
+
+    static func turnConnectors(_ connectors: [JobConnector]) -> [JobTurnConnector] {
+        connectors.map { JobTurnConnector(attachment: $0.attachment, definition: $0) }
+    }
+
+    // The save rules Settings uses: trimmed, valid, and a name no other connector has,
+    // ignoring case.
+    @Test func savingTrimsAndRefusesANameTakenIgnoringCase() throws {
+        let saved = Self.makeConnector(displayName: "Notes")
+        let prepared = try JobConnector.preparedForSaving(id: JobConnectorID(uuid: UUID()), displayName: "  Tracker ", executablePath: " /usr/bin/python3 ", arguments: [" a "], environmentVariables: [.init(name: " TOKEN ", value: .plain(" v "))], otherSavedConnectors: [saved])
+        #expect(prepared.displayName == "Tracker" && prepared.executablePath == "/usr/bin/python3")
+        #expect(prepared.arguments == [" a "] && prepared.environmentVariables == [.init(name: "TOKEN", value: .plain(" v "))])
+        #expect(throws: JobConnectorProblem.displayNameTaken(displayName: "NOTES")) {
+            try JobConnector.preparedForSaving(id: JobConnectorID(uuid: UUID()), displayName: "NOTES", executablePath: "/bin/cat", arguments: [], environmentVariables: [], otherSavedConnectors: [saved])
+        }
+        // Editing a connector may keep its own name.
+        #expect(try JobConnector.preparedForSaving(id: saved.id, displayName: "notes", executablePath: "/bin/cat", arguments: [], environmentVariables: [], otherSavedConnectors: [saved]).displayName == "notes")
+        #expect(throws: JobConnectorProblem.executablePathNotAbsolute) {
+            try JobConnector.preparedForSaving(id: JobConnectorID(uuid: UUID()), displayName: "Other", executablePath: "npx", arguments: [], environmentVariables: [], otherSavedConnectors: [])
+        }
+    }
+
+    // A new job's list leaves out what breaks a rule, and a repeated id or name, keeping the rest.
+    @Test func newJobsLeaveOutUnusableConnectorsAndKeepTheRest() {
+        let notes = Self.makeConnector(displayName: "Notes")
+        let relativeCommand = JobConnector(id: JobConnectorID(uuid: UUID()), displayName: "Relative", executablePath: "npx", arguments: [], environmentVariables: [])
+        let sameName = Self.makeConnector(displayName: "notes")
+        let (usable, leftOut) = JobConnector.usableForOneJob([notes, relativeCommand, sameName, notes])
+        #expect(usable == [notes])
+        #expect(leftOut.map(\.problem) == [.executablePathNotAbsolute, .displayNameTaken(displayName: "notes"), .connectorAttachedTwice(displayName: "Notes")])
     }
 }

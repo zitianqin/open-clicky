@@ -16,6 +16,8 @@ struct ConnectorJobSessionTests {
         let jobRecord: JobRecord
         let connector: JobConnector
         let workspace: JobWorkspace
+        // Settings › Connectors as the turns see it.
+        let connectorLookup: FakeConnectorLookup
 
         static func make() async throws -> Harness {
             // A space in the agent folder, like `~/OpenClicky Jobs`, so the cache folder name
@@ -23,13 +25,13 @@ struct ConnectorJobSessionTests {
             let scratchFolderURL = FileManager.default.temporaryDirectory
                 .appending(path: "openclicky-connector-session-\(UUID().uuidString)", directoryHint: .isDirectory)
             let agentFolderURL = scratchFolderURL.appending(path: "OpenClicky Jobs", directoryHint: .isDirectory)
-            let store = JobStore(rootDirectoryURL: scratchFolderURL.appending(path: "store", directoryHint: .isDirectory), agentFolderURL: agentFolderURL)
+            let store = JobStore(rootDirectoryURL: scratchFolderURL.appending(path: "store", directoryHint: .isDirectory), agentFolderURL: agentFolderURL, connectorLogsHomeFolderPath: scratchFolderURL.path)
             let jobID = JobID(uuid: UUID())
             let workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: "Notes", inAgentFolder: agentFolderURL)
             let connector = JobConnectorTests.makeConnector()
-            let jobRecord = JobRecord(id: jobID, title: "Notes", brief: "Read my notes.", agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [connector])
+            let jobRecord = JobRecord(id: jobID, title: "Notes", brief: "Read my notes.", agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [connector.attachment])
             try await store.create(jobRecord)
-            return Harness(scratchFolderURL: scratchFolderURL, store: store, jobRecord: jobRecord, connector: connector, workspace: workspace)
+            return Harness(scratchFolderURL: scratchFolderURL, store: store, jobRecord: jobRecord, connector: connector, workspace: workspace, connectorLookup: FakeConnectorLookup(connectors: [connector]))
         }
 
         var reportedWorkingDirectoryPath: String {
@@ -52,13 +54,13 @@ struct ConnectorJobSessionTests {
             scratchFolderURL
                 .appending(path: "Library/Caches/claude-cli-nodejs", directoryHint: .isDirectory)
                 .appending(path: ClaudeJobMCPLogCleanup.cacheFolderName(forWorkingDirectoryPath: realWorkingDirectoryPath), directoryHint: .isDirectory)
-                .appending(path: "mcp-logs-\(connector.serverName)", directoryHint: .isDirectory)
+                .appending(path: "mcp-logs-\(connector.attachment.serverName)", directoryHint: .isDirectory)
         }
 
         // The init of a connector job whose server reported `serverStatus` (nil: not listed).
         func initialization(serverStatus: String?) -> String {
-            let mcpServers = serverStatus.map { #"[{"name":"\#(connector.serverName)","status":"\#($0)","source":"dynamic"}]"# } ?? "[]"
-            let toolNames = FakeClaudeJobCLI.allExpectedToolNames + ["\(connector.toolNamePrefix)list_items"]
+            let mcpServers = serverStatus.map { #"[{"name":"\#(connector.attachment.serverName)","status":"\#($0)","source":"dynamic"}]"# } ?? "[]"
+            let toolNames = FakeClaudeJobCLI.allExpectedToolNames + ["\(connector.attachment.toolNamePrefix)list_items"]
             return #"{"type":"system","subtype":"init","cwd":"\#(reportedWorkingDirectoryPath)","session_id":"\#(FakeClaudeJobCLI.sessionIDPlaceholder)","tools":[\#(toolNames.map { "\"\($0)\"" }.joined(separator: ","))],"permissionMode":"acceptEdits","mcp_servers":\#(mcpServers),"slash_commands":[],"skills":[],"plugins":[{"name":"cc-plugin-agents-md","path":"builtin","source":"cc-plugin-agents-md@builtin"}],"additional_directories":[]}"#
         }
 
@@ -83,6 +85,7 @@ struct ConnectorJobSessionTests {
                 configuration: .init(
                     executableURL: fakeCLI.executableURL,
                     resolvedEnvironment: ["PATH": "/usr/bin:/bin", "HOME": scratchFolderURL.path, "USER": NSUserName()],
+                    connectorLookup: connectorLookup,
                     connectorSecretReader: secretReader
                 )
             )
@@ -117,7 +120,7 @@ struct ConnectorJobSessionTests {
         #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
         // The configuration arrived whole on fd 3, secret included, in the server's env.
         let configuration = try JSONDecoder().decode(JobJSONValue.self, from: Data(contentsOf: harness.configurationLogURL))
-        #expect(configuration[field: "mcpServers"]?[field: harness.connector.serverName]?[field: "env"]?[field: "CANARY_TOKEN"] == .string(Self.secretValue))
+        #expect(configuration[field: "mcpServers"]?[field: harness.connector.attachment.serverName]?[field: "env"]?[field: "CANARY_TOKEN"] == .string(Self.secretValue))
         #expect(try fakeCLI.loggedArgument(after: "--mcp-config") == "/dev/fd/3")
 
         // Never in argv, the CLI's environment, its stdin or the record.
@@ -134,19 +137,65 @@ struct ConnectorJobSessionTests {
         #expect(SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: leftoverProcessIdentifier) == nil)
     }
 
+    // A connector that didn't connect only has no tools: the turn goes on and completes,
+    // and the card says which one didn't start and why.
     @Test(.timeLimit(.minutes(1)))
-    func connectorThatDidNotConnectFailsTheTurnResumably() async throws {
+    func connectorThatDidNotConnectLeavesTheTurnRunningAndIsShownOnTheCard() async throws {
         let harness = try await Harness.make()
         defer { harness.remove() }
         let (_, finalRecord) = try await harness.runTurn(scriptBody: [
             harness.startServersLikeTheCLI,
             FakeClaudeJobCLI.emit(harness.initialization(serverStatus: "failed")),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Did without it.")),
             FakeClaudeJobCLI.logStandardInputUntilClosed,
         ].joined(separator: "\n"), secretReader: harness.secretReader)
-        let failureReason = try #require(finalRecord.failureReason)
-        #expect(failureReason == .couldNotStart(detail: "A connector didn't start: Canary Notes didn't connect (failed). Check its command in Settings › Connectors, then Resume."))
-        #expect(failureReason.allowsResume)
+        #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
+        #expect(finalRecord.latestTurnConnectorNotices == [.didNotStart(connectorName: "Canary Notes", reason: "failed")])
+        #expect(JobCardPresentation(jobRecord: finalRecord).connectorNoticeLines == ["Canary Notes didn't start: failed. Check its command in Settings › Connectors, then Resume."])
         #expect(!FileManager.default.fileExists(atPath: harness.connectorLogFolderURL.path))
+    }
+
+    // A connector removed or switched off in Settings since the job was created is left out
+    // of the next turn, which with none left runs as a plain job: `--safe-mode`, no MCP
+    // configuration, no `MCP_TIMEOUT`, nothing read from the Keychain.
+    @Test(.timeLimit(.minutes(1)))
+    func connectorRemovedInSettingsIsLeftOutAndTheTurnRunsAsAPlainJob() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        await harness.connectorLookup.remove(harness.connector.id)
+        let plainInitialization = harness.initialization(serverStatus: nil)
+            .replacingOccurrences(of: #","\#(harness.connector.attachment.toolNamePrefix)list_items""#, with: "")
+        let (fakeCLI, finalRecord) = try await harness.runTurn(scriptBody: [
+            FakeClaudeJobCLI.emit(plainInitialization),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Done.")),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"), secretReader: FakeConnectorSecretReader())
+        #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
+        #expect(finalRecord.latestTurnConnectorNotices == [.leftOut(connectorName: "Canary Notes")])
+        let loggedArguments = try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL)
+        #expect(loggedArguments.contains("--safe-mode"))
+        #expect(!loggedArguments.contains("--mcp-config"))
+        #expect(try !fakeCLI.loggedLines(at: fakeCLI.environmentLogURL).contains("MCP_TIMEOUT=5000"))
+    }
+
+    // Deleting a connector job removes its connector logs too, before the folder they're
+    // named from is gone; so does launch recovery, for a turn a crash cut short.
+    @Test(.timeLimit(.minutes(1)))
+    func deletingAConnectorJobRemovesItsLogs() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        // Named from the job folder's real path, so worked out while the folder exists.
+        let connectorLogFolderURL = harness.connectorLogFolderURL
+        try FileManager.default.createDirectory(at: connectorLogFolderURL, withIntermediateDirectories: true)
+        try Data("token".utf8).write(to: connectorLogFolderURL.appending(path: "1.jsonl"))
+        await harness.store.removeConnectorLogsOfJobsWithConnectors()
+        #expect(!FileManager.default.fileExists(atPath: connectorLogFolderURL.path))
+
+        try FileManager.default.createDirectory(at: connectorLogFolderURL, withIntermediateDirectories: true)
+        try await harness.store.deleteJob(harness.jobRecord.id)
+        #expect(!FileManager.default.fileExists(atPath: connectorLogFolderURL.path))
     }
 
     // A removed connector's secret is gone: the turn fails before anything is spawned.

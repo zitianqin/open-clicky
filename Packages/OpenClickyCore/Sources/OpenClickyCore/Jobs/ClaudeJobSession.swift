@@ -77,12 +77,15 @@ public actor ClaudeJobSession {
         // The environment the CLI was found with (`AgentExecutableResolution.found`). Only
         // PATH, HOME, USER and LANG are passed on (`ClaudeJobLaunchArguments`).
         public var resolvedEnvironment: [String: String]
-        // Where a turn of a job with connectors reads their secrets as it starts.
+        // Where a turn of a job with connectors finds their current definitions and reads
+        // their secrets as it starts.
+        public var connectorLookup: any JobConnectorLookup
         public var connectorSecretReader: any JobConnectorSecretReading
 
-        public init(executableURL: URL, resolvedEnvironment: [String: String], connectorSecretReader: any JobConnectorSecretReading) {
+        public init(executableURL: URL, resolvedEnvironment: [String: String], connectorLookup: any JobConnectorLookup, connectorSecretReader: any JobConnectorSecretReading) {
             self.executableURL = executableURL
             self.resolvedEnvironment = resolvedEnvironment
+            self.connectorLookup = connectorLookup
             self.connectorSecretReader = connectorSecretReader
         }
     }
@@ -129,9 +132,10 @@ public actor ClaudeJobSession {
     // The job's autonomy snapshot, read with the record when the turn starts. Until then
     // no process exists, so no request can arrive.
     private var autonomyLevel = JobAutonomyLevel.askEachTime
-    // The job's connectors, read with the record when the turn starts: what init must
-    // list, and how the card names a connector's tool.
-    private var attachedConnectors: [JobConnector] = []
+    // The connectors this turn starts (the record's, less those removed or switched off),
+    // known once the launch is prepared: what init may list, and how the card names a
+    // connector's tool.
+    private var attachedConnectors: [JobAttachedConnector] = []
     // The approvals waiting on the user, kept to echo their input in an allow.
     private var pendingApprovalRequestsByID: [String: JobApprovalRequest] = [:]
     // The turn's outcome once it is known (its `result`, a lockdown violation, a record
@@ -206,9 +210,9 @@ public actor ClaudeJobSession {
         }
         progressTracker = ClaudeJobProgressTracker(planSteps: startingJobRecord.planSteps)
         autonomyLevel = startingJobRecord.autonomyLevel
-        attachedConnectors = startingJobRecord.attachedConnectors
 
         guard let launch = await prepareLaunch(of: startingJobRecord, turn: turn) else { return }
+        attachedConnectors = launch.turnConnectors
         do {
             try await store.claimSession(for: jobID)
         } catch {
@@ -244,8 +248,8 @@ public actor ClaudeJobSession {
                     AgentProcess.ExtraInput(childFileDescriptor: ClaudeJobMCPConfiguration.configurationFileDescriptor, contents: mcpConfigurationData)
                 },
                 // A connector's server can outlive the CLI's normal exit (FINDINGS M2 §21),
-                // so after every turn whatever is left in the group is ended.
-                endsProcessGroupOnExit: true
+                // so after every turn that started one whatever is left in the group is ended.
+                endsProcessGroupOnExit: launch.mcpConfigurationData != nil
             )
         } catch {
             await releaseSessionAndFinishTurn(defaultOutcome: .failed(reason: .couldNotStart(detail: String(describing: error))))
@@ -359,7 +363,9 @@ public actor ClaudeJobSession {
         let environment: [String: String]
         let turnText: String
         let expectedSessionStart: ExpectedSessionStart
-        // The connectors' `--mcp-config`, secrets included, for fd 3; nil without connectors.
+        // The connectors this turn starts, and their `--mcp-config`, secrets included, for
+        // fd 3; nil when the turn starts none.
+        let turnConnectors: [JobAttachedConnector]
         let mcpConfigurationData: Data?
     }
 
@@ -378,25 +384,45 @@ public actor ClaudeJobSession {
             await finishTurn(with: .failed(reason: .workspaceFolderMissing(path: workspace.folderURL.path)))
             return nil
         }
+        // Each connector is looked up again: one removed or switched off in Settings is left
+        // out of this turn and the card says so; with none left the turn runs as a plain
+        // job (`--safe-mode`, no MCP configuration).
+        var turnConnectors: [JobTurnConnector] = []
+        if !startingJobRecord.attachedConnectors.isEmpty {
+            // The record's decoding refuses this too; checked again before anything is read.
+            guard startingJobRecord.autonomyLevel.canHaveConnectors else {
+                await finishTurn(with: .failed(reason: .couldNotStart(detail: "Connectors only work in jobs that ask before each step")))
+                return nil
+            }
+            var leftOutNotices: [JobConnectorTurnNotice] = []
+            for attachedConnector in startingJobRecord.attachedConnectors {
+                if let currentDefinition = await configuration.connectorLookup.currentDefinition(of: attachedConnector.id), currentDefinition.id == attachedConnector.id {
+                    turnConnectors.append(JobTurnConnector(attachment: attachedConnector, definition: currentDefinition))
+                } else {
+                    Self.logger.notice("Job \(self.jobID.shortID.rawValue, privacy: .public) runs this turn without a connector that was removed or switched off")
+                    leftOutNotices.append(.leftOut(connectorName: attachedConnector.displayName))
+                }
+            }
+            if !leftOutNotices.isEmpty {
+                let noticesToAdd = leftOutNotices
+                await updateRecord { jobRecord in jobRecord.latestTurnConnectorNotices.append(contentsOf: noticesToAdd) }
+            }
+        }
         let environment: [String: String]
         do {
-            environment = try ClaudeJobLaunchArguments.environment(inheritingFrom: configuration.resolvedEnvironment, workspace: workspace, hasConnectors: !startingJobRecord.attachedConnectors.isEmpty)
+            environment = try ClaudeJobLaunchArguments.environment(inheritingFrom: configuration.resolvedEnvironment, workspace: workspace, hasConnectors: !turnConnectors.isEmpty)
         } catch {
             await finishTurn(with: .failed(reason: .couldNotStart(detail: error.description)))
             return nil
         }
         // Secrets are read now, for this turn only, and never kept anywhere but in the
-        // configuration written to the CLI. Any connector that can't be used fails the turn
-        // (resumably): the job never runs without a connector the user attached.
+        // configuration written to the CLI. A connector or secret that can't be used fails
+        // the turn resumably: its card says what to fix in Settings, and Resume reads it
+        // all again.
         var mcpConfigurationData: Data?
-        if !startingJobRecord.attachedConnectors.isEmpty {
-            // The record's decoding refuses this too; checked again before any secret is read.
-            guard JobConnector.attachable(startingJobRecord.attachedConnectors, toJobAt: startingJobRecord.autonomyLevel) == startingJobRecord.attachedConnectors else {
-                await finishTurn(with: .failed(reason: .couldNotStart(detail: "Connectors only work in jobs that ask before each step")))
-                return nil
-            }
+        if !turnConnectors.isEmpty {
             do throws(ClaudeJobMCPConfigurationError) {
-                mcpConfigurationData = try await ClaudeJobMCPConfiguration.configurationData(for: startingJobRecord.attachedConnectors, secretReader: configuration.connectorSecretReader)
+                mcpConfigurationData = try await ClaudeJobMCPConfiguration.configurationData(for: turnConnectors, secretReader: configuration.connectorSecretReader)
             } catch {
                 await finishTurn(with: .failed(reason: .couldNotStart(detail: error.description)))
                 return nil
@@ -405,46 +431,29 @@ public actor ClaudeJobSession {
         let sessionChoice = ClaudeJobSessionChoice.forNextTurn(of: startingJobRecord)
         return Launch(
             workspace: workspace,
-            arguments: ClaudeJobLaunchArguments.arguments(for: startingJobRecord, sessionChoice: sessionChoice),
+            arguments: ClaudeJobLaunchArguments.arguments(for: startingJobRecord, sessionChoice: sessionChoice, turnConnectors: turnConnectors.map(\.attachment)),
             environment: environment,
             turnText: ClaudeJobLaunchArguments.turnText(for: turn, of: startingJobRecord, sessionChoice: sessionChoice),
             expectedSessionStart: ExpectedSessionStart(
                 sessionChoice: sessionChoice,
                 workingDirectoryPath: Self.comparablePath(of: workspace.folderURL)
             ),
+            turnConnectors: turnConnectors.map(\.attachment),
             mcpConfigurationData: mcpConfigurationData
         )
     }
 
-    // After a turn of a job with connectors: deletes what its servers wrote to stderr,
+    // After a turn that started connectors: deletes what their servers wrote to stderr,
     // which the CLI keeps under the job folder's cache folder and could hold a token
-    // (`ClaudeJobMCPLogCleanup`). A failure is logged; the turn's outcome stands.
+    // (`ClaudeJobMCPLogCleanup`). Failures are logged; the turn's outcome stands, and
+    // launch recovery and deleting the job clean up again.
     private func removeConnectorLogs(of launch: Launch) {
-        guard !attachedConnectors.isEmpty,
-              let homeFolderPath = launch.environment["HOME"]
-        else { return }
-        // The CLI names the cache folder from its own `getcwd()`, the kernel's real path
-        // (`/private/tmp/…`); Foundation's link resolution drops `/private`, so the
-        // comparable path can name a different folder (measured, FINDINGS M2 §30).
-        guard let realWorkingDirectoryPath = Self.realPath(of: launch.workspace.folderURL) else {
-            Self.logger.error("Removing the connector logs of job \(self.jobID.shortID.rawValue, privacy: .public) failed: its folder has no real path")
+        guard launch.mcpConfigurationData != nil else { return }
+        guard let homeFolderPath = launch.environment["HOME"] else {
+            Self.logger.error("Removing the connector logs of job \(self.jobID.shortID.rawValue, privacy: .public) failed: the job had no HOME")
             return
         }
-        do throws(ClaudeJobMCPLogCleanupError) {
-            let removedLogFolderNames = try ClaudeJobMCPLogCleanup.removeLogFolders(ofWorkingDirectoryPath: realWorkingDirectoryPath, homeFolderPath: homeFolderPath)
-            Self.logger.notice("Removed \(removedLogFolderNames.count, privacy: .public) connector log folders of job \(self.jobID.shortID.rawValue, privacy: .public)")
-        } catch {
-            Self.logger.error("Removing the connector logs of job \(self.jobID.shortID.rawValue, privacy: .public) failed: \(error.description, privacy: .private)")
-        }
-    }
-
-    // The kernel's path for the folder, as `getcwd()` gives it to a process running in it.
-    private static func realPath(of folderURL: URL) -> String? {
-        folderURL.withUnsafeFileSystemRepresentation { fileSystemPath -> String? in
-            guard let fileSystemPath, let resolvedPath = realpath(fileSystemPath, nil) else { return nil }
-            defer { free(resolvedPath) }
-            return String(cString: resolvedPath)
-        }
+        ClaudeJobMCPLogCleanup.removeLogFoldersAndLog(ofJobFolderAt: launch.workspace.folderURL, homeFolderPath: homeFolderPath, jobID: jobID, expectsCacheFolder: true)
     }
 
     private static func comparablePath(of fileURL: URL) -> String {
@@ -511,7 +520,7 @@ public actor ClaudeJobSession {
 
         switch streamEvent {
         case .systemInitialization(let systemInitialization):
-            checkLockdown(systemInitialization)
+            await checkLockdown(systemInitialization)
         case .assistantMessage:
             await recordFirstAnswer()
         case .controlRequest(.canUseTool(let canUseToolRequest)):
@@ -550,9 +559,9 @@ public actor ClaudeJobSession {
 
     // Fails closed when the session isn't the one asked for: a weaker permission mode or a
     // tool nobody vetted (managed settings can change both), another session, or another
-    // folder; or anything the lockdown flags keep out: MCP servers other than the job's
-    // own connectors (`ClaudeJobConnectorInitializationCheck`, which also fails a job whose
-    // connector didn't start), MCP resource tools, skills Claude Code
+    // folder; or anything the lockdown flags keep out: MCP servers other than the turn's
+    // own connectors (`ClaudeJobConnectorInitializationCheck`; a connector of the turn that
+    // didn't start only goes on the card), MCP resource tools, skills Claude Code
     // loaded itself (a loaded skill's `allowed-tools` pre-approves tools, FINDINGS M2 §20),
     // slash commands, or folders beyond the job's. Missing tools are only reported, since
     // the job can still work without them, except a pre-allowed one
@@ -570,7 +579,7 @@ public actor ClaudeJobSession {
     // `searchWithoutAsking` one that reports WebFetch, fails here. Init doesn't report how
     // approvals are answered, so both levels without an approval surface are also held at
     // run time: any approval request is denied unasked (`requestApproval`).
-    private func checkLockdown(_ systemInitialization: ClaudeJobSystemInitialization) {
+    private func checkLockdown(_ systemInitialization: ClaudeJobSystemInitialization) async {
         let expectedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: autonomyLevel).map(\.rawValue)
         let connectorCheck = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: attachedConnectors)
         // Connector tools are allowed by server name; the resource tools are reported by the
@@ -619,13 +628,13 @@ public actor ClaudeJobSession {
             stopProcess(decidingOutcome: .failed(reason: .couldNotStart(detail: "Claude Code started the job with \(lockdownViolations.joined(separator: "; "))")))
             return
         }
-        // The lockdown held, but a connector the job needs isn't there: a problem with the
-        // connector the user can fix, not a lockdown failure.
-        if let connectorsNotStartedDetail = connectorCheck.connectorsNotStartedDetail {
-            stopProcess(decidingOutcome: .failed(reason: .couldNotStart(detail: connectorsNotStartedDetail)))
-            return
-        }
         isLockdownVerified = true
+        // The lockdown held, but a connector of the turn isn't there: it only has no tools,
+        // so the turn goes on without it, and the card says which and why.
+        let connectorsNotStarted = connectorCheck.connectorsNotStarted
+        if !connectorsNotStarted.isEmpty {
+            await updateRecord { jobRecord in jobRecord.latestTurnConnectorNotices.append(contentsOf: connectorsNotStarted) }
+        }
     }
 
     // On the model's first answer, the turn has been received: it is no longer the

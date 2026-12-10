@@ -144,6 +144,7 @@ struct JobCenterTests {
             ClaudeJobSession.Configuration(
                 executableURL: fakeCLI.executableURL,
                 resolvedEnvironment: ["PATH": "/usr/bin:/bin", "HOME": scratchFolderURL.path, "USER": NSUserName()],
+                connectorLookup: FakeConnectorLookup(),
                 connectorSecretReader: FakeConnectorSecretReader()
             )
         }
@@ -529,8 +530,8 @@ struct JobCenterTests {
         await jobCenter.shutDown()
     }
 
-    // Connectors are snapshotted onto jobs that ask before each call only; an invalid one
-    // refuses the job before any folder is made.
+    // Connectors are attached, by id and name, to jobs that ask before each call only; an
+    // invalid one is left out and the job starts with the rest.
     @Test(.timeLimit(.minutes(1)))
     func newJobsGetConnectorsOnlyWhenTheyAsk() async throws {
         let harness = try Harness.make()
@@ -542,14 +543,13 @@ struct JobCenterTests {
         for autonomyLevel in JobAutonomyLevel.levelsForChatJobs {
             let outcome = await jobCenter.handle(.success(.start(title: "Notes", brief: "Read them.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: autonomyLevel, skillsForNewJob: [], connectorsForNewJob: [connector], userWords: "")
             guard case .started(let jobID) = outcome else { throw UnexpectedDirectiveOutcome(outcome: outcome) }
-            #expect(await jobCenter.store.record(for: jobID)?.attachedConnectors == (autonomyLevel == .askEachTime ? [connector] : []))
+            #expect(await jobCenter.store.record(for: jobID)?.attachedConnectors == (autonomyLevel == .askEachTime ? [connector.attachment] : []))
         }
 
-        let folderCountBefore = try FileManager.default.contentsOfDirectory(atPath: harness.agentFolderURL.path).count
-        let relativeCommand = JobConnector(id: connector.id, displayName: "Notes", executablePath: "npx", arguments: [], environmentVariables: [])
-        let refusedOutcome = await jobCenter.handle(.success(.start(title: "Again", brief: "Again.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [], connectorsForNewJob: [relativeCommand], userWords: "")
-        #expect(refusedOutcome == .refused(.couldNotStartJob(detail: JobConnectorProblem.executablePathNotAbsolute.description)))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: harness.agentFolderURL.path).count == folderCountBefore)
+        let relativeCommand = JobConnector(id: JobConnectorID(uuid: UUID()), displayName: "Relative", executablePath: "npx", arguments: [], environmentVariables: [])
+        let outcome = await jobCenter.handle(.success(.start(title: "Again", brief: "Again.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [], connectorsForNewJob: [relativeCommand, connector], userWords: "")
+        guard case .started(let jobID) = outcome else { throw UnexpectedDirectiveOutcome(outcome: outcome) }
+        #expect(await jobCenter.store.record(for: jobID)?.attachedConnectors == [connector.attachment])
         await jobCenter.shutDown()
     }
 }

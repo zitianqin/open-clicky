@@ -105,6 +105,16 @@ struct JobCardView: View {
                 refusalsDisclosure(refusals: refusals)
             }
 
+            // Connectors the latest turn ran without: worth noticing, so in the warning
+            // colour, and selectable so a name or reason can be copied into Settings.
+            ForEach(presentation.connectorNoticeLines, id: \.self) { connectorNoticeLine in
+                Text(connectorNoticeLine)
+                    .font(.system(size: 11))
+                    .foregroundColor(DS.Colors.warning)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             ForEach(turnNoteLines, id: \.self) { turnNoteLine in
                 Text(turnNoteLine)
                     .font(.system(size: 10))

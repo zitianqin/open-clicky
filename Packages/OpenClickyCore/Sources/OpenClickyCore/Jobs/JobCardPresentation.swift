@@ -31,6 +31,9 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     // What the latest turn was refused, shown in any state so the user sees what the job
     // couldn't do. Nil when nothing was.
     public let refusals: JobCardRefusals?
+    // One line per connector the latest turn ran without (removed or switched off, or it
+    // didn't start), names shown with hidden characters escaped. Empty when all started.
+    public let connectorNoticeLines: [String]
     // When the job last changed state, for a relative time ("2 min ago").
     public let lifecycleStateChangedAt: Date
     public let isDismissed: Bool
@@ -47,6 +50,9 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
         isDismissed = jobRecord.isDismissed
         followUpMessage = Self.followUpMessage(waitingOrRunningIn: jobRecord)
         refusals = JobCardRefusals(turnRefusals: jobRecord.latestTurnRefusals)
+        connectorNoticeLines = jobRecord.latestTurnConnectorNotices.map { connectorNotice in
+            JobApprovalCardText.showingInvisibleScalars(in: connectorNotice.line)
+        }
 
         let workingActions: [JobCardAction] = [.cancel, .dismiss]
         switch jobRecord.lifecycleState {
@@ -175,11 +181,14 @@ public struct JobApprovalCardText: Hashable, Sendable {
     public let rawInputText: String
     // Set when the request would write a file Claude Code reads as its own configuration
     // in the job folder (`.mcp.json`, anything under `.claude/`, `.git/config`). The CLI
-    // asks for these even under acceptEdits (FINDINGS M2 §19) and ignores them under
-    // `--restricted`, so Deny is the safe answer; the card says what the write is.
+    // asks for these even under acceptEdits, marking them `safetyCheck` (FINDINGS M2 §19),
+    // and ignores them under `--restricted`, so Deny is the safe answer; the card says what
+    // the write is. The marker is trusted first; the paths are matched too, ignoring case
+    // (the Mac's file system does), in case a CLI stops sending it.
     public let toolConfigurationWriteNotice: String?
 
     static let toolConfigurationWriteNoticeText = "Tool configuration write: this file can change what Claude Code or git runs. Deny unless the job needs it."
+    static let toolConfigurationSafetyCheckDecisionReasonType = "safetyCheck"
     static let toolConfigurationFolderName = ".claude"
     static let toolConfigurationFileName = ".mcp.json"
     static let gitConfigurationPathComponents = [".git", "config"]
@@ -197,14 +206,17 @@ public struct JobApprovalCardText: Hashable, Sendable {
             Self.showingInvisibleScalars(in: targetLine)
         }
         rawInputText = Self.showingInvisibleScalars(in: Self.prettyPrintedJSON(approvalRequest.toolInput), keeping: Self.jsonLayoutScalars)
-        toolConfigurationWriteNotice = Self.isToolConfigurationWrite(approvalRequest.target) ? Self.toolConfigurationWriteNoticeText : nil
+        let isToolConfigurationWrite = approvalRequest.decisionReasonType == Self.toolConfigurationSafetyCheckDecisionReasonType
+            || Self.isToolConfigurationWrite(approvalRequest.target)
+        toolConfigurationWriteNotice = isToolConfigurationWrite ? Self.toolConfigurationWriteNoticeText : nil
     }
 
-    // Whether any path is `.mcp.json`, inside a `.claude` folder, or a `.git/config`.
+    // Whether any path is `.mcp.json`, inside a `.claude` folder, or a `.git/config`,
+    // ignoring case.
     static func isToolConfigurationWrite(_ approvalTarget: JobApprovalTarget) -> Bool {
         guard case .files(let paths) = approvalTarget else { return false }
         return paths.contains { path in
-            let pathComponents = path.split(separator: "/").map(String.init)
+            let pathComponents = path.lowercased().split(separator: "/").map(String.init)
             return pathComponents.contains(toolConfigurationFolderName)
                 || pathComponents.last == toolConfigurationFileName
                 || Array(pathComponents.suffix(gitConfigurationPathComponents.count)) == gitConfigurationPathComponents

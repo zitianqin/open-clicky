@@ -215,22 +215,24 @@ struct ClaudeJobCanUseToolRequest: Sendable, Equatable {
     // The CLI's one-line summary, for example "output/a.txt" for a Write.
     let description: String?
     let input: JobJSONValue
+    let decisionReasonType: String?
 
     // The card's request; its target is read from the input, or for a connector's tool
     // from the job's connectors (`JobApprovalTarget.ofClaudeToolCall`).
-    func approvalRequest(attachedConnectors: [JobConnector]) -> JobApprovalRequest {
+    func approvalRequest(attachedConnectors: [JobAttachedConnector]) -> JobApprovalRequest {
         JobApprovalRequest(
             requestID: requestID,
             toolName: toolName,
             displayName: displayName ?? toolName,
             inputSummary: description ?? "",
             toolInput: input,
-            target: .ofClaudeToolCall(toolName: toolName, toolInput: input, attachedConnectors: attachedConnectors)
+            target: .ofClaudeToolCall(toolName: toolName, toolInput: input, attachedConnectors: attachedConnectors),
+            decisionReasonType: decisionReasonType
         )
     }
 
     // The request as a refused action, for a request denied without asking.
-    func refusedAction(attachedConnectors: [JobConnector]) -> JobRefusedAction {
+    func refusedAction(attachedConnectors: [JobAttachedConnector]) -> JobRefusedAction {
         JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: input, attachedConnectors: attachedConnectors))
     }
 }
@@ -242,7 +244,7 @@ extension JobApprovalTarget {
     // without asking when outside the job folder, FINDINGS §10), `command` for a shell
     // tool (none is enabled for jobs, but a request for one must still show the command).
     // A connector's tool shows the connector's name and the tool; its input is shown raw.
-    static func ofClaudeToolCall(toolName: String, toolInput: JobJSONValue, attachedConnectors: [JobConnector]) -> JobApprovalTarget {
+    static func ofClaudeToolCall(toolName: String, toolInput: JobJSONValue, attachedConnectors: [JobAttachedConnector]) -> JobApprovalTarget {
         if let attachedConnector = attachedConnectors.first(where: { toolName.hasPrefix($0.toolNamePrefix) }) {
             return .connectorTool(connectorName: attachedConnector.displayName, toolName: String(toolName.dropFirst(attachedConnector.toolNamePrefix.count)))
         }
@@ -268,7 +270,7 @@ struct JobRefusedToolUse: Sendable, Hashable, Decodable {
     let toolName: String
     let toolInput: JobJSONValue
 
-    func refusedAction(attachedConnectors: [JobConnector]) -> JobRefusedAction {
+    func refusedAction(attachedConnectors: [JobAttachedConnector]) -> JobRefusedAction {
         JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: toolInput, attachedConnectors: attachedConnectors))
     }
 
@@ -374,6 +376,7 @@ extension ClaudeJobStreamEvent: Decodable {
         case displayName = "display_name"
         case description
         case input
+        case decisionReasonType = "decision_reason_type"
     }
 
     // A `user` message's content: an array of blocks, or plain text for a prompt echo.
@@ -449,7 +452,8 @@ extension ClaudeJobStreamEvent: Decodable {
                     toolName: try requestContainer.decode(String.self, forKey: .toolName),
                     displayName: try requestContainer.decodeIfPresent(String.self, forKey: .displayName),
                     description: try requestContainer.decodeIfPresent(String.self, forKey: .description),
-                    input: try requestContainer.decode(JobJSONValue.self, forKey: .input)
+                    input: try requestContainer.decode(JobJSONValue.self, forKey: .input),
+                    decisionReasonType: try requestContainer.decodeIfPresent(String.self, forKey: .decisionReasonType)
                 )))
             } else {
                 self = .controlRequest(.unsupported(requestID: requestID, subtype: subtype))

@@ -171,6 +171,7 @@ public actor JobCenter {
         leftoverProcessTerminator: JobLeftoverProcessTerminator,
         resolveClaudeJobConfiguration: @escaping ClaudeJobConfigurationResolver,
         anyJobRunningChanged: @escaping AnyJobRunningChangeHandler,
+        connectorLogsHomeFolderPath: String = NSHomeDirectory(),
         suspendBeforeSavingRoutineRun: (@Sendable () async -> Void)? = nil
     ) {
         self.suspendBeforeSavingRoutineRun = suspendBeforeSavingRoutineRun
@@ -185,7 +186,7 @@ public actor JobCenter {
         self.eventsContinuation = eventsContinuation
         // Yielded on the store's actor before the change returns, so a change is in
         // `events` before anything the center sends after it.
-        store = JobStore(rootDirectoryURL: storeRootDirectoryURL, agentFolderURL: agentFolderURL, skillsFolderURLs: skillsFolderURLs) { storeChange in
+        store = JobStore(rootDirectoryURL: storeRootDirectoryURL, agentFolderURL: agentFolderURL, skillsFolderURLs: skillsFolderURLs, connectorLogsHomeFolderPath: connectorLogsHomeFolderPath) { storeChange in
             eventsContinuation.yield(.storeChanged(storeChange))
         }
         routineStore = RoutineStore(rootDirectoryURL: storeRootDirectoryURL) { routineStoreChange in
@@ -249,6 +250,7 @@ public actor JobCenter {
         for saveFailure in await store.finishLaunchRecovery(at: .now) {
             Self.logger.error("Recovering a job record failed: \(saveFailure.description, privacy: .private)")
         }
+        await store.removeConnectorLogsOfJobsWithConnectors()
 
         // Under the jobs folder lock, like the records. Unreadable: routines are off and the
         // file is never written over; jobs carry on.
@@ -396,14 +398,14 @@ public actor JobCenter {
         if autonomyLevel.isRoutineOnly, routineRun == nil {
             return .refused(.autonomyLevelOnlyForRoutines(autonomyLevel))
         }
-        // Checked before anything is made: a connector the job can't start shouldn't leave
-        // a folder behind. Only a job that asks before each call gets any.
-        let attachedConnectors = JobConnector.attachable(connectors, toJobAt: autonomyLevel)
-        do throws(JobConnectorProblem) {
-            try JobConnector.validateForOneJob(attachedConnectors)
-        } catch {
-            return .refused(.couldNotStartJob(detail: error.description))
+        // Only a job that asks before each call gets any. One that breaks a rule is left out
+        // and logged rather than refusing the job: Settings refuses to save such a
+        // connector, so only settings from before a rule (or edited by hand) get here.
+        let (usableConnectors, leftOutConnectors) = JobConnector.usableForOneJob(JobConnector.attachable(connectors, toJobAt: autonomyLevel))
+        for (_, problem) in leftOutConnectors {
+            Self.logger.error("A new job was started without a connector that can't be used: \(problem.description, privacy: .private)")
         }
+        let attachedConnectors = usableConnectors.map(\.attachment)
         let workspace: JobWorkspace
         do {
             workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: title, inAgentFolder: agentFolderURL)

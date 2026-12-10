@@ -748,7 +748,7 @@ final class JobsModel: ObservableObject {
         do {
             switch try await claudeCode.checkSetup(executableURL: executableURL, environment: environment) {
             case .ready:
-                return .success(ClaudeJobSession.Configuration(executableURL: executableURL, resolvedEnvironment: environment, connectorSecretReader: ConnectorSecretKeychain()))
+                return .success(ClaudeJobSession.Configuration(executableURL: executableURL, resolvedEnvironment: environment, connectorLookup: NoSavedConnectors(), connectorSecretReader: ConnectorSecretKeychain()))
             case .notLoggedIn:
                 return .failure(JobAgentUnavailableError(detail: "\(claudeCode.displayName) isn't logged in. \(claudeCode.loginHint)"))
             case .needsUpdate(let installedVersion, let minimumTestedVersion):
@@ -757,5 +757,12 @@ final class JobsModel: ObservableObject {
         } catch {
             return .failure(JobAgentUnavailableError(detail: "Couldn't check \(claudeCode.displayName): \(error)"))
         }
+    }
+}
+
+// No job is given connectors yet (Settings › Connectors comes next), so none is ever looked up.
+private struct NoSavedConnectors: JobConnectorLookup {
+    func currentDefinition(of connectorID: JobConnectorID) async -> JobConnector? {
+        nil
     }
 }

@@ -180,8 +180,10 @@ enum ClaudeJobLaunchArguments {
     static let optionalInheritedEnvironmentVariableNames = ["LANG"]
     static let temporaryDirectoryEnvironmentVariableName = "TMPDIR"
 
-    // The turn's command line, in the session `sessionChoice` names.
-    static func arguments(for jobRecord: JobRecord, sessionChoice: ClaudeJobSessionChoice) -> [String] {
+    // The turn's command line, in the session `sessionChoice` names, with the connectors
+    // this turn starts (the record's, less any removed or switched off since). A turn with
+    // none runs like a job that never had any, `--safe-mode` included.
+    static func arguments(for jobRecord: JobRecord, sessionChoice: ClaudeJobSessionChoice, turnConnectors: [JobAttachedConnector]) -> [String] {
         let sessionArguments = switch sessionChoice {
         case .startNewSession(let sessionID):
             ["--session-id", sessionID]
@@ -190,7 +192,7 @@ enum ClaudeJobLaunchArguments {
         }
         // An empty model leaves the choice to the CLI's own default.
         let modelArguments = jobRecord.modelIdentifier.isEmpty ? [] : ["--model", jobRecord.modelIdentifier]
-        let hasConnectors = !jobRecord.attachedConnectors.isEmpty
+        let hasConnectors = !turnConnectors.isEmpty
         let lockdownArguments = hasConnectors ? ClaudeLockdownArguments.argumentsWithoutSafeMode : ClaudeLockdownArguments.arguments
         return lockdownArguments + [
             "--tools", ClaudeJobToolName.requestedTools(for: jobRecord.autonomyLevel).map(\.rawValue).joined(separator: ","),
@@ -198,16 +200,16 @@ enum ClaudeJobLaunchArguments {
         ] + permissionPromptArguments(for: jobRecord.autonomyLevel) + [
             // Passed again on every turn: it holds every turn and after a resume (FINDINGS §5).
             "--json-schema", finalMessageSchemaJSON,
-            "--append-system-prompt", jobInstructions(attachedSkills: jobRecord.attachedSkills, attachedConnectors: jobRecord.attachedConnectors),
-        ] + connectorArguments(for: jobRecord) + sessionArguments + modelArguments + spendLimitArguments(for: jobRecord)
+            "--append-system-prompt", jobInstructions(attachedSkills: jobRecord.attachedSkills, turnConnectors: turnConnectors),
+        ] + connectorArguments(turnConnectors: turnConnectors) + sessionArguments + modelArguments + spendLimitArguments(for: jobRecord)
     }
 
     // For a job with connectors: the configuration read from fd 3 (`ClaudeJobMCPConfiguration`,
     // re-sent every turn) and the MCP resource tools taken away, since they read connector
     // data without asking (FINDINGS M2 §16). Both flags take several values, so each is
     // followed by another flag, never by a value of something else.
-    static func connectorArguments(for jobRecord: JobRecord) -> [String] {
-        guard !jobRecord.attachedConnectors.isEmpty else { return [] }
+    static func connectorArguments(turnConnectors: [JobAttachedConnector]) -> [String] {
+        guard !turnConnectors.isEmpty else { return [] }
         return [
             "--mcp-config", ClaudeJobMCPConfiguration.configurationPath,
             "--disallowedTools", ClaudeJobMCPConfiguration.resourceToolNames.joined(separator: ","),
@@ -299,13 +301,13 @@ enum ClaudeJobLaunchArguments {
     }()
 
     // Appended to Claude Code's own system prompt (which describes its tools): the base
-    // instructions, then the job's skills and connectors, if it has any. Sent on every
-    // turn, from the record, so every turn lists the same ones.
-    static func jobInstructions(attachedSkills: [JobAttachedSkill], attachedConnectors: [JobConnector]) -> String {
+    // instructions, then the job's skills and the connectors this turn starts, if any. Sent
+    // on every turn, the skills from the record, so every turn lists the same ones.
+    static func jobInstructions(attachedSkills: [JobAttachedSkill], turnConnectors: [JobAttachedConnector]) -> String {
         var instructionLines = [skillsInstructionLines(attachedSkills: attachedSkills)]
-        if !attachedConnectors.isEmpty {
+        if !turnConnectors.isEmpty {
             instructionLines.append(connectorsInstructions)
-            instructionLines.append(contentsOf: attachedConnectors.map { attachedConnector in
+            instructionLines.append(contentsOf: turnConnectors.map { attachedConnector in
                 "- \(attachedConnector.displayName): tools named \(attachedConnector.toolNamePrefix)…"
             })
         }
