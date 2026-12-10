@@ -64,7 +64,9 @@ public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConver
 // Sessions: a turn resumes `JobRecord.establishedClaudeSessionID` when there is one;
 // otherwise it starts a new session under a fresh id, which the record keeps only once
 // the model has answered (its first `assistant` event after a verified init). A resume
-// that finds the conversation gone clears it, so the next turn starts afresh.
+// that finds the conversation gone clears it, so the next turn starts afresh. The turn
+// stays the record's `unansweredTurn` until that first answer, so a turn the CLI never
+// got is sent again after the next Resume.
 //
 // Fail closed: nothing the session does (a tool call, its result, an approval request,
 // a finished turn) is accepted before `system/init` has shown the locked-down session
@@ -109,8 +111,10 @@ public actor ClaudeJobSession {
     // not act (see `ClaudeJobStreamEvent.showsTheSessionActing`).
     private var isLockdownVerified = false
     // The new session's id until the record has saved it as established, on the model's
-    // first answer. Nil when resuming, and once saved.
+    // first answer. Nil when resuming.
     private var newSessionIDAwaitingFirstAnswer: String?
+    // Whether the model's first answer this turn has been recorded (`recordFirstAnswer`).
+    private var hasRecordedFirstAnswer = false
     // The approvals waiting on the user, kept to echo their input in an allow.
     private var pendingApprovalRequestsByID: [String: JobApprovalRequest] = [:]
     // The turn's outcome once it is known (its `result`, a lockdown violation, a record
@@ -152,6 +156,9 @@ public actor ClaudeJobSession {
         guard queuedJobRecord.agentKind == .claudeCode else {
             throw .notAClaudeCodeJob(jobID)
         }
+        // A cancel that landed before `run()` read the record finished the queued job;
+        // there is nothing to run, and the caller did nothing wrong.
+        guard queuedJobRecord.lifecycleState != .finished(outcome: .cancelled) else { return }
         guard let turn = queuedJobRecord.pendingTurn else {
             throw .noPendingTurn(jobID)
         }
@@ -160,10 +167,14 @@ public actor ClaudeJobSession {
         guard !isQuitRequested else { return }
         let startingJobRecord: JobRecord
         do {
-            // Also clears the pending turn: it is this session's now.
+            // Also moves the pending turn to `unansweredTurn`: it is this session's now.
             startingJobRecord = try await store.applyLifecycleEvent(.slotGranted, to: jobID, at: .now)
             publish(startingJobRecord)
         } catch {
+            // A cancel landed while the record was read, finishing the queued job.
+            if case .illegalTransition(.illegalTransition(from: .finished(outcome: .cancelled), event: .slotGranted)) = error {
+                return
+            }
             guard case .saveFailed(_, let detail) = error else { throw .store(error) }
             await finishTurn(with: .failed(reason: .recordSaveFailed(detail: detail)))
             return
@@ -417,7 +428,7 @@ public actor ClaudeJobSession {
         case .systemInitialization(let systemInitialization):
             checkLockdown(systemInitialization)
         case .assistantMessage:
-            await saveNewSessionOnFirstAnswer()
+            await recordFirstAnswer()
         case .controlRequest(.canUseTool(let canUseToolRequest)):
             await requestApproval(canUseToolRequest.approvalRequest)
         case .controlRequest(.unsupported(let requestID, let subtype)):
@@ -486,16 +497,24 @@ public actor ClaudeJobSession {
         stopProcess(decidingOutcome: .failed(reason: .couldNotStart(detail: "Claude Code started the job with \(lockdownViolations.joined(separator: "; "))")))
     }
 
-    // Saves a new session as the job's established one, so the next turn resumes it. By
-    // the model's first `assistant` event the CLI has saved the conversation (FINDINGS
-    // §11); an earlier event proves nothing, and one before a verified init isn't trusted.
-    // A turn that ends before then (an interrupt at init, a crash) saves nothing: the CLI
-    // may have kept its user message, but the next turn starts afresh and resends the
-    // brief, which loses nothing.
-    private func saveNewSessionOnFirstAnswer() async {
-        guard isLockdownVerified, let newSessionID = newSessionIDAwaitingFirstAnswer else { return }
+    // On the model's first answer, the turn has been received: it is no longer the
+    // record's unanswered turn, and a new session is saved as the job's established one,
+    // so the next turn resumes it. By the first `assistant` event the CLI has saved the
+    // conversation (FINDINGS §11); an earlier event proves nothing, and one before a
+    // verified init isn't trusted. A turn that ends before then (an interrupt at init, a
+    // crash, a lost conversation) saves nothing: the next turn resends the unanswered
+    // turn, in a new session with the brief unless one was already established.
+    private func recordFirstAnswer() async {
+        guard isLockdownVerified, !hasRecordedFirstAnswer else { return }
+        hasRecordedFirstAnswer = true
+        let newSessionID = newSessionIDAwaitingFirstAnswer
         newSessionIDAwaitingFirstAnswer = nil
-        await updateRecord { jobRecord in jobRecord.establishedClaudeSessionID = newSessionID }
+        await updateRecord { jobRecord in
+            jobRecord.unansweredTurn = nil
+            if let newSessionID {
+                jobRecord.establishedClaudeSessionID = newSessionID
+            }
+        }
     }
 
     private func requestApproval(_ approvalRequest: JobApprovalRequest) async {

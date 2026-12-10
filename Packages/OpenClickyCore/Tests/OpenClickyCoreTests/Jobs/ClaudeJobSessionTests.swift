@@ -213,6 +213,8 @@ struct ClaudeJobSessionTests {
         let newSessionID = try #require(try fakeCLI.loggedArgument(after: "--session-id"))
         #expect(finalRecord.establishedClaudeSessionID == newSessionID)
         #expect(finalRecord.pendingTurn == nil)
+        // Answered, so a Resume doesn't send the brief again.
+        #expect(finalRecord.unansweredTurn == nil)
         #expect(finalRecord.usage == JobUsage(inputTokens: 15, outputTokens: 20, cachedInputTokens: 30, estimatedCostUSD: Decimal(string: "0.0125")))
 
         let updates = await collector.updates
@@ -617,6 +619,14 @@ struct ClaudeJobSessionTests {
         #expect(finalRecord.establishedClaudeSessionID == nil)
         #expect(finalRecord.planSteps == [JobPlanStep(text: "Write hello", status: .completed, agentTaskID: nil)])
         #expect(try finalRecord.lifecycleState.applying(.resumeRequested) == .queued)
+
+        // The CLI never got the follow-up: a Resume restores it, and the user's next
+        // follow-up is added after it rather than replacing it.
+        try await harness.store.applyLifecycleEvent(.resumeRequested, to: harness.jobRecord.id, at: .now)
+        #expect(try await harness.finalRecord().pendingTurn == .followUp(message: "Add a second file."))
+        let requeuedRecord = try await harness.store.update(harness.jobRecord.id) { jobRecord in jobRecord.queueFollowUp(message: "And a third.") }
+        #expect(requeuedRecord.pendingTurn == .followUp(message: "Add a second file.\n\nAnd a third."))
+        #expect(requeuedRecord.unansweredTurn == nil)
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -662,6 +672,75 @@ struct ClaudeJobSessionTests {
                 #expect(sentLines.filter { $0.contains(#""subtype":"interrupt""#) }.count == 1, "\(sentLines)")
             }
         }
+    }
+
+    // A quit after the slot grant, before the CLI answered (wherever it lands relative
+    // to the spawn): the turn ends interrupted, and a Resume sends the brief again.
+    @Test(.timeLimit(.minutes(1)))
+    func quitBeforeTheAnswerKeepsTheTurnForResume() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization()),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (collector, collection, run) = await startRunning(session)
+        await collector.waitForUpdate(where: Self.isLifecycleState { $0 == .starting })
+        await session.stopForAppQuit()
+        try await run.value
+        await collection.value
+
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.lifecycleState == .finished(outcome: .interrupted(reason: .appStoppedWhileAgentWasWorking)))
+        #expect(finalRecord.unansweredTurn == .initialBrief)
+        try await harness.store.applyLifecycleEvent(.resumeRequested, to: harness.jobRecord.id, at: .now)
+        #expect(try await harness.finalRecord().pendingTurn == .initialBrief)
+    }
+
+    // A cancel racing the slot grant finishes the queued job; `run()` then has nothing
+    // to run and returns without throwing, whichever side of the record read the cancel
+    // lands on. Repeated, since that depends on scheduling. The turn is kept for Resume.
+    @Test(.timeLimit(.minutes(1)))
+    func cancelRacingTheSlotGrantIsNotMisuse() async throws {
+        let repetitionCount = 10
+        for _ in 0..<repetitionCount {
+            let harness = try await Harness.make()
+            defer { harness.remove() }
+            let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+                FakeClaudeJobCLI.emit(harness.initialization()),
+                #"read -r interrupt_line; log_line "$interrupt_line""#,
+                FakeClaudeJobCLI.emit(FakeClaudeJobCLI.interruptedResult),
+                FakeClaudeJobCLI.logStandardInputUntilClosed,
+            ].joined(separator: "\n"))
+            let session = harness.makeSession(for: fakeCLI)
+
+            let run = Task { try await session.run() }
+            try await session.cancel()
+            try await run.value
+
+            let finalRecord = try await harness.finalRecord()
+            #expect(finalRecord.lifecycleState == .finished(outcome: .cancelled))
+            try await harness.store.applyLifecycleEvent(.resumeRequested, to: harness.jobRecord.id, at: .now)
+            #expect(try await harness.finalRecord().pendingTurn == .initialBrief)
+        }
+    }
+
+    // A cancel before `run()` finished the queued job: `run()` returns quietly and
+    // spawns nothing.
+    @Test(.timeLimit(.minutes(1)))
+    func runAfterACancelWhileQueuedReturnsQuietly() async throws {
+        let harness = try await Harness.make()
+        defer { harness.remove() }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: FakeClaudeJobCLI.logStandardInputUntilClosed)
+        let session = harness.makeSession(for: fakeCLI)
+
+        try await session.cancel()
+        try await session.run()
+
+        #expect(try await harness.finalRecord().lifecycleState == .finished(outcome: .cancelled))
+        #expect(try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL).isEmpty)
     }
 
     // Quitting before the slot grant: nothing is spawned, and the job stays queued with

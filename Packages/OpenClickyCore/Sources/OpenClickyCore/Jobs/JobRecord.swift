@@ -126,8 +126,18 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // The turn waiting for a running-job slot, kept on disk so a queued job survives a
     // relaunch. Only set while the job is queued: a new job waits with its brief, and a
     // follow-up or Resume sets its message after `resumeRequested`. Any event that moves
-    // the job out of queued (the slot grant that starts the turn, a cancel) clears it.
-    public var pendingTurn: JobTurn?
+    // the job out of queued (the slot grant that starts the turn, a cancel) moves it to
+    // `unansweredTurn`. The app adds a follow-up only through `queueFollowUp(message:)`,
+    // which keeps a turn restored from there.
+    public internal(set) var pendingTurn: JobTurn?
+    // The turn that left the queue but hasn't been answered yet: the job's agent hasn't
+    // replied to it (for Claude, the turn's first `assistant` event after a verified
+    // init). Until then the agent may never have received it (a resume that found no
+    // conversation, a quit before the spawn, a cancel while queued), so the next
+    // `resumeRequested` puts it back as `pendingTurn` and the next turn sends it again.
+    // Resending one the agent did keep only repeats the user's words; dropping it would
+    // lose them. The runner clears it on the answer.
+    public internal(set) var unansweredTurn: JobTurn?
     public var planSteps: [JobPlanStep]
     public var latestFinalMessage: JobFinalMessage?
     public var usage: JobUsage?
@@ -155,6 +165,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         establishedClaudeSessionID = nil
         sessionProcess = nil
         pendingTurn = .initialBrief
+        unansweredTurn = nil
         planSteps = []
         latestFinalMessage = nil
         usage = nil
@@ -187,9 +198,31 @@ public struct JobRecord: Codable, Hashable, Sendable {
         setLifecycleState(recoveredLifecycleState, at: recoveryDate)
     }
 
-    // The one place the state changes, so a pending turn never outlives the queue.
+    // Sets the follow-up the next turn sends. A turn restored from `unansweredTurn` is
+    // kept ahead of it, so neither message is lost. A restored brief needs no merging:
+    // it was never answered, so the job has no session yet, and a follow-up in a new
+    // session carries the brief anyway (`ClaudeJobLaunchArguments.turnText`).
+    public mutating func queueFollowUp(message: String) {
+        switch pendingTurn {
+        case .followUp(let restoredMessage)?:
+            pendingTurn = .followUp(message: restoredMessage + "\n\n" + message)
+        case .initialBrief?, nil:
+            pendingTurn = .followUp(message: message)
+        }
+    }
+
+    // The one place the state changes, so a pending turn never outlives the queue: it
+    // leaves as the unanswered turn, and a resume brings that back.
     private mutating func setLifecycleState(_ newLifecycleState: JobLifecycleState, at changeDate: Date) {
+        let previousLifecycleState = lifecycleState
         lifecycleState = newLifecycleState
+        if previousLifecycleState == .queued, newLifecycleState != .queued, let leavingTurn = pendingTurn {
+            unansweredTurn = leavingTurn
+        }
+        if newLifecycleState == .queued, previousLifecycleState != .queued, pendingTurn == nil {
+            pendingTurn = unansweredTurn
+            unansweredTurn = nil
+        }
         if newLifecycleState != .queued {
             pendingTurn = nil
         }
