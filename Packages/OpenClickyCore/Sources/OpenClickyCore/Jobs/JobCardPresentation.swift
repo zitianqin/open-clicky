@@ -115,7 +115,11 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     // The collapsed stack: the first `maximumVisibleCardCount` of `stackedCards`, and how
     // many more there are for the "Show k more" row.
     public static func cardStack(from jobRecords: [JobRecord]) -> (visibleCards: [JobCardPresentation], hiddenCardCount: Int) {
-        let stackedCards = stackedCards(from: jobRecords)
+        cardStack(ofStackedCards: stackedCards(from: jobRecords))
+    }
+
+    // The same, from cards already in `stackedCards` order (the app keeps them).
+    public static func cardStack(ofStackedCards stackedCards: [JobCardPresentation]) -> (visibleCards: [JobCardPresentation], hiddenCardCount: Int) {
         let visibleCards = Array(stackedCards.prefix(maximumVisibleCardCount))
         return (visibleCards, stackedCards.count - visibleCards.count)
     }

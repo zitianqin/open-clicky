@@ -44,8 +44,11 @@ struct ShelfActions {
     let sendSuggestion: (String) -> Void
     let stopAnswer: () -> Void
     let startNewChat: () -> Void
-    /// The open shelf's measured size, so its window can follow it.
-    let reportOpenContentSize: (CGSize) -> Void
+    /// The open shelf's measured size and the mode it was laid out in, so
+    /// its window can follow it.
+    let reportOpenContentMeasurement: (ShelfOpenContentMeasurement) -> Void
+    /// The pointer entered or left the collapsed pill.
+    let setPillHovered: (Bool) -> Void
 }
 
 /// The shelf's root view, hosted in `ShelfPanel`.
@@ -57,7 +60,9 @@ struct ShelfView: View {
     /// Room around the content inside the black shelf hanging from the notch.
     private static let notchShelfContentPadding: CGFloat = 10
     /// How round the bottom of the notch shelf and pill are: about the
-    /// roundness of the notch's own lower corners.
+    /// roundness of the notch's own lower corners. The tops stay square:
+    /// the pill fills the top of the screen and the open shelf hangs flush
+    /// from the bottom of the menu bar strip.
     private static let notchShelfBottomCornerRadius: CGFloat = 14
     /// Between the conversation and the cards, and between entries.
     private static let sectionSpacing: CGFloat = 8
@@ -88,15 +93,23 @@ struct ShelfView: View {
         ShelfPillButton(
             statusGlyph: shelfState.statusGlyph,
             notchWidth: shelfState.notchWidth,
+            widthLeftOfNotch: shelfState.pillWidthLeftOfNotch,
+            widthRightOfNotch: shelfState.pillWidthRightOfNotch,
             bottomCornerRadius: Self.notchShelfBottomCornerRadius,
-            action: actions.expand
+            action: actions.expand,
+            setHovered: actions.setPillHovered
         )
     }
 
     // MARK: - Open shelf
 
     private var openShelf: some View {
-        ScrollView {
+        // Captured here, not read in the geometry closure, which isn't
+        // main-actor isolated; a new mode or anchor makes a new value to
+        // report.
+        let measuredMode = shelfState.mode
+        let isMeasuredNotchAnchored = shelfState.isNotchAnchored
+        return ScrollView {
             VStack(alignment: .trailing, spacing: Self.sectionSpacing) {
                 if shelfState.mode != .collapsed {
                     conversation
@@ -107,12 +120,11 @@ struct ShelfView: View {
                 }
             }
             .padding(shelfState.isNotchAnchored ? Self.notchShelfContentPadding : 0)
-            .padding(.top, shelfState.contentTopInset)
             .fixedSize(horizontal: true, vertical: true)
-            .onGeometryChange(for: CGSize.self) { geometry in
-                geometry.size
-            } action: { newOpenContentSize in
-                actions.reportOpenContentSize(newOpenContentSize)
+            .onGeometryChange(for: ShelfOpenContentMeasurement.self) { [measuredMode, isMeasuredNotchAnchored] geometry in
+                ShelfOpenContentMeasurement(mode: measuredMode, isNotchAnchored: isMeasuredNotchAnchored, size: geometry.size)
+            } action: { openContentMeasurement in
+                actions.reportOpenContentMeasurement(openContentMeasurement)
             }
         }
         // A legacy scroll bar (a mouse attached, or "Show scroll bars:
@@ -137,7 +149,7 @@ struct ShelfView: View {
             : shelfState.conversationTranscript.entries
         if !shownEntries.isEmpty {
             VStack(alignment: .leading, spacing: Self.sectionSpacing) {
-                if shelfState.mode == .expanded || isAnswerInFlight {
+                if shelfState.mode == .expanded || isStopAvailable {
                     conversationButtonRow
                 }
                 ForEach(shownEntries) { conversationEntry in
@@ -167,14 +179,17 @@ struct ShelfView: View {
         }
     }
 
-    /// Thinking or speaking an answer: Stop has something to end.
-    private var isAnswerInFlight: Bool {
-        shelfState.voiceActivity == .thinking || shelfState.voiceActivity == .speaking
+    /// Thinking or speaking an answer, or showing one silently during a
+    /// call: Stop has something to end.
+    private var isStopAvailable: Bool {
+        shelfState.voiceActivity == .thinking
+            || shelfState.voiceActivity == .speaking
+            || shelfState.isShowingSilentAnswer
     }
 
     private var conversationButtonRow: some View {
         HStack(spacing: 12) {
-            if isAnswerInFlight {
+            if isStopAvailable {
                 JobCardTextButton(title: ShelfText.stop, accessibilityLabel: ShelfText.stopAccessibilityLabel, action: actions.stopAnswer)
             }
             Spacer(minLength: 0)
@@ -207,26 +222,30 @@ struct ShelfView: View {
 
 // MARK: - Pill
 
-/// The collapsed shelf: black like the notch it hugs, with the status on
-/// either side of it while there is one. Hover only brightens it; a click
-/// expands the shelf.
+/// The collapsed shelf: black like the notch it hugs, with the status
+/// beside it while there is one, on the side the window widened for
+/// (`ShelfStatusGlyph.pillSide`). Hover brightens it (its window widens a
+/// little so that shows); a click expands the shelf.
 private struct ShelfPillButton: View {
     let statusGlyph: ShelfStatusGlyph?
     let notchWidth: CGFloat
+    let widthLeftOfNotch: CGFloat
+    let widthRightOfNotch: CGFloat
     let bottomCornerRadius: CGFloat
     let action: () -> Void
+    let setHovered: (Bool) -> Void
 
     @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                leadingGlyph
-                    .frame(maxWidth: .infinity)
+                glyph(on: .leftOfNotch)
+                    .frame(width: widthLeftOfNotch)
                 // The camera housing: nothing can be drawn there.
                 Color.clear.frame(width: notchWidth)
-                trailingGlyph
-                    .frame(maxWidth: .infinity)
+                glyph(on: .rightOfNotch)
+                    .frame(width: widthRightOfNotch)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
@@ -236,39 +255,32 @@ private struct ShelfPillButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .onHover { isHovering in
+            self.isHovering = isHovering
+            setHovered(isHovering)
+        }
         .pointerCursor()
         .accessibilityLabel(ShelfText.pillLabel)
         .accessibilityValue(ShelfText.pillStatus(statusGlyph))
     }
 
-    /// What the companion is doing sits left of the notch.
     @ViewBuilder
-    private var leadingGlyph: some View {
-        switch statusGlyph {
-        case .listening:
-            Image(systemName: "waveform").foregroundColor(DS.Colors.overlayCursorBlue)
-        case .thinking:
-            ProgressView().controlSize(.mini).tint(DS.Colors.textSecondary)
-        case .speaking:
-            Image(systemName: "speaker.wave.2.fill").foregroundColor(DS.Colors.overlayCursorBlue)
-        case .jobNeedsYou, .jobsWorking, nil:
-            EmptyView()
-        }
-    }
-
-    /// The jobs sit right of it: an amber dot when one needs the user, or how many are working.
-    @ViewBuilder
-    private var trailingGlyph: some View {
-        switch statusGlyph {
-        case .jobNeedsYou:
-            Circle().fill(DS.Colors.warning).frame(width: 8, height: 8)
-        case .jobsWorking(let workingJobCount):
-            Text("\(workingJobCount)")
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundColor(DS.Colors.textPrimary)
-        case .listening, .thinking, .speaking, nil:
-            EmptyView()
+    private func glyph(on pillSide: ShelfPillSide) -> some View {
+        if let statusGlyph, statusGlyph.pillSide == pillSide {
+            switch statusGlyph {
+            case .listening:
+                Image(systemName: "waveform").foregroundColor(DS.Colors.overlayCursorBlue)
+            case .thinking:
+                ProgressView().controlSize(.mini).tint(DS.Colors.textSecondary)
+            case .speaking:
+                Image(systemName: "speaker.wave.2.fill").foregroundColor(DS.Colors.overlayCursorBlue)
+            case .jobNeedsYou:
+                Circle().fill(DS.Colors.warning).frame(width: 8, height: 8)
+            case .jobsWorking(let workingJobCount):
+                Text("\(workingJobCount)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(DS.Colors.textPrimary)
+            }
         }
     }
 }
@@ -302,7 +314,7 @@ private struct ShelfConversationEntryView: View {
             case .streaming:
                 EmptyView()
             case .answered:
-                ShelfCopyButton(answerText: conversationEntry.answerText)
+                ShelfCopyButton(conversationEntryID: conversationEntry.id, answerText: conversationEntry.answerText)
             case .failed(let failureMessage):
                 Text(failureMessage)
                     .font(.system(size: 11))
@@ -323,8 +335,11 @@ private struct ShelfConversationEntryView: View {
 }
 
 /// Copy puts the answer on the clipboard; it reads "Copied" until the
-/// pointer leaves it, so there's no timer to clear it.
+/// pointer leaves it or the entry changes, so there's no timer to clear it.
+/// VoiceOver hears "Copied" as it happens and finds it as the button's
+/// value. The copy isn't marked transient: the user asked for it.
 private struct ShelfCopyButton: View {
+    let conversationEntryID: ConversationEntry.ID
     let answerText: String
 
     @State private var isShowingCopied = false
@@ -337,11 +352,26 @@ private struct ShelfCopyButton: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(answerText, forType: .string)
             isShowingCopied = true
+            NSAccessibility.post(
+                element: NSApplication.shared,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: ShelfText.copied,
+                    .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                ]
+            )
         }
+        .accessibilityValue(isShowingCopied ? ShelfText.copied : "")
         .onHover { isHovering in
             if !isHovering {
                 isShowingCopied = false
             }
+        }
+        .onChange(of: conversationEntryID) {
+            isShowingCopied = false
+        }
+        .onChange(of: answerText) {
+            isShowingCopied = false
         }
     }
 }
@@ -365,14 +395,25 @@ private struct ShelfSuggestionsView: View {
     }
 }
 
+/// A suggestion takes a click only once the pointer has entered it since it
+/// appeared. It can drop down under a pointer resting where the user just
+/// clicked in their own app, and the next click there was meant for that
+/// app, not for a turn they never read. Measured on macOS 27.2: a view
+/// appearing under a still pointer gets no hover, so only a real move onto
+/// it counts. VoiceOver presses it through its accessibility action, where
+/// no pointer is involved, so that always sends.
 private struct ShelfSuggestionButton: View {
     let suggestedNextStep: String
     let action: () -> Void
 
     @State private var isHovering = false
+    @State private var hasPointerEnteredSinceAppearing = false
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            guard hasPointerEnteredSinceAppearing else { return }
+            action()
+        } label: {
             Text(suggestedNextStep)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(DS.Colors.textPrimary)
@@ -386,8 +427,16 @@ private struct ShelfSuggestionButton: View {
                 .overlay(Capsule().stroke(DS.Colors.borderSubtle, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .onHover { isHovering in
+            self.isHovering = isHovering
+            if isHovering {
+                hasPointerEnteredSinceAppearing = true
+            }
+        }
         .pointerCursor()
         .accessibilityLabel(suggestedNextStep)
+        .accessibilityAction(.default) {
+            action()
+        }
     }
 }

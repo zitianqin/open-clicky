@@ -47,22 +47,29 @@ public enum ShelfEvent: Hashable, Sendable {
     case shortcutPressConfirmed
     // A message was sent and its answer has started.
     case answerStarted(origin: ConversationEntryOrigin)
+    // The latest answer is shown silently in the overlay's caption during a call
+    // (`AnswerSpeechRouter`), so a peek would show the same words twice.
+    case answerShownSilently
     // New chat, or a switch to another agent, emptied the conversation.
     case conversationCleared
     // The stacked job cards changed (`JobCardPresentation.stackedCards`).
     case jobCardsChanged([JobCardPresentation])
 }
 
-// The shelf's state machine. It remembers only what the user (or a job needing them)
-// opened; which mode is shown also depends on what there is to show, passed in each
-// time, so the shelf never shows an empty box.
+// The shelf's state machine. It remembers what the user (or a job needing them)
+// opened, and, from the events, whether there is a conversation and any job card,
+// so it never shows an empty box: whenever the open mode would have nothing to show
+// (New chat, the last card dismissed, an agent switch), it closes, and the next
+// answer peeks again rather than reopening an old expansion.
 //
 // - A click on the pill or the peek expands it. That is the only way it is opened
 //   with the keyboard focus (the app makes it key there and nowhere else).
 // - A job entering needs-you, or a job's card asked for from the Jobs list, expands
 //   it, without the focus.
-// - A voice or suggestion answer starting peeks, when nothing is open.
-// - Esc or a click outside closes it; so does the next press for a peek.
+// - A voice or suggestion answer starting peeks, when nothing is open, unless the
+//   answer is shown silently during a call.
+// - Esc or a click outside closes it; so does the next press for a peek, and
+//   clearing the conversation for either.
 public struct ShelfPresentation: Hashable, Sendable {
     private enum Openness: Hashable, Sendable {
         case closed
@@ -74,6 +81,11 @@ public struct ShelfPresentation: Hashable, Sendable {
     // The jobs that needed the user at the last `jobCardsChanged`, so only a job newly
     // needing them expands the shelf (not every change while one waits).
     private var jobIDsNeedingYou: Set<JobID> = []
+    // Whether the transcript has any entry: an answer starting adds one, clearing the
+    // conversation empties it, and nothing else changes it.
+    private var hasConversation = false
+    // Whether any job card is stacked, from the last `jobCardsChanged`.
+    private var hasJobCards = false
 
     public init() {}
 
@@ -83,11 +95,17 @@ public struct ShelfPresentation: Hashable, Sendable {
             openness = .expanded
         case .dismissRequested:
             openness = .closed
-        case .shortcutPressConfirmed, .conversationCleared:
+        case .shortcutPressConfirmed, .answerShownSilently:
             if openness == .peeking {
                 openness = .closed
             }
+        case .conversationCleared:
+            hasConversation = false
+            // The user left that conversation (New chat) or the agent that had it:
+            // what was open belonged to it.
+            openness = .closed
         case .answerStarted(let origin):
+            hasConversation = true
             switch origin {
             case .voice, .suggestion:
                 if openness == .closed {
@@ -98,21 +116,35 @@ public struct ShelfPresentation: Hashable, Sendable {
                 break
             }
         case .jobCardsChanged(let stackedJobCards):
+            hasJobCards = !stackedJobCards.isEmpty
             let newJobIDsNeedingYou = Set(stackedJobCards.filter(\.isNeedingYou).map(\.jobID))
             if !newJobIDsNeedingYou.subtracting(jobIDsNeedingYou).isEmpty {
                 openness = .expanded
             }
             jobIDsNeedingYou = newJobIDsNeedingYou
         }
+        closeIfNothingToShow()
     }
 
-    public func mode(anchor: ShelfAnchor, hasConversation: Bool, hasJobCards: Bool) -> ShelfMode {
+    // An open mode with nothing in it closes, rather than waiting, invisible, to come
+    // back when something unrelated arrives.
+    private mutating func closeIfNothingToShow() {
         switch openness {
-        case .expanded where hasConversation || hasJobCards:
+        case .expanded where !hasConversation && !hasJobCards,
+             .peeking where !hasConversation:
+            openness = .closed
+        case .closed, .peeking, .expanded:
+            break
+        }
+    }
+
+    public func mode(anchor: ShelfAnchor) -> ShelfMode {
+        switch openness {
+        case .expanded:
             return .expanded
-        case .peeking where hasConversation:
+        case .peeking:
             return .peek
-        default:
+        case .closed:
             switch anchor {
             case .notch:
                 return .collapsed

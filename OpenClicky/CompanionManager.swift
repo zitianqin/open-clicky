@@ -342,6 +342,9 @@ final class CompanionManager: ObservableObject {
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in
+                // The turn in flight belongs to the agent being left, as
+                // New chat ends the one belonging to the chat being left.
+                self?.endInFlightVoiceInteraction()
                 self?.clearConversationTranscript()
             }
         jobAnnouncementFeedCancellable = jobsModel.jobAnnouncementFeed
@@ -785,6 +788,12 @@ final class CompanionManager: ObservableObject {
                     scheduleTransientHideIfNeeded()
                     return
                 }
+                // The caption shows the answer, so a peek of it would show
+                // the same words twice. Job announcements shown silently
+                // aren't the peeked answer.
+                if answerSpeechRouter.isShowingSilentChatAnswer {
+                    shelfEvents.send(.answerShownSilently)
+                }
                 transientHideTask?.cancel()
                 transientHideTask = nil
                 if !isCursorOverlayEnabled && !isOverlayVisible {
@@ -862,20 +871,24 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    /// An interaction is starting (a push-to-talk press, a suggestion
+    /// clicked): a pending fade is cancelled so the overlay stays, and in
+    /// transient mode the hidden cursor comes back for it.
+    private func bringTransientCursorBack() {
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isCursorOverlayEnabled && !isOverlayVisible {
+            showCursorOverlay(playWelcomeAnimation: false)
+        }
+    }
+
     private func beginPushToTalkPress() {
         // A dictation may still be typing its text after its recording ended.
         guard !buddyDictationManager.isDictationInProgress, !dictationController.isDictating else { return }
         isPushToTalkPressInProgress = true
         pushToTalkListeningFailureAwaitingPressEnd = nil
 
-        // Cancel any pending transient hide so the overlay stays visible
-        transientHideTask?.cancel()
-        transientHideTask = nil
-
-        // If the cursor is hidden, bring it back transiently for this interaction
-        if !isCursorOverlayEnabled && !isOverlayVisible {
-            showCursorOverlay(playWelcomeAnimation: false)
-        }
+        bringTransientCursorBack()
 
         updateAnswerInFlight(forShortcutPressStage: .began)
 
@@ -1052,15 +1065,14 @@ final class CompanionManager: ObservableObject {
     /// click while the microphone is recording is ignored: the user is
     /// already saying something else.
     func sendSuggestion(_ suggestedNextStep: String) {
-        guard !buddyDictationManager.isDictationInProgress, !dictationController.isDictating else { return }
+        guard !buddyDictationManager.isDictationInProgress,
+              !dictationController.isDictating,
+              !isPushToTalkPressInProgress
+        else { return }
         endInFlightVoiceInteraction()
         cancelOnboardingSequence()
         // The answer may point, so the transient cursor comes back for it.
-        transientHideTask?.cancel()
-        transientHideTask = nil
-        if !isCursorOverlayEnabled && !isOverlayVisible {
-            showCursorOverlay(playWelcomeAnimation: false)
-        }
+        bringTransientCursorBack()
         sendUserMessage(suggestedNextStep, origin: .suggestion)
     }
 
@@ -1081,6 +1093,12 @@ final class CompanionManager: ObservableObject {
         let conversationEntryID = conversationTranscript.userSent(userText, origin: origin)
         currentConversationEntryID = conversationEntryID
         shelfEvents.send(.answerStarted(origin: origin))
+        // During a call this answer will be shown in the overlay's caption,
+        // so it isn't peeked as well (see `bindSilentAnswerState` for a call
+        // starting mid-answer). It's still in the transcript.
+        if answerSpeechRouter.isKeepingQuiet {
+            shelfEvents.send(.answerShownSilently)
+        }
 
         currentResponseTask = Task {
             voiceState = .processing

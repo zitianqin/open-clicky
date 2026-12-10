@@ -39,20 +39,36 @@ final class ShelfState: ObservableObject {
     @Published fileprivate(set) var statusGlyph: ShelfStatusGlyph?
     /// The screen's notch width (zero without one), kept clear in the pill.
     @Published fileprivate(set) var notchWidth: CGFloat = 0
-    /// How far down the open shelf's content starts (under the notch).
-    @Published fileprivate(set) var contentTopInset: CGFloat = 0
+    /// How far the pill's window reaches into the menu bar left and right
+    /// of the notch (`ShelfGeometry.collapsedPillFrame`), so its glyphs sit
+    /// beside the notch rather than in it.
+    @Published fileprivate(set) var pillWidthLeftOfNotch: CGFloat = 0
+    @Published fileprivate(set) var pillWidthRightOfNotch: CGFloat = 0
     @Published fileprivate(set) var isNotchAnchored = false
     /// `CompanionManager.conversationTranscript`, mirrored here so the shelf
     /// re-renders for the conversation and voice activity only, not for
     /// every change the manager publishes (the microphone level, say).
     @Published fileprivate(set) var conversationTranscript = ConversationTranscript()
     @Published fileprivate(set) var voiceActivity = ShelfVoiceActivity.idle
+    /// An answer is on screen in the overlay's caption instead of spoken
+    /// (`AnswerSpeechRouter.silentAnswerText`): Stop has it to clear.
+    @Published fileprivate(set) var isShowingSilentAnswer = false
+}
+
+/// The open shelf's content size as SwiftUI laid it out, and the mode and
+/// anchor it was laid out for, so a size measured for one layout is never
+/// used for another (a peek shown at the expanded shelf's size).
+nonisolated struct ShelfOpenContentMeasurement: Equatable, Sendable {
+    let mode: ShelfMode
+    let isNotchAnchored: Bool
+    let size: CGSize
 }
 
 @MainActor
 final class ShelfPanelManager {
-    /// Above the menu bar (`.mainMenu`), so on a notch screen the shelf draws
-    /// over the menu bar strip beside the notch, and above app windows. The
+    /// Above the menu bar (`.mainMenu`), so on a notch screen the pill can
+    /// draw over the menu bar strip beside the notch while it shows a status
+    /// (the open shelf hangs below the strip), and above app windows. The
     /// menu panel (`.popUpMenu`) opens over it, and the cursor overlay
     /// (`.screenSaver`) flies over both.
     private static let shelfWindowLevel = NSWindow.Level.statusBar
@@ -62,10 +78,18 @@ final class ShelfPanelManager {
     private let shelfState = ShelfState()
     private var shelfPresentation = ShelfPresentation()
     private var panel: ShelfPanel?
+    private var hostingView: NSView?
     /// The screen the shelf lives on and its metrics, re-read on every screen change.
     private var shelfScreenMetrics: ShelfScreenMetrics?
-    /// The open shelf's content size, as SwiftUI last laid it out.
-    private var openContentSize: CGSize = .zero
+    /// The open shelf's content size, as SwiftUI last laid it out, for the
+    /// mode and anchor it was laid out in. Reset whenever either changes.
+    private var openContentMeasurement: ShelfOpenContentMeasurement?
+    /// True while `updateShelf` has SwiftUI lay out a new mode: the
+    /// measurement it reports is placed once, by `updateShelf` itself.
+    private var isLayingOutNewMode = false
+    /// The pointer is over the collapsed pill, which then widens a little
+    /// so it can be seen (`ShelfGeometry.pillHoverWidthBesideNotch`).
+    private var isPillHovered = false
     private var stackedJobCards: [JobCardPresentation] = []
     private var cancellables = Set<AnyCancellable>()
     private var screenParametersObserver: NSObjectProtocol?
@@ -79,9 +103,10 @@ final class ShelfPanelManager {
 
         // `@Published` emits before the property changes, so each sink uses
         // the value it's given, never the model's property.
-        jobsModel.$jobRecordsByJobID
-            .sink { [weak self] jobRecordsByJobID in
-                self?.jobRecordsDidChange(Array(jobRecordsByJobID.values))
+        jobsModel.$stackedJobCards
+            .removeDuplicates()
+            .sink { [weak self] stackedJobCards in
+                self?.stackedJobCardsDidChange(stackedJobCards)
             }
             .store(in: &cancellables)
         companionManager.$conversationTranscript
@@ -97,6 +122,13 @@ final class ShelfPanelManager {
             .sink { [weak self] voiceActivity in
                 self?.shelfState.voiceActivity = voiceActivity
                 self?.updateShelf()
+            }
+            .store(in: &cancellables)
+        companionManager.answerSpeechRouter.$silentAnswerText
+            .map { $0 != nil }
+            .removeDuplicates()
+            .sink { [weak self] isShowingSilentAnswer in
+                self?.shelfState.isShowingSilentAnswer = isShowingSilentAnswer
             }
             .store(in: &cancellables)
         jobsModel.cardShowRequests
@@ -154,9 +186,11 @@ final class ShelfPanelManager {
                 sendSuggestion: { [weak self] suggestedNextStep in self?.companionManager.sendSuggestion(suggestedNextStep) },
                 stopAnswer: { [weak self] in self?.companionManager.stopAnswer() },
                 startNewChat: { [weak self] in self?.companionManager.startNewChat() },
-                reportOpenContentSize: { [weak self] newOpenContentSize in
-                    self?.openContentSize = newOpenContentSize
-                    self?.placePanel()
+                reportOpenContentMeasurement: { [weak self] openContentMeasurement in
+                    self?.openContentMeasurementDidChange(openContentMeasurement)
+                },
+                setPillHovered: { [weak self] isPillHovered in
+                    self?.pillHoverDidChange(isPillHovered)
                 }
             )
         )
@@ -190,6 +224,7 @@ final class ShelfPanelManager {
         shelfPanel.isExcludedFromWindowsMenu = true
         shelfPanel.isMovableByWindowBackground = false
         shelfPanel.contentView = hostingView
+        self.hostingView = hostingView
         shelfPanel.escapePressed = { [weak self] in
             self?.handle(.dismissRequested)
         }
@@ -217,10 +252,22 @@ final class ShelfPanelManager {
 
     // MARK: - Events
 
-    private func jobRecordsDidChange(_ jobRecords: [JobRecord]) {
-        stackedJobCards = JobCardPresentation.stackedCards(from: jobRecords)
-        shelfPresentation.handle(.jobCardsChanged(stackedJobCards))
+    private func stackedJobCardsDidChange(_ newStackedJobCards: [JobCardPresentation]) {
+        stackedJobCards = newStackedJobCards
+        shelfPresentation.handle(.jobCardsChanged(newStackedJobCards))
         updateShelf()
+    }
+
+    private func openContentMeasurementDidChange(_ newOpenContentMeasurement: ShelfOpenContentMeasurement) {
+        openContentMeasurement = newOpenContentMeasurement
+        guard !isLayingOutNewMode else { return }
+        placePanel()
+    }
+
+    private func pillHoverDidChange(_ newIsPillHovered: Bool) {
+        guard isPillHovered != newIsPillHovered else { return }
+        isPillHovered = newIsPillHovered
+        placePanel()
     }
 
     private func handle(_ shelfEvent: ShelfEvent) {
@@ -245,27 +292,54 @@ final class ShelfPanelManager {
             panel?.orderOut(nil)
             return
         }
-        let shelfAnchor = ShelfGeometry.anchor(for: shelfScreenMetrics)
-        let hasConversation = !shelfState.conversationTranscript.entries.isEmpty
-        let mode = shelfPresentation.mode(anchor: shelfAnchor, hasConversation: hasConversation, hasJobCards: !stackedJobCards.isEmpty)
+        let mode = shelfPresentation.mode(anchor: ShelfGeometry.anchor(for: shelfScreenMetrics))
         let statusGlyph = ShelfPresentation.statusGlyph(voiceActivity: shelfState.voiceActivity, stackedJobCards: stackedJobCards)
-        if shelfState.mode != mode { shelfState.mode = mode }
         if shelfState.statusGlyph != statusGlyph { shelfState.statusGlyph = statusGlyph }
         let notchWidth = shelfScreenMetrics.notchRect?.width ?? 0
         if shelfState.notchWidth != notchWidth { shelfState.notchWidth = notchWidth }
-        let contentTopInset = ShelfGeometry.contentTopInset(on: shelfScreenMetrics)
-        if shelfState.contentTopInset != contentTopInset { shelfState.contentTopInset = contentTopInset }
         let isNotchAnchored = shelfScreenMetrics.notchRect != nil
+        // A new mode, or a move between a notch and a screen edge, lays out
+        // different content (the pill or the cards, black or not).
+        let isContentChanging = shelfState.mode != mode || shelfState.isNotchAnchored != isNotchAnchored
         if shelfState.isNotchAnchored != isNotchAnchored { shelfState.isNotchAnchored = isNotchAnchored }
+        if shelfState.mode != mode {
+            // The pill is gone, so the pointer can't still be over it (its
+            // view leaving reports no hover end).
+            if mode != .collapsed { isPillHovered = false }
+            shelfState.mode = mode
+        }
+        if isContentChanging {
+            measureOpenContentForNewMode()
+        }
 
         updateOutsideClickMonitor(isShelfOpen: mode == .peek || mode == .expanded)
         placePanel()
     }
 
+    /// A new mode's content is laid out now, so its window is placed at its
+    /// own size straight away, never at the last mode's (a peek flashing at
+    /// the expanded shelf's size), and a shelf that isn't on screen yet (the
+    /// first cards at the edge of a screen without a notch) has a size to
+    /// be ordered in at. Measured on macOS 27.2: `layoutSubtreeIfNeeded` on
+    /// the hosting view of an ordered-out panel runs SwiftUI's update and
+    /// reports `onGeometryChange` before it returns, while `fittingSize`
+    /// stays zero (the view is sized by its window, `sizingOptions` empty),
+    /// so the window can't be sized from it. The measurement carries the
+    /// mode and anchor, so it's reported even when the new content happens
+    /// to be the same size as the old.
+    private func measureOpenContentForNewMode() {
+        openContentMeasurement = nil
+        guard shelfState.mode != .hidden, let hostingView else { return }
+        isLayingOutNewMode = true
+        hostingView.layoutSubtreeIfNeeded()
+        isLayingOutNewMode = false
+    }
+
     /// Sets the window to the current mode's frame: the pill's on a notch
     /// screen, the open shelf's from its measured content otherwise. An
-    /// open shelf waits for its first measurement rather than show at a
-    /// guessed size.
+    /// open shelf with no measurement for its mode (none is expected, see
+    /// `measureOpenContentForNewMode`) stays where it is until one arrives
+    /// rather than show at a guessed size.
     private func placePanel() {
         guard let panel, let shelfScreenMetrics else { return }
         let shelfFrame: CGRect?
@@ -273,11 +347,22 @@ final class ShelfPanelManager {
         case .hidden:
             shelfFrame = nil
         case .collapsed where shelfState.isNotchAnchored:
-            shelfFrame = ShelfGeometry.collapsedPillFrame(on: shelfScreenMetrics, isShowingStatus: shelfState.statusGlyph != nil)
+            shelfFrame = ShelfGeometry.collapsedPillFrame(on: shelfScreenMetrics, statusGlyph: shelfState.statusGlyph, isHovered: isPillHovered)
         case .collapsed, .peek, .expanded:
-            shelfFrame = openContentSize.height > 0
-                ? ShelfGeometry.openShelfFrame(on: shelfScreenMetrics, contentSize: openContentSize)
-                : nil
+            if let openContentMeasurement,
+               openContentMeasurement.mode == shelfState.mode,
+               openContentMeasurement.isNotchAnchored == shelfState.isNotchAnchored,
+               openContentMeasurement.size.height > 0 {
+                shelfFrame = ShelfGeometry.openShelfFrame(on: shelfScreenMetrics, contentSize: openContentMeasurement.size, mode: shelfState.mode)
+            } else {
+                shelfFrame = nil
+            }
+        }
+        if let shelfFrame, shelfState.mode == .collapsed, let notchRect = shelfScreenMetrics.notchRect {
+            let pillWidthLeftOfNotch = notchRect.minX - shelfFrame.minX
+            let pillWidthRightOfNotch = shelfFrame.maxX - notchRect.maxX
+            if shelfState.pillWidthLeftOfNotch != pillWidthLeftOfNotch { shelfState.pillWidthLeftOfNotch = pillWidthLeftOfNotch }
+            if shelfState.pillWidthRightOfNotch != pillWidthRightOfNotch { shelfState.pillWidthRightOfNotch = pillWidthRightOfNotch }
         }
         guard let shelfFrame else {
             if shelfState.mode == .hidden {
