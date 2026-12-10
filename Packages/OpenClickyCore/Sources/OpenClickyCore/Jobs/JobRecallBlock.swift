@@ -202,12 +202,41 @@ public struct JobRecallBlock: Hashable, Sendable {
     // stripper for quoted text: remembered answers, recalled jobs, spoken job titles
     // and suggestions all go through it.
     static func removingDirectiveTags(from text: String) -> String {
-        let directiveTagPattern = /\[(?:job|point|next):(?:\\[^\n]|[^\]\n\\])*\]?/.ignoresCase()
         var remainingText = text
         while remainingText.contains(directiveTagPattern) {
             remainingText = remainingText.replacing(directiveTagPattern, with: "")
         }
         return remainingText
+    }
+
+    // The same removal with at most `maximumPassCount` passes, for text of any size
+    // straight from the user's screen: each pass scans the whole text, and text nesting
+    // tags inside one another needs a pass per level, so unbounded it is quadratic. Nil
+    // when tags are still left after that many passes (the caller leaves the text out).
+    // Also returns how many passes ran.
+    //
+    // It matches Unicode scalar by scalar, not character by character: as characters, a
+    // ":" followed by a combining mark or a tag character (U+E0020) is one character that
+    // isn't ":", so "[NEXT:" + U+0301 + "x]" would be missed. (The unbounded removal above
+    // still matches characters; moving it over is a follow-up, since it changes what is
+    // removed next to combining marks and CRLF line ends.)
+    static func removingDirectiveTags(from text: String, maximumPassCount: Int) -> (remainingText: String?, removalPassCount: Int) {
+        var remainingText = text
+        var removalPassCount = 0
+        while remainingText.contains(scalarDirectiveTagPattern) {
+            guard removalPassCount < maximumPassCount else { return (nil, removalPassCount) }
+            remainingText = remainingText.replacing(scalarDirectiveTagPattern, with: "")
+            removalPassCount += 1
+        }
+        return (remainingText, removalPassCount)
+    }
+
+    private static var directiveTagPattern: Regex<Substring> {
+        /\[(?:job|point|next):(?:\\[^\n]|[^\]\n\\])*\]?/.ignoresCase()
+    }
+
+    private static var scalarDirectiveTagPattern: Regex<Substring> {
+        directiveTagPattern.matchingSemantics(.unicodeScalar)
     }
 
     static func stateDescription(_ lifecycleState: JobLifecycleState) -> String {

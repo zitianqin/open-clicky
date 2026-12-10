@@ -1557,15 +1557,11 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// A chat turn's context: the jobs block, then the abilities block, each
-    /// only when there is one. Never remembered by either harness
-    /// (`AgentConversationMemory` keeps only `userText`), so each turn
-    /// carries only what is true now.
+    /// A chat turn's context, in the one order `ChatTurnContext` keeps (no
+    /// screen context block yet). Never remembered by either harness, so each
+    /// turn carries only what is true now.
     private static func turnContext(jobRecallBlock: JobRecallBlock?, jobAbilitiesBlock: JobAbilitiesBlock?) -> String? {
-        let contextBlocks = [jobRecallBlock?.promptText, jobAbilitiesBlock?.promptText]
-            .compactMap { $0 }
-            .filter { !$0.isEmpty }
-        return contextBlocks.isEmpty ? nil : contextBlocks.joined(separator: "\n\n")
+        ChatTurnContext.text(screenContextBlock: nil, jobRecallBlock: jobRecallBlock?.promptText, jobAbilitiesBlock: jobAbilitiesBlock?.promptText)
     }
 
     /// Labels each screenshot with its pixel dimensions so the agent's
@@ -1573,7 +1569,7 @@ final class CompanionManager: ObservableObject {
     /// screenshot pixels to display points happens here, not in the agent.
     private static func makeAgentTurnImage(from screenCapture: CompanionScreenCapture) -> AgentTurnImage {
         AgentTurnImage(
-            label: screenCapture.label + " (image dimensions: \(screenCapture.screenshotWidthInPixels)x\(screenCapture.screenshotHeightInPixels) pixels)",
+            label: screenCapture.label + " (image dimensions: \(screenCapture.coordinateMapping.screenshotWidthInPixels)x\(screenCapture.coordinateMapping.screenshotHeightInPixels) pixels)",
             base64EncodedJPEG: screenCapture.imageData.base64EncodedString()
         )
     }
@@ -1600,10 +1596,10 @@ final class CompanionManager: ObservableObject {
         if voiceState == .processing {
             voiceState = .idle
         }
-        detectedElementScreenLocation = targetScreenCapture.globalAppKitLocation(
+        detectedElementScreenLocation = targetScreenCapture.coordinateMapping.globalAppKitLocation(
             forScreenshotPixel: pointCoordinate
         )
-        detectedElementDisplayFrame = targetScreenCapture.displayFrame
+        detectedElementDisplayFrame = targetScreenCapture.coordinateMapping.displayFrame
         print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(pointTarget.elementLabel ?? "element")\"")
     }
 
@@ -1926,10 +1922,10 @@ final class CompanionManager: ObservableObject {
             // Set custom bubble text so the pointing animation uses the
             // agent's comment instead of a random phrase
             detectedElementBubbleText = demoCommentText
-            detectedElementScreenLocation = cursorScreenCapture.globalAppKitLocation(
+            detectedElementScreenLocation = cursorScreenCapture.coordinateMapping.globalAppKitLocation(
                 forScreenshotPixel: CGPoint(x: pointTarget.pixelX, y: pointTarget.pixelY)
             )
-            detectedElementDisplayFrame = cursorScreenCapture.displayFrame
+            detectedElementDisplayFrame = cursorScreenCapture.coordinateMapping.displayFrame
             print("🎯 Onboarding demo: pointing at \"\(pointTarget.elementLabel ?? "element")\" — \"\(demoCommentText)\"")
             return true
         } catch {
