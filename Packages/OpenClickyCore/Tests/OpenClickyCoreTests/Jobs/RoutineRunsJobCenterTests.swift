@@ -90,7 +90,12 @@ struct RoutineRunsJobCenterTests {
 
     // An enabled routine every hour, created now; its third occurrence is due at the
     // returned date (planning passes its own `now`, so real time doesn't matter).
-    private func makeHourlyRoutine(on jobCenter: JobCenter, activation: RoutineActivation = .enabled) async throws -> (RoutineRecord, thirdOccurrence: Date) {
+    private func makeHourlyRoutine(
+        on jobCenter: JobCenter,
+        activation: RoutineActivation = .enabled,
+        autonomyLevel: JobAutonomyLevel = .denyAndCarryOn,
+        spendLimitPerTurnUSD: JobSpendLimit? = nil
+    ) async throws -> (RoutineRecord, thirdOccurrence: Date) {
         // Waits for launch recovery, which loads the routines; the store refuses changes before.
         _ = try await jobCenter.makeRecallBlock(newJobAutonomyLevel: .denyAndCarryOn)
         let hourInterval = try #require(RoutineHourInterval(hours: 1))
@@ -98,7 +103,8 @@ struct RoutineRunsJobCenterTests {
             title: "Inbox sweep",
             brief: "Sort the inbox folder.",
             schedule: .everyHours(hourInterval),
-            autonomyLevel: .denyAndCarryOn,
+            autonomyLevel: autonomyLevel,
+            spendLimitPerTurnUSD: spendLimitPerTurnUSD,
             activation: activation
         ), at: .now)
         let routineRecord = try #require(createdRoutineRecord)
@@ -151,6 +157,31 @@ struct RoutineRunsJobCenterTests {
         #expect(run.routineRun == JobRoutineRun(routineID: routineRecord.id, occurrence: occurrence))
         // Spent twice: by the run's record and, forward only, on the routine.
         #expect(await harness.jobCenter.routineStore.routine(for: routineRecord.id)?.consumedThrough == occurrence)
+        await harness.jobCenter.shutDown()
+    }
+
+    // Search without asking is for routine runs only: a routine's run gets it, with the
+    // routine's spend limit snapshotted onto the run, while a chat job asked for at that
+    // level is refused at creation and leaves no record or folder behind.
+    @Test(.timeLimit(.minutes(1)))
+    func searchWithoutAskingIsOnlyForRoutineRuns() async throws {
+        let harness = Harness.make()
+        defer { harness.remove() }
+        await harness.jobCenter.start()
+        let spendLimit = try #require(JobSpendLimit(maximumUSD: 2))
+        let (routineRecord, occurrence) = try await makeHourlyRoutine(on: harness.jobCenter, autonomyLevel: .searchWithoutAsking, spendLimitPerTurnUSD: spendLimit)
+        #expect(routineRecord.spendLimitPerTurnUSD == spendLimit)
+
+        _ = await harness.jobCenter.runDueRoutines(at: occurrence, calendar: .current, conditions: awakeAndOnline, modelIdentifier: "", skillsForNewRuns: [])
+        let run = try #require(await harness.routineRuns(of: routineRecord.id).first)
+        #expect(run.autonomyLevel == .searchWithoutAsking)
+        #expect(run.routineRun?.spendLimit == spendLimit)
+
+        let jobCountBeforeChatJob = await harness.jobCenter.store.recordsMostRecentFirst().count
+        let chatJobOutcome = await harness.jobCenter.handle(.success(.start(title: "Headlines", brief: "Find today's headlines.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .searchWithoutAsking, skillsForNewJob: [])
+        #expect(chatJobOutcome == .refused(.autonomyLevelOnlyForRoutines(.searchWithoutAsking)))
+        #expect(await harness.jobCenter.store.recordsMostRecentFirst().count == jobCountBeforeChatJob)
+        #expect(JobAutonomyLevel.levelsForChatJobs == [.askEachTime, .denyAndCarryOn])
         await harness.jobCenter.shutDown()
     }
 
@@ -304,7 +335,7 @@ struct RoutineRunsJobCenterTests {
 
         let runNow = Task { await jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "", skillsForNewRun: []) }
         await startGate.waitUntilEntered()
-        try await jobCenter.routineStore.apply(.edit(routineRecord.id, title: routineRecord.title, brief: "Sort the outbox folder instead.", schedule: routineRecord.schedule, autonomyLevel: routineRecord.autonomyLevel), at: .now)
+        try await jobCenter.routineStore.apply(.edit(routineRecord.id, title: routineRecord.title, brief: "Sort the outbox folder instead.", schedule: routineRecord.schedule, autonomyLevel: routineRecord.autonomyLevel, spendLimitPerTurnUSD: routineRecord.spendLimitPerTurnUSD), at: .now)
         await startGate.open()
 
         #expect(await runNow.value == .refused(.routineChangedWhileStarting))

@@ -198,12 +198,12 @@ struct ClaudeJobSessionTests {
         #expect(answerLine == expectedAnswer)
     }
 
-    // Under deny and carry on the CLI has no approval surface. A request that arrives
-    // anyway is denied at once, never asked (the job never needs the user), and kept as
-    // refused; the turn's result then lists every refusal of the turn.
-    @Test(.timeLimit(.minutes(1)))
-    func strayApprovalRequestUnderDenyAndCarryOnIsDeniedAtOnce() async throws {
-        let harness = try await Harness.make(autonomyLevel: .denyAndCarryOn)
+    // Under deny and carry on and search without asking the CLI has no approval surface.
+    // A request that arrives anyway is denied at once, never asked (the job never needs
+    // the user), and kept as refused; the turn's result then lists every refusal of the turn.
+    @Test(.timeLimit(.minutes(1)), arguments: [JobAutonomyLevel.denyAndCarryOn, .searchWithoutAsking])
+    func strayApprovalRequestWithoutAnApprovalSurfaceIsDeniedAtOnce(autonomyLevel: JobAutonomyLevel) async throws {
+        let harness = try await Harness.make(autonomyLevel: autonomyLevel)
         defer { harness.remove() }
         let workingDirectoryPath = harness.reportedWorkingDirectoryPath
         let refusedFilePath = "\(workingDirectoryPath)/output/hello.txt"
@@ -373,6 +373,97 @@ struct ClaudeJobSessionTests {
         }
         #expect(detail.contains("WebFetch"))
         #expect(detail.contains("WebSearch"))
+    }
+
+    // Fail closed: a search-without-asking job is launched without WebFetch, so a session
+    // that has it anyway is stopped before it acts; and WebSearch is the one tool it may
+    // use unasked, so a session without it isn't the one that grant was vetted for.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        (["WebFetch"], [], "WebFetch"),
+        ([], ["WebSearch"], "WebSearch"),
+    ])
+    func searchWithoutAskingSessionWithOtherWebToolsStopsTheJob(addedToolNames: [String], removedToolNames: [String], expectedDetail: String) async throws {
+        let harness = try await Harness.make(autonomyLevel: .searchWithoutAsking)
+        defer { harness.remove() }
+        let reportedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: .searchWithoutAsking).map(\.rawValue)
+            .filter { !removedToolNames.contains($0) } + addedToolNames
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization(toolNames: reportedToolNames)),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        guard case .couldNotStart(let detail)? = try await harness.finalRecord().failureReason else {
+            Issue.record("Expected the job to fail its lockdown check")
+            return
+        }
+        #expect(detail.contains(expectedDetail))
+    }
+
+    // The recorded search-without-asking turn (FINDINGS §28), replayed through the real
+    // session: init passes the lockdown check, WebSearch runs with nothing asked or
+    // answered, and the job completes with nothing refused.
+    @Test(.timeLimit(.minutes(1)))
+    func recordedSearchWithoutAskingTurnSearchesUnasked() async throws {
+        let harness = try await Harness.make(autonomyLevel: .searchWithoutAsking)
+        defer { harness.remove() }
+        let fixtureSessionID = "00000000-0000-4000-8000-000000000001"
+        let fixtureWorkingDirectoryPath = "/private/tmp/openclicky-fixture/job"
+        let recordedLines = try FixtureTranscript.load("Jobs/claude-job-search-without-asking.transcript").compactMap { entry -> String? in
+            guard case .received(let line) = entry else { return nil }
+            return line
+                .replacingOccurrences(of: fixtureSessionID, with: FakeClaudeJobCLI.sessionIDPlaceholder)
+                .replacingOccurrences(of: fixtureWorkingDirectoryPath, with: FakeClaudeJobCLI.workingDirectoryPlaceholder)
+        }
+        #expect(recordedLines.contains { $0.contains(#""name":"WebSearch""#) })
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: (recordedLines.map(FakeClaudeJobCLI.emit) + [FakeClaudeJobCLI.logStandardInputUntilClosed]).joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (collector, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        #expect(try fakeCLI.loggedArgument(after: "--allowedTools") == "WebSearch")
+        // Only the turn was sent: no approval was asked for, so none was answered.
+        #expect(try fakeCLI.loggedLines(at: fakeCLI.standardInputLogURL).count == 1)
+        let updates = await collector.updates
+        #expect(!updates.contains(where: Self.isLifecycleState { if case .needsYou = $0 { true } else { false } }))
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
+        #expect(finalRecord.latestTurnRefusals == JobTurnRefusals(refusedActions: []))
+        #expect(finalRecord.latestFinalMessage?.outputFiles == ["output/search.txt"])
+    }
+
+    // A routine run stopped at its spend limit fails with its own resumable reason, which
+    // the card and the spoken line read. The result line is R2's (FINDINGS §29).
+    @Test(.timeLimit(.minutes(1)))
+    func spendLimitStopFailsTheTurnAsReachedSpendLimit() async throws {
+        let harness = try await Harness.make(autonomyLevel: .searchWithoutAsking)
+        defer { harness.remove() }
+        let budgetStopResult = #"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"terminal_reason":"budget_exhausted","errors":["Reached maximum budget ($0.0001)"],"permission_denials":[],"model_usage_since_last_result":{"claude-haiku-5-5":{"inputTokens":2,"outputTokens":234,"cacheReadInputTokens":9236,"cacheCreationInputTokens":743,"costUSD":0.00035816}}}"#
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization()),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
+            FakeClaudeJobCLI.emit(budgetStopResult),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+            "exit 1",
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        let finalRecord = try await harness.finalRecord()
+        #expect(finalRecord.lifecycleState == .finished(outcome: .failed(reason: .reachedSpendLimit)))
+        #expect(JobOutcome.failed(reason: .reachedSpendLimit).isResumable)
+        #expect(finalRecord.usage?.estimatedCostUSD == Decimal(string: "0.00035816"))
+        #expect(JobAnnouncement.spokenShortReason(for: .reachedSpendLimit) == "it reached its spending limit")
+        #expect(JobFailureReason.reachedSpendLimit.description.contains("slightly over"))
     }
 
     // The jobs store must never be inside a folder the CLI can write (`JobStore`).

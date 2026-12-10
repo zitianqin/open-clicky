@@ -20,6 +20,7 @@ struct ClaudeJobStreamEventsTests {
         "claude-job-glob-grep-outside-refused.transcript",
         "claude-job-interrupt-at-init-then-resume.transcript",
         "claude-job-interrupt-before-init.transcript",
+        "claude-job-search-without-asking.transcript",
         "claude-job-task-ids-across-resume.transcript",
         "claude-job-unknown-model-then-resume.transcript",
         "claude-job-webfetch-file-url.transcript",
@@ -183,6 +184,28 @@ struct ClaudeJobStreamEventsTests {
             JobRefusedAction(toolName: "WebSearch", target: .unspecified),
         ])
         #expect(try turnResult.decodeFinalMessage()?.outputFiles == ["output/notes.txt"])
+    }
+
+    // Recorded with the search-without-asking argv (FINDINGS §28): init lists WebSearch and
+    // no WebFetch, the search ran with no control request (accepted by the
+    // `--allowedTools` rule), and nothing was denied.
+    @Test func searchWithoutAskingRunsTheSearchUnasked() throws {
+        let fixtureFileName = "claude-job-search-without-asking.transcript"
+        let events = try receivedEvents(in: fixtureFileName)
+        #expect(!events.contains { if case .controlRequest = $0 { true } else { false } })
+        let initialization = try #require(events.compactMap { event -> ClaudeJobSystemInitialization? in
+            if case .systemInitialization(let systemInitialization) = event { systemInitialization } else { nil }
+        }.first)
+        #expect(Set(initialization.toolNames) == Set(ClaudeJobToolName.toolsExpectedAtInitialization(for: .searchWithoutAsking).map(\.rawValue)))
+        #expect(!initialization.toolNames.contains("WebFetch"))
+        #expect(try entries(in: fixtureFileName).contains { entry in
+            guard case .received(let line) = entry else { return false }
+            return line.contains(#""permission_decision":{"decision":"accept","source":"config","reason_type":"rule"}"#)
+        })
+
+        let turnResult = try #require(turnResults(in: fixtureFileName).first)
+        #expect(!turnResult.turnResult.isError)
+        #expect(turnResult.refusedToolUses.isEmpty)
     }
 
     // Glob and Grep refused outside the folder show the path they tried.

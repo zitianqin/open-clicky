@@ -196,4 +196,74 @@ struct ClaudeJobLaunchArgumentsTests {
         let arguments = ClaudeJobLaunchArguments.arguments(for: denyingJobRecord, sessionChoice: .startNewSession(sessionID: recordedSessionID))
         #expect(arguments == expectedArguments)
     }
+
+    // MARK: Search without asking
+
+    private func record(at autonomyLevel: JobAutonomyLevel, routineRun: JobRoutineRun? = nil) -> JobRecord {
+        JobRecord(id: jobRecord.id, title: jobRecord.title, brief: jobRecord.brief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: autonomyLevel, createdAt: jobRecord.createdAt, routineRun: routineRun)
+    }
+
+    // Each level's tools and approval flags. Search without asking adds only WebSearch to
+    // deny and carry on's tools, pre-allows only it, and has no approval surface.
+    @Test func eachLevelNamesItsToolsAndApprovalFlags() {
+        let argumentsByLevel = Dictionary(uniqueKeysWithValues: JobAutonomyLevel.allCases.map { autonomyLevel in
+            (autonomyLevel, ClaudeJobLaunchArguments.arguments(for: record(at: autonomyLevel), sessionChoice: .startNewSession(sessionID: "s")))
+        })
+        let askingArguments = argumentsByLevel[.askEachTime] ?? []
+        let denyingArguments = argumentsByLevel[.denyAndCarryOn] ?? []
+        let searchingArguments = argumentsByLevel[.searchWithoutAsking] ?? []
+
+        #expect(value(of: "--tools", in: askingArguments) == "Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,TaskCreate,TaskUpdate,TaskList")
+        #expect(value(of: "--tools", in: denyingArguments) == "Read,Write,Edit,Glob,Grep,TaskCreate,TaskUpdate,TaskList")
+        #expect(value(of: "--tools", in: searchingArguments) == "Read,Write,Edit,Glob,Grep,WebSearch,TaskCreate,TaskUpdate,TaskList")
+
+        #expect(value(of: "--allowedTools", in: searchingArguments) == "WebSearch")
+        #expect(value(of: "--permission-prompts", in: searchingArguments) == "none")
+        #expect(!searchingArguments.contains("--permission-prompt-tool"))
+        #expect(!askingArguments.contains("--allowedTools"))
+        #expect(!denyingArguments.contains("--allowedTools"))
+        for arguments in argumentsByLevel.values {
+            #expect(value(of: "--permission-mode", in: arguments) == "acceptEdits")
+            #expect(!arguments.contains { $0.localizedCaseInsensitiveContains("bypass") || $0.localizedCaseInsensitiveContains("dangerously") })
+        }
+    }
+
+    // The search fixture (FINDINGS §28) was recorded with exactly today's command line for
+    // a search-without-asking job, apart from the executable's path.
+    @Test func searchWithoutAskingArgumentsAreTheRecordedOnes() throws {
+        let recordedArgumentsData = try Data(contentsOf: FixtureTranscript.fixtureURL("Jobs/claude-job-search-without-asking.argv.json"))
+        let recordedArguments = try JSONDecoder().decode([String].self, from: recordedArgumentsData)
+        let recordedSessionID = try #require(value(of: "--session-id", in: recordedArguments))
+        let arguments = ClaudeJobLaunchArguments.arguments(for: record(at: .searchWithoutAsking), sessionChoice: .startNewSession(sessionID: recordedSessionID))
+        #expect(arguments == Array(recordedArguments.dropFirst()))
+    }
+
+    // Only a routine run with a limit passes `--max-budget-usd`, with "." whatever the
+    // locale; the user's own jobs and runs without a limit never do.
+    @Test func spendLimitIsPassedOnlyForRoutineRunsThatHaveOne() throws {
+        let maximumUSD = try #require(Decimal(string: "0.75", locale: Locale(identifier: "en_US_POSIX")))
+        let spendLimit = try #require(JobSpendLimit(maximumUSD: maximumUSD))
+        let routineID = RoutineID(uuid: UUID())
+        let limitedRunArguments = ClaudeJobLaunchArguments.arguments(
+            for: record(at: .searchWithoutAsking, routineRun: JobRoutineRun(routineID: routineID, occurrence: nil, spendLimit: spendLimit)),
+            sessionChoice: .resumeEstablishedSession(sessionID: "s")
+        )
+        #expect(value(of: "--max-budget-usd", in: limitedRunArguments) == "0.75")
+
+        let unlimitedRunArguments = ClaudeJobLaunchArguments.arguments(for: record(at: .searchWithoutAsking, routineRun: JobRoutineRun(routineID: routineID, occurrence: nil)), sessionChoice: .startNewSession(sessionID: "s"))
+        let ownJobArguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"))
+        #expect(!unlimitedRunArguments.contains("--max-budget-usd"))
+        #expect(!ownJobArguments.contains("--max-budget-usd"))
+    }
+
+    // A limit of zero or less would stop every run at its first request, so it can't be
+    // made, and a routines file or job record holding one doesn't decode.
+    @Test func spendLimitMustBeMoreThanZero() {
+        #expect(JobSpendLimit(maximumUSD: 0) == nil)
+        #expect(JobSpendLimit(maximumUSD: -1) == nil)
+        #expect(JobSpendLimit(maximumUSD: .nan) == nil)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(JobSpendLimit.self, from: Data("0".utf8)) }
+        let decodedSpendLimit = try? JSONDecoder().decode(JobSpendLimit.self, from: Data("1.5".utf8))
+        #expect(decodedSpendLimit?.maximumUSD == Decimal(string: "1.5", locale: Locale(identifier: "en_US_POSIX")))
+    }
 }

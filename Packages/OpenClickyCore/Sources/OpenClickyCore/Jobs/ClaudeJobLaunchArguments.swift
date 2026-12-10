@@ -26,7 +26,8 @@ enum ClaudeJobToolName: String, CaseIterable, Sendable {
     case grep = "Grep"
     // Research. Every call asks the user first (FINDINGS §10). WebFetch would be an
     // exfiltration path next to a shell, which is why there is no Bash (plan revision 6).
-    // Left out under `denyAndCarryOn` (see `requestedTools(for:)`).
+    // Left out under `denyAndCarryOn`; only WebSearch, pre-allowed, under
+    // `searchWithoutAsking` (see `requestedTools(for:)`).
     case webFetch = "WebFetch"
     case webSearch = "WebSearch"
     // The plan the card shows.
@@ -47,13 +48,33 @@ enum ClaudeJobToolName: String, CaseIterable, Sendable {
     // - denyAndCarryOn: without the tools that ask, so the job can't reach the web even
     //   if the CLI stopped honouring `--permission-prompts none` (which would otherwise
     //   be the only thing between a web call and the network).
+    // - searchWithoutAsking: as denyAndCarryOn plus WebSearch, which is pre-allowed
+    //   (`preAllowedTools(for:)`). WebFetch stays out: with it, a page could have the job
+    //   put its folder's contents in an address; with search alone, the only thing that
+    //   leaves the Mac is the queries (FINDINGS §28).
     static func requestedTools(for autonomyLevel: JobAutonomyLevel) -> [ClaudeJobToolName] {
         let requestableTools = allCases.filter { $0 != .structuredOutput }
+        let toolsThatNeverAsk = requestableTools.filter { !toolsThatAskOnEveryCall.contains($0) }
         switch autonomyLevel {
         case .askEachTime:
             return requestableTools
         case .denyAndCarryOn:
-            return requestableTools.filter { !toolsThatAskOnEveryCall.contains($0) }
+            return toolsThatNeverAsk
+        case .searchWithoutAsking:
+            // In `allCases` order, so the list reads the same as the other levels'.
+            return requestableTools.filter { toolsThatNeverAsk.contains($0) || preAllowedTools(for: autonomyLevel).contains($0) }
+        }
+    }
+
+    // The tools that run without asking at `autonomyLevel` although they would otherwise
+    // ask, passed as `--allowedTools`. Only `searchWithoutAsking` has any: the one
+    // job-wide approval grant (AGENTS.md invariants). Each must also be requested.
+    static func preAllowedTools(for autonomyLevel: JobAutonomyLevel) -> [ClaudeJobToolName] {
+        switch autonomyLevel {
+        case .askEachTime, .denyAndCarryOn:
+            return []
+        case .searchWithoutAsking:
+            return [.webSearch]
         }
     }
 
@@ -109,9 +130,10 @@ enum ClaudeJobLaunchError: Error, Hashable, Sendable, CustomStringConvertible {
 enum ClaudeJobLaunchArguments {
     // In-folder edits run without asking; `--restricted` refuses anything outside the
     // folder outright (FINDINGS §2). What is left (WebFetch, WebSearch) needs an answer on
-    // every call: nothing is pre-allowed, and no answer covers a later call. The same for
-    // every autonomy level, so no level runs with more allowed by itself than another;
-    // `system/init` must report it (`ClaudeJobSession`'s lockdown check).
+    // every call, and no answer covers a later call; only `searchWithoutAsking`
+    // pre-allows one tool (`ClaudeJobToolName.preAllowedTools(for:)`). The mode is the
+    // same for every autonomy level; `system/init` must report it (`ClaudeJobSession`'s
+    // lockdown check).
     static let permissionMode = "acceptEdits"
 
     // How the requests `permissionMode` leaves are answered, per autonomy level. These
@@ -125,13 +147,30 @@ enum ClaudeJobLaunchArguments {
     //   (FINDINGS §3, §13). No stdio permission tool, so nothing reaches the host. Kept
     //   although the tools that ask are left out too: a second wall if a future CLI adds
     //   a tool that asks.
+    // - searchWithoutAsking: `--allowedTools WebSearch`, so searches run unasked, then
+    //   the same `--permission-prompts none` as denyAndCarryOn for anything else. Never
+    //   stdio: nobody watches a routine run, so a request would leave it waiting on the
+    //   user. Measured: WebSearch ran with no control request and no denial (FINDINGS §28).
     static func permissionPromptArguments(for autonomyLevel: JobAutonomyLevel) -> [String] {
+        let preAllowedToolNames = ClaudeJobToolName.preAllowedTools(for: autonomyLevel).map(\.rawValue)
+        let preAllowedToolArguments = preAllowedToolNames.isEmpty ? [] : ["--allowedTools", preAllowedToolNames.joined(separator: ",")]
         switch autonomyLevel {
         case .askEachTime:
             return ["--permission-prompt-tool", "stdio"]
-        case .denyAndCarryOn:
-            return ["--permission-prompts", "none"]
+        case .denyAndCarryOn, .searchWithoutAsking:
+            return preAllowedToolArguments + ["--permission-prompts", "none"]
         }
+    }
+
+    // `--max-budget-usd` for a routine run that has a spend limit, else nothing. The CLI
+    // checks it after each request to the model, so a turn can go over by one request,
+    // and ends the turn with `ClaudeJobTurnResult.spendLimitReachedSubtype` (FINDINGS §29).
+    // Passed on every turn of the run's job, and each turn is its own process with a
+    // fresh budget (measured: a `--resume` isn't charged for the session's earlier turns,
+    // FINDINGS §29), so the limit is per turn.
+    static func spendLimitArguments(for jobRecord: JobRecord) -> [String] {
+        guard let spendLimit = jobRecord.routineRun?.spendLimit else { return [] }
+        return ["--max-budget-usd", spendLimit.commandLineValue]
     }
 
     // The only variables passed on. USER is needed for the keychain lookup, or the CLI
@@ -158,7 +197,7 @@ enum ClaudeJobLaunchArguments {
             // Passed again on every turn: it holds every turn and after a resume (FINDINGS §5).
             "--json-schema", finalMessageSchemaJSON,
             "--append-system-prompt", jobInstructions(attachedSkills: jobRecord.attachedSkills),
-        ] + sessionArguments + modelArguments
+        ] + sessionArguments + modelArguments + spendLimitArguments(for: jobRecord)
     }
 
     // The job's environment: the allowlisted variables from the environment the CLI was

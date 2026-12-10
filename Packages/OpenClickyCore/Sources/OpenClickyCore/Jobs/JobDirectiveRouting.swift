@@ -50,6 +50,16 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
     // OpenClicky stopped while the job's agent was starting, so another copy may still
     // be working on its session. Only the user, from the card, can resume it.
     case jobNeedsUserConfirmationToResume(JobShortID)
+    // A chat job was asked for at a level only routine runs may have
+    // (`JobAutonomyLevel.isRoutineOnly`).
+    case autonomyLevelOnlyForRoutines(JobAutonomyLevel)
+    // The job runs at a level only a routine may set (`JobAutonomyLevel.isRoutineOnly`),
+    // whose searches run unasked: work the chat sends it would get searches the user never
+    // approved, and a page could inject that work through the chat. Its card's Resume still works.
+    case jobTakesNoWorkFromChat(JobShortID)
+    // The job stopped at its routine's spend limit; spending more is the user's call,
+    // from the card's Resume, never the chat's.
+    case jobReachedSpendLimit(JobShortID)
     // The store or the job's folder refused the change.
     case couldNotStartJob(detail: String)
     case couldNotChangeJob(JobShortID, detail: String)
@@ -82,7 +92,11 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
             return "That job can't be continued."
         case .jobNeedsUserConfirmationToResume:
             return "That job needs you to resume it from its card first."
-        case .couldNotStartJob:
+        case .jobTakesNoWorkFromChat:
+            return "That's a routine's run, so I can't add work to it."
+        case .jobReachedSpendLimit:
+            return "That job reached its spending limit. Resume it from its card to let it spend more."
+        case .couldNotStartJob, .autonomyLevelOnlyForRoutines:
             return "I couldn't start that job."
         case .couldNotChangeJob:
             return "I couldn't change that job."
@@ -109,6 +123,12 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
             return "Job \(jobShortID) can't be resumed"
         case .jobNeedsUserConfirmationToResume(let jobShortID):
             return "Job \(jobShortID) needs the user's confirmation to resume"
+        case .jobTakesNoWorkFromChat(let jobShortID):
+            return "Job \(jobShortID) runs at a routine-only level and takes no follow-ups from chat"
+        case .jobReachedSpendLimit(let jobShortID):
+            return "Job \(jobShortID) reached its spend limit"
+        case .autonomyLevelOnlyForRoutines(let autonomyLevel):
+            return "Autonomy level \(autonomyLevel.rawValue) is only for routine runs"
         case .couldNotStartJob(let detail):
             return "Couldn't start the job: \(detail)"
         case .couldNotChangeJob(let jobShortID, let detail):
@@ -171,6 +191,10 @@ enum JobDirectiveRouting {
 
     private static func routeFollowUp(_ followUpText: String, to jobRecord: JobRecord) -> JobDirectiveRoute {
         let jobShortID = jobRecord.id.shortID
+        // In any state: even a queued job's turn would carry the text.
+        if jobRecord.autonomyLevel.isRoutineOnly {
+            return .refuse(.jobTakesNoWorkFromChat(jobShortID))
+        }
         switch jobRecord.lifecycleState {
         // Not started yet: the text joins the turn waiting for its slot.
         case .queued:
@@ -180,6 +204,9 @@ enum JobDirectiveRouting {
         case .finished(let outcome):
             guard outcome.isResumable else {
                 return .refuse(.jobCannotBeResumed(jobShortID))
+            }
+            if case .failed(reason: .reachedSpendLimit) = outcome {
+                return .refuse(.jobReachedSpendLimit(jobShortID))
             }
             // Never by voice: the user must see the warning on the card.
             if case .interrupted(let interruptionReason) = outcome, interruptionReason.requiresUserConfirmationBeforeResume {

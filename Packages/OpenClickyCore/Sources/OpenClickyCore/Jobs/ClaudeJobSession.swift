@@ -53,8 +53,9 @@ public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConver
 //
 // Calling `run()` is the slot grant: the app's job center calls it once a running-job
 // slot is free, on a queued job. Under `askEachTime`, approvals put the job in needsYou
-// until the app calls `answerApproval`; under `denyAndCarryOn` the CLI has no approval
-// surface and refuses them itself, and a request that arrives anyway is denied at once.
+// until the app calls `answerApproval`; under `denyAndCarryOn` and `searchWithoutAsking`
+// the CLI has no approval surface and refuses them itself (WebSearch, pre-allowed under
+// `searchWithoutAsking`, never asks), and a request that arrives anyway is denied at once.
 // Either way, what the turn was refused goes on the record (`latestTurnRefusals`). Cancel denies what is pending and interrupts the turn, then waits
 // for the turn's own terminal `result` (closing stdin would only let the turn finish).
 // Nothing here is timed: if the CLI ignores the interrupt, the user's Force stop ends
@@ -87,8 +88,9 @@ public actor ClaudeJobSession {
     static let cancelledApprovalDenialMessage = "The user cancelled this job."
     // The message a pending approval is denied with when OpenClicky quits.
     static let quittingApprovalDenialMessage = "OpenClicky is quitting; the job will continue later."
-    // The message a request is denied with under `denyAndCarryOn`, which has no approval
-    // surface; like the CLI's own denial, it tells the agent to carry on without it.
+    // The message a request is denied with under the levels without an approval surface
+    // (`denyAndCarryOn`, `searchWithoutAsking`); like the CLI's own denial, it tells the
+    // agent to carry on without it.
     static let autonomousApprovalDenialMessage = "OpenClicky denies anything that needs approval in this job. It was not done; don't retry it, and carry on with the parts of the job that don't need it."
     // The reply to a control request jobs don't model.
     static let unsupportedControlRequestMessage = "OpenClicky doesn't support this request in background jobs."
@@ -482,15 +484,19 @@ public actor ClaudeJobSession {
     // folder; or anything the lockdown flags keep out: MCP servers, skills Claude Code
     // loaded itself (a loaded skill's `allowed-tools` pre-approves tools, FINDINGS M2 §20),
     // slash commands, or folders beyond the job's. Missing tools are only reported, since
-    // the job can still work without them.
+    // the job can still work without them, except a pre-allowed one
+    // (`ClaudeJobToolName.preAllowedTools(for:)`): the grant was vetted for the tool
+    // `--tools` named, so a session without it isn't that session, and a routine run whose
+    // search is gone would only report stale or made-up results.
     // Plugins aren't checked: admin-managed plugins load even under `--safe-mode` (see
     // the lockdown notes in AGENTS.md), and their path isn't "builtin", so refusing any that isn't built in would fail every job on a
     // managed Mac. What a plugin could add that matters here (MCP servers, skills, slash
     // commands) shows in the fields that are checked; the `plugins` field must still be
     // present, like every field the check reads (`ClaudeJobSystemInitialization`).
-    // Both autonomy levels expect the same mode, and each its own tool set, so neither
-    // may start weaker: a `denyAndCarryOn` session that reports a web tool fails here.
-    // Init doesn't report how approvals are answered, so `denyAndCarryOn` is also held at
+    // Every autonomy level expects the same mode, and each its own tool set, so none may
+    // start weaker: a `denyAndCarryOn` session that reports a web tool, or a
+    // `searchWithoutAsking` one that reports WebFetch, fails here. Init doesn't report how
+    // approvals are answered, so both levels without an approval surface are also held at
     // run time: any approval request is denied unasked (`requestApproval`).
     private func checkLockdown(_ systemInitialization: ClaudeJobSystemInitialization) {
         let expectedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: autonomyLevel).map(\.rawValue)
@@ -517,6 +523,10 @@ public actor ClaudeJobSession {
         }
         if !systemInitialization.additionalDirectories.isEmpty {
             lockdownViolations.append("folders beyond the job's: \(systemInitialization.additionalDirectories.joined(separator: ", "))")
+        }
+        let missingPreAllowedToolNames = ClaudeJobToolName.preAllowedTools(for: autonomyLevel).map(\.rawValue).filter(missingToolNames.contains)
+        if !missingPreAllowedToolNames.isEmpty {
+            lockdownViolations.append("without the tools allowed to run unasked: \(missingPreAllowedToolNames.joined(separator: ", "))")
         }
         if let expectedSessionStart {
             let expectedSessionID = expectedSessionStart.sessionChoice.sessionID
@@ -557,10 +567,10 @@ public actor ClaudeJobSession {
 
     private func requestApproval(_ canUseToolRequest: ClaudeJobCanUseToolRequest) async {
         let approvalRequest = canUseToolRequest.approvalRequest
-        // Under `denyAndCarryOn` the CLI was started without an approval surface, so no
-        // request should arrive (FINDINGS §13). One that does anyway is never asked: it is
-        // denied at once (fail closed) and kept as refused; the turn's result lists it too
-        // and replaces the list.
+        // Under `denyAndCarryOn` and `searchWithoutAsking` the CLI was started without an
+        // approval surface, so no request should arrive (FINDINGS §13, §28). One that does
+        // anyway is never asked: it is denied at once (fail closed) and kept as refused;
+        // the turn's result lists it too and replaces the list.
         guard autonomyLevel == .askEachTime else {
             Self.logger.error("Claude Code asked for approval of \(approvalRequest.toolName, privacy: .public) in a job that denies requests; denying it")
             send(ClaudeJobControlResponseLine.deny(requestID: approvalRequest.requestID, message: Self.autonomousApprovalDenialMessage))
@@ -606,6 +616,11 @@ public actor ClaudeJobSession {
         if isEstablishedConversationLost {
             finalMessage = nil
             turnOutcome = .failed(reason: .agentConversationNotFound)
+        } else if turnResult.reportsSpendLimitReached {
+            // What the turn did before the stop stays done, the last request's tool calls
+            // included (FINDINGS §29).
+            finalMessage = nil
+            turnOutcome = .failed(reason: .reachedSpendLimit)
         } else if turnResult.turnResult.isError {
             finalMessage = nil
             let errorMessage = turnResult.turnResult.resultText

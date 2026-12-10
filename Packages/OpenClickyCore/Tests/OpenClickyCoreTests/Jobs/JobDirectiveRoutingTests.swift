@@ -5,8 +5,8 @@ import Testing
 struct JobDirectiveRoutingTests {
     private let eventDate = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func makeRecord(afterEvents events: [JobLifecycleEvent]) throws -> JobRecord {
-        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: eventDate)
+    private func makeRecord(afterEvents events: [JobLifecycleEvent], autonomyLevel: JobAutonomyLevel = .askEachTime, routineRun: JobRoutineRun? = nil) throws -> JobRecord {
+        var jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: autonomyLevel, createdAt: eventDate, routineRun: routineRun)
         for event in events {
             try jobRecord.applyLifecycleEvent(event, at: eventDate)
         }
@@ -44,6 +44,23 @@ struct JobDirectiveRoutingTests {
     @Test func followUpToAJobThatCantResumeIsRefused() throws {
         let missingFolderRecord = try makeRecord(afterEvents: Self.running + [.turnFinished(.failed(reason: .workspaceFolderMissing(path: "/gone")))])
         #expect(route(.continueJob(missingFolderRecord.id.shortID, followUpText: "More."), jobRecords: [missingFolderRecord]) == .refuse(.jobCannotBeResumed(missingFolderRecord.id.shortID)))
+    }
+
+    // A search-only routine run takes no work from chat in any state, so neither the chat
+    // agent nor a page injecting into it can get searches the user never approved.
+    @Test func followUpToASearchOnlyRoutineRunIsRefusedInAnyState() throws {
+        let routineRun = JobRoutineRun(routineID: RoutineID(uuid: UUID()), occurrence: nil)
+        for events in [[], Self.completed] as [[JobLifecycleEvent]] {
+            let searchingRecord = try makeRecord(afterEvents: events, autonomyLevel: .searchWithoutAsking, routineRun: routineRun)
+            #expect(route(.continueJob(searchingRecord.id.shortID, followUpText: "Also search for this."), jobRecords: [searchingRecord]) == .refuse(.jobTakesNoWorkFromChat(searchingRecord.id.shortID)))
+        }
+    }
+
+    // Spending past the limit is the user's call, from the card, never the chat's.
+    @Test func followUpAfterTheSpendLimitIsRefused() throws {
+        let routineRun = JobRoutineRun(routineID: RoutineID(uuid: UUID()), occurrence: nil, spendLimit: JobSpendLimit(maximumUSD: 1))
+        let stoppedRecord = try makeRecord(afterEvents: Self.running + [.turnFinished(.failed(reason: .reachedSpendLimit))], autonomyLevel: .denyAndCarryOn, routineRun: routineRun)
+        #expect(route(.continueJob(stoppedRecord.id.shortID, followUpText: "Keep going."), jobRecords: [stoppedRecord]) == .refuse(.jobReachedSpendLimit(stoppedRecord.id.shortID)))
     }
 
     // An agent nobody tracked may still be on the session: only the card, after the

@@ -83,6 +83,19 @@ struct JobRecallBlockTests {
         #expect(recallBlock.promptText.contains(#""web":"denied""#))
     }
 
+    // A routine run under search without asking keeps that level for every turn, so it is
+    // marked search-only and the chat agent doesn't send it work that needs a page fetched.
+    // The newJobs line stays the chat's own level.
+    @Test func jobsCreatedUnderSearchWithoutAskingAreMarkedSearchOnly() throws {
+        let searchingJobRecord = try makeRecord(title: "Morning briefing", autonomyLevel: .searchWithoutAsking)
+        let recallBlock = try JobRecallBlock(jobRecordsMostRecentFirst: [searchingJobRecord], newJobAutonomyLevel: .askEachTime)
+
+        #expect(try quotedJobs(in: recallBlock).map(\.web) == [JobRecallBlock.searchOnlyJobWebAccess])
+        #expect(recallBlock.promptText.contains(#""web":"searchOnly""#))
+        #expect(try newJobWebAccess(in: recallBlock) == JobRecallBlock.askingNewJobWebAccess)
+        #expect(JobRecallBlock.newJobWebAccess(for: .searchWithoutAsking) == JobRecallBlock.searchingNewJobWebAccess)
+    }
+
     // Records keep details in full; only the recall block bounds them.
     @Test func onlyTheMostRecentJobsAndBoundedDetailsAreIncluded() throws {
         let fullDetails = String(repeating: "d", count: JobRecallBlock.maximumRecalledDetailsCharacterCount * 20)

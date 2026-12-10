@@ -126,6 +126,8 @@ public struct JobAnnouncement: Hashable, Sendable {
             return "the agent quit unexpectedly"
         case .agentConversationNotFound:
             return "the agent lost its conversation"
+        case .reachedSpendLimit:
+            return "it reached its spending limit"
         case .recordSaveFailed:
             return "OpenClicky couldn't save it"
         case .workspaceFolderMissing:
