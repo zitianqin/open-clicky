@@ -83,22 +83,40 @@ public struct JobRoutineRun: Codable, Hashable, Sendable {
     // brief interrupted before its answer and resumed is sent again, and that later try
     // replaces the interruption. Nil until a brief turn has finished.
     public internal(set) var briefTurnOutcome: JobOutcome?
-    // When that turn ended, set with `briefTurnOutcome`. With the job's `createdAt` it
-    // bounds the time the brief was being worked on, so the planner can tell a failure
-    // that spanned a system sleep (not counted, see `RoutineRunHistory`). Nil until a
-    // brief turn has finished, and in records saved before it existed.
-    public internal(set) var briefTurnFinishedAt: Date?
+    // Whether the Mac slept while the brief turn was being worked on (starting, running
+    // or waiting on the user), set by `JobStore.markRoutineBriefTurnsAsSpanningSleep`
+    // when the app sees it wake. A failure then counts as an interruption, not toward
+    // pausing: the Mac sleeping under a run isn't the routine's fault. Saved on the record,
+    // so the streak reads the same after a relaunch. Cleared when the brief is sent again.
+    public internal(set) var briefTurnSpannedSleep: Bool
 
     public init(routineID: RoutineID, occurrence: Date?) {
         self.routineID = routineID
         self.occurrence = occurrence
         briefTurnOutcome = nil
-        briefTurnFinishedAt = nil
+        briefTurnSpannedSleep = false
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case routineID
+        case occurrence
+        case briefTurnOutcome
+        case briefTurnSpannedSleep
+    }
+
+    // By hand only so a record saved before `briefTurnSpannedSleep` existed reads it as
+    // false (see `JobRecord.currentSchemaVersion`).
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        routineID = try container.decode(RoutineID.self, forKey: .routineID)
+        occurrence = try container.decodeIfPresent(Date.self, forKey: .occurrence)
+        briefTurnOutcome = try container.decodeIfPresent(JobOutcome.self, forKey: .briefTurnOutcome)
+        briefTurnSpannedSleep = try container.decodeIfPresent(Bool.self, forKey: .briefTurnSpannedSleep) ?? false
     }
 }
 
 // A change the user makes to the routines (Settings; S6 adds voice), carried out by
-// `RoutineStore.apply(_:at:)` through `JobCenter.changeRoutines`.
+// `RoutineStore.apply(_:at:)` on `JobCenter.routineStore`.
 public enum RoutineChange: Hashable, Sendable {
     case create(title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, activation: RoutineActivation)
     case edit(RoutineID, title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel)
@@ -122,6 +140,15 @@ extension RoutineRecord {
         consumedThrough = changeDate
     }
 
+    // Whether a run started from `claimedRoutineRecord` is still the run this routine
+    // wants: not paused or turned off since, and the same brief, schedule and level.
+    func runsTheSameWork(as claimedRoutineRecord: RoutineRecord) -> Bool {
+        activation == claimedRoutineRecord.activation
+            && brief == claimedRoutineRecord.brief
+            && schedule == claimedRoutineRecord.schedule
+            && autonomyLevel == claimedRoutineRecord.autonomyLevel
+    }
+
     mutating func turnOn(at changeDate: Date) {
         activation = .enabled
         consumedThrough = changeDate
@@ -141,9 +168,11 @@ extension RoutineRecord {
         }
     }
 
-    // Carries out a planner pause, unless the user paused or turned it off meanwhile.
-    mutating func pauseAfterConsecutiveFailedRuns(count consecutiveFailedRunCount: Int) {
-        guard activation == .enabled else { return }
+    // Carries out a planner pause, unless the user paused it meanwhile or turned it back
+    // on since the plan read the streak (`failureStreakResetAt` moved): the failures the
+    // plan counted no longer count.
+    mutating func pauseAfterConsecutiveFailedRuns(count consecutiveFailedRunCount: Int, failureStreakResetAtWhenPlanned: Date) {
+        guard activation == .enabled, failureStreakResetAt == failureStreakResetAtWhenPlanned else { return }
         activation = .paused(reason: .afterConsecutiveFailedRuns(count: consecutiveFailedRunCount))
     }
 }

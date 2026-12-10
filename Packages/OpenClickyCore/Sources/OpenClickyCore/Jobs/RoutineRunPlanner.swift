@@ -2,20 +2,18 @@ import Foundation
 
 // What the app knows about the Mac that decides whether a due run may start now. The
 // app's scheduler (S4) keeps these from workspace notifications and its path monitor.
+// System sleeps reach the runs themselves instead (`JobCenter.noteSystemSlept`), so the
+// failure streak reads the same after a relaunch.
 public struct RoutineRunConditions: Hashable, Sendable {
     // False between `willSleep` and `didWake`: no run starts then, so a dark wake (Power
     // Nap) can't start one with nobody there and the lid shut.
     public var isSystemAwake: Bool
     // A run that starts offline fails at once; a due run waits for the network instead.
     public var isNetworkAvailable: Bool
-    // The system sleeps the app has seen. A run whose brief turn overlapped one and failed
-    // counts as interrupted, not toward pausing (`RoutineRunHistory`).
-    public var systemSleepPeriods: [DateInterval]
 
-    public init(isSystemAwake: Bool, isNetworkAvailable: Bool, systemSleepPeriods: [DateInterval]) {
+    public init(isSystemAwake: Bool, isNetworkAvailable: Bool) {
         self.isSystemAwake = isSystemAwake
         self.isNetworkAvailable = isNetworkAvailable
-        self.systemSleepPeriods = systemSleepPeriods
     }
 }
 
@@ -42,8 +40,10 @@ public enum RoutineRunAction: Hashable, Sendable {
     // Save `consumedThrough = through` (never moved back by this, except for
     // `clockMovedBack`, which moves it back to now).
     case consume(through: Date, because: RoutineOccurrenceConsumption)
-    // Its brief turns kept failing: switch it off for the user's attention.
-    case pause(consecutiveFailedRunCount: Int)
+    // Its brief turns kept failing: switch it off for the user's attention. Carries the
+    // `failureStreakResetAt` the streak was counted from, so a pause planned before the
+    // user turned the routine back on isn't saved after it.
+    case pause(consecutiveFailedRunCount: Int, failureStreakResetAt: Date)
 }
 
 public struct RoutineRunDecision: Hashable, Sendable {
@@ -122,13 +122,10 @@ public enum RoutineRunPlanner {
         guard routineRecord.activation == .enabled else {
             return decided(.none, deadline: nil)
         }
-        let consecutiveFailedRunCount = RoutineRunHistory.consecutiveFailedRunCount(
-            of: routineRecord,
-            in: jobRecords,
-            systemSleepPeriods: conditions.systemSleepPeriods
-        )
+        let consecutiveFailedRunCount = RoutineRunHistory.consecutiveFailedRunCount(of: routineRecord, in: jobRecords)
         if consecutiveFailedRunCount >= maximumConsecutiveFailedRunsBeforePausing {
-            return decided(.pause(consecutiveFailedRunCount: consecutiveFailedRunCount), deadline: nil)
+            let pause = RoutineRunAction.pause(consecutiveFailedRunCount: consecutiveFailedRunCount, failureStreakResetAt: routineRecord.failureStreakResetAt)
+            return decided(pause, deadline: nil)
         }
         if routineRecord.consumedThrough > now {
             let nextOccurrence = schedule.nextOccurrence(after: now, intervalAnchor: now, calendar: calendar)
@@ -241,6 +238,9 @@ public enum RoutineRunRefusal: Error, Hashable, Sendable, CustomStringConvertibl
     // The planner, re-run inside the center, no longer starts this occurrence: it ran
     // already, was spent, or the routine changed.
     case occurrenceNotDue(Date)
+    // The routine was paused, deleted, or its brief, schedule or level changed while the
+    // run was being started, so the run it was started for isn't the one now wanted.
+    case routineChangedWhileStarting
     case couldNotCreateJob(detail: String)
 
     public var description: String {
@@ -259,6 +259,8 @@ public enum RoutineRunRefusal: Error, Hashable, Sendable, CustomStringConvertibl
             return "A run of the routine is already starting"
         case .occurrenceNotDue(let occurrence):
             return "The run for \(occurrence) isn't due"
+        case .routineChangedWhileStarting:
+            return "The routine changed while its run was starting"
         case .couldNotCreateJob(let detail):
             return "The routine's run couldn't be created: \(detail)"
         }

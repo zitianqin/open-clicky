@@ -116,7 +116,8 @@ struct RoutineStoreTests {
         #expect(!FileManager.default.fileExists(atPath: routinesFileURL(in: storeFolderURL).path))
     }
 
-    // A change that can't be saved didn't happen: nothing in memory, nothing published.
+    // A change that can't be saved didn't happen (nothing in memory, no change published),
+    // and turns routines off: everything after it is refused.
     @Test func aChangeThatCantBeSavedChangesNothing() async throws {
         let storeFolderURL = makeTemporaryFolderURL()
         let (publishedChangeStream, publishedChangeContinuation) = AsyncStream.makeStream(of: RoutineStoreChange.self)
@@ -141,15 +142,27 @@ struct RoutineStoreTests {
             }
         }
         #expect(await store.routine(for: routine.id) == routine)
+        // Routines are now off until the next launch, even once the folder is writable.
         try FileManager.default.setAttributes([.posixPermissions: fullOwnerPermissions], ofItemAtPath: storeFolderURL.path)
-        try await store.delete(routine.id)
+        do {
+            try await store.delete(routine.id)
+            Issue.record("Changes after a failed save should be refused")
+        } catch {
+            #expect(error.isFailureOfTheRoutinesFile)
+        }
+        await #expect(throws: RoutineStoreError.self) { try await store.routinesToPlan() }
 
         var publishedChanges: [RoutineStoreChange] = []
         for await change in publishedChangeStream {
             publishedChanges.append(change)
-            if case .routineRemoved = change { break }
+            if case .routinesTurnedOff = change { break }
         }
-        #expect(publishedChanges == [.routinesLoaded([]), .routineChanged(routine), .routineRemoved(routine.id)])
+        #expect(publishedChanges.count == 3)
+        #expect(Array(publishedChanges.prefix(2)) == [.routinesLoaded([]), .routineChanged(routine)])
+        guard case .routinesTurnedOff(.saveFailed)? = publishedChanges.last else {
+            Issue.record("Expected routines turned off by the failed save, got \(publishedChanges)")
+            return
+        }
     }
 
     @Test func newRoutineIDsNeverShareAShortID() async throws {

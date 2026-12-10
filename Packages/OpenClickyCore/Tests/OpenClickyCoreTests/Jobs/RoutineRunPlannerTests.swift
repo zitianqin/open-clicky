@@ -6,7 +6,7 @@ import Testing
 // and when to plan again. Every case uses a fixed calendar and time zone.
 struct RoutineRunPlannerTests {
     private let routineID = RoutineID(uuid: UUID())
-    private let awakeAndOnline = RoutineRunConditions(isSystemAwake: true, isNetworkAvailable: true, systemSleepPeriods: [])
+    private let awakeAndOnline = RoutineRunConditions(isSystemAwake: true, isNetworkAvailable: true)
 
     private func calendar(timeZoneIdentifier: String) throws -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -53,7 +53,7 @@ struct RoutineRunPlannerTests {
 
     // A run of the routine for `occurrence`, created at `createdAt` and whose brief turn
     // ended at `finishedAt` (`createdAt` when not given).
-    private func run(occurrence: Date?, createdAt: Date, finishedAt: Date? = nil, ending: RunEnding) throws -> JobRecord {
+    private func run(occurrence: Date?, createdAt: Date, finishedAt: Date? = nil, spannedSleep: Bool = false, ending: RunEnding) throws -> JobRecord {
         var jobRecord = JobRecord(
             id: JobID(uuid: UUID()),
             title: "Briefing",
@@ -66,6 +66,9 @@ struct RoutineRunPlannerTests {
         )
         try jobRecord.applyLifecycleEvent(.slotGranted, at: createdAt)
         try jobRecord.applyLifecycleEvent(.sessionStarted, at: createdAt)
+        if spannedSleep {
+            jobRecord.markBriefTurnAsSpanningSleep()
+        }
         let endDate = finishedAt ?? createdAt
         switch ending {
         case .stillRunning:
@@ -185,8 +188,8 @@ struct RoutineRunPlannerTests {
         let briefing = routine(try dailyAtEight(), consumedThrough: try date("2026-12-09T09:00:00+11:00"))
         let todayAtEight = try date("2026-12-10T08:00:00+11:00")
         let windowEnd = try date("2026-12-10T20:00:00+11:00")
-        let asleep = RoutineRunConditions(isSystemAwake: false, isNetworkAvailable: true, systemSleepPeriods: [])
-        let offline = RoutineRunConditions(isSystemAwake: true, isNetworkAvailable: false, systemSleepPeriods: [])
+        let asleep = RoutineRunConditions(isSystemAwake: false, isNetworkAvailable: true)
+        let offline = RoutineRunConditions(isSystemAwake: true, isNetworkAvailable: false)
 
         let whileAsleep = decide(briefing, now: try date("2026-12-10T08:00:00+11:00"), calendar: sydney, conditions: asleep)
         #expect(whileAsleep.action == .waitForSystemWake(occurrence: todayAtEight))
@@ -203,9 +206,9 @@ struct RoutineRunPlannerTests {
     @Test func threeFailedBriefsInARowPauseTheRoutine() throws {
         let sydney = try calendar(timeZoneIdentifier: "Australia/Sydney")
         let now = try date("2026-12-10T08:00:00+11:00")
-        func runOnDay(_ day: Int, _ ending: RunEnding, finishedAt: Date? = nil) throws -> JobRecord {
+        func runOnDay(_ day: Int, _ ending: RunEnding, spannedSleep: Bool = false) throws -> JobRecord {
             let runDate = try date(String(format: "2026-12-%02dT08:00:00+11:00", day))
-            return try run(occurrence: runDate, createdAt: runDate, finishedAt: finishedAt, ending: ending)
+            return try run(occurrence: runDate, createdAt: runDate, spannedSleep: spannedSleep, ending: ending)
         }
         let briefing = routine(try dailyAtEight(), consumedThrough: try date("2026-12-01T00:00:00+11:00"))
 
@@ -215,9 +218,8 @@ struct RoutineRunPlannerTests {
             let routine: RoutineRecord
             let expectedAction: RoutineRunAction
         }
-        let sleepOnTheSeventh = DateInterval(start: try date("2026-12-07T08:10:00+11:00"), end: try date("2026-12-07T09:00:00+11:00"))
         let cases = [
-            Case(name: "three failures pause", runs: [try runOnDay(7, .failed), try runOnDay(8, .failed), try runOnDay(9, .failed)], routine: briefing, expectedAction: .pause(consecutiveFailedRunCount: 3)),
+            Case(name: "three failures pause", runs: [try runOnDay(7, .failed), try runOnDay(8, .failed), try runOnDay(9, .failed)], routine: briefing, expectedAction: .pause(consecutiveFailedRunCount: 3, failureStreakResetAt: .distantPast)),
             Case(name: "two failures don't", runs: [try runOnDay(8, .failed), try runOnDay(9, .failed)], routine: briefing, expectedAction: .start(occurrence: now)),
             Case(name: "a success resets", runs: [try runOnDay(6, .failed), try runOnDay(7, .failed), try runOnDay(8, .completed), try runOnDay(9, .failed)], routine: briefing, expectedAction: .start(occurrence: now)),
             Case(name: "cancelled and interrupted don't count", runs: [try runOnDay(6, .failed), try runOnDay(7, .cancelled), try runOnDay(8, .interrupted), try runOnDay(9, .failed)], routine: briefing, expectedAction: .start(occurrence: now)),
@@ -229,14 +231,13 @@ struct RoutineRunPlannerTests {
             ),
             Case(
                 name: "a failure whose turn spanned a sleep counts as interrupted",
-                runs: [try runOnDay(7, .failed, finishedAt: try date("2026-12-07T09:05:00+11:00")), try runOnDay(8, .failed), try runOnDay(9, .failed)],
+                runs: [try runOnDay(7, .failed, spannedSleep: true), try runOnDay(8, .failed), try runOnDay(9, .failed)],
                 routine: briefing,
                 expectedAction: .start(occurrence: now)
             ),
         ]
-        let conditionsWithTheSleep = RoutineRunConditions(isSystemAwake: true, isNetworkAvailable: true, systemSleepPeriods: [sleepOnTheSeventh])
         for testCase in cases {
-            let decision = decide(testCase.routine, runs: testCase.runs, now: now, calendar: sydney, conditions: conditionsWithTheSleep)
+            let decision = decide(testCase.routine, runs: testCase.runs, now: now, calendar: sydney)
             #expect(decision.action == testCase.expectedAction, "\(testCase.name)")
         }
         let paused = routine(try dailyAtEight(), consumedThrough: try date("2026-12-01T00:00:00+11:00"), activation: .paused(reason: .afterConsecutiveFailedRuns(count: 3)))
@@ -333,14 +334,20 @@ struct RoutineRunPlannerTests {
         briefing.spendOccurrences(through: try date("2026-12-10T08:00:00+11:00"), because: .missed)
         #expect(briefing.consumedThrough == editDate)
 
+        let streakResetWhenPlanned = briefing.failureStreakResetAt
         briefing.activation = .paused(reason: .byUser)
-        briefing.pauseAfterConsecutiveFailedRuns(count: 3)
+        briefing.pauseAfterConsecutiveFailedRuns(count: 3, failureStreakResetAtWhenPlanned: streakResetWhenPlanned)
         #expect(briefing.activation == .paused(reason: .byUser))
 
+        // Turned back on after the plan counted the streak: the stale pause is dropped.
         let turnOnDate = try date("2026-12-10T10:00:00+11:00")
         briefing.turnOn(at: turnOnDate)
         #expect(briefing.activation == .enabled)
         #expect(briefing.consumedThrough == turnOnDate)
         #expect(briefing.failureStreakResetAt == turnOnDate)
+        briefing.pauseAfterConsecutiveFailedRuns(count: 3, failureStreakResetAtWhenPlanned: streakResetWhenPlanned)
+        #expect(briefing.activation == .enabled)
+        briefing.pauseAfterConsecutiveFailedRuns(count: 3, failureStreakResetAtWhenPlanned: turnOnDate)
+        #expect(briefing.activation == .paused(reason: .afterConsecutiveFailedRuns(count: 3)))
     }
 }

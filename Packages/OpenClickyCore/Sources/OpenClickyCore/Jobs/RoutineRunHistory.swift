@@ -49,21 +49,16 @@ public enum RoutineRunHistory {
     // failed their brief turn without a success in between. Only the brief turn counts
     // (`JobRoutineRun.briefTurnOutcome`); a run whose brief turn is still going, was
     // cancelled or was interrupted neither adds to the streak nor ends it. Nor does a
-    // failure whose brief turn spanned one of `systemSleepPeriods`: the Mac sleeping under
-    // a working run (the network gone, the process stopped) isn't the routine's fault,
-    // so it counts as an interruption.
-    public static func consecutiveFailedRunCount(
-        of routineRecord: RoutineRecord,
-        in jobRecords: [JobRecord],
-        systemSleepPeriods: [DateInterval] = []
-    ) -> Int {
+    // failure whose brief turn spanned a system sleep (`briefTurnSpannedSleep`): it
+    // counts as an interruption.
+    public static func consecutiveFailedRunCount(of routineRecord: RoutineRecord, in jobRecords: [JobRecord]) -> Int {
         var consecutiveFailedRunCount = 0
         for runRecord in runsNewestFirst(ofRoutine: routineRecord.id, in: jobRecords) {
             guard runRecord.createdAt >= routineRecord.failureStreakResetAt else {
                 break
             }
             switch runRecord.routineRun?.briefTurnOutcome {
-            case .failed? where briefTurnSpannedASleep(runRecord, systemSleepPeriods: systemSleepPeriods):
+            case .failed? where runRecord.routineRun?.briefTurnSpannedSleep == true:
                 continue
             case .failed?:
                 consecutiveFailedRunCount += 1
@@ -74,16 +69,6 @@ public enum RoutineRunHistory {
             }
         }
         return consecutiveFailedRunCount
-    }
-
-    // Whether the run's brief turn, taken from the run's creation to the turn's end,
-    // overlapped a system sleep.
-    private static func briefTurnSpannedASleep(_ runRecord: JobRecord, systemSleepPeriods: [DateInterval]) -> Bool {
-        let briefTurnStart = runRecord.createdAt
-        let briefTurnEnd = runRecord.routineRun?.briefTurnFinishedAt ?? runRecord.createdAt
-        return systemSleepPeriods.contains { sleepPeriod in
-            sleepPeriod.start < briefTurnEnd && sleepPeriod.end > briefTurnStart
-        }
     }
 
     // MARK: Lists
@@ -118,9 +103,9 @@ public enum RoutineRunHistory {
     //   the occurrence is spent (see `latestRunOccurrence`).
     // The user's own jobs are never pruned. A deleted routine's runs are pruned the same way.
     //
-    // The caller (S2) deletes some time after reading the records, so right before each
-    // delete it must re-check, on the store actor, that the record is still finished and
-    // has no session process: a Resume or follow-up may have queued it again meanwhile.
+    // `JobCenter` deletes some time after reading the records, so the store re-checks
+    // `isPrunable` right before each delete (`JobStore.deleteRoutineRunIfStillPrunable`):
+    // a Resume or follow-up may have queued it again meanwhile.
     public static func runsToPrune(from jobRecords: [JobRecord]) -> [JobID] {
         let routineIDs = Set(jobRecords.compactMap(\.routineRun?.routineID))
         var prunedRuns: [JobRecord] = []
@@ -136,7 +121,9 @@ public enum RoutineRunHistory {
     }
 
     // Finished, with no session process, and not showing a card that offers Resume.
-    private static func isPrunable(_ runRecord: JobRecord) -> Bool {
+    // The one definition, also re-checked by `JobStore.deleteRoutineRunIfStillPrunable`
+    // right before each delete.
+    static func isPrunable(_ runRecord: JobRecord) -> Bool {
         guard runRecord.sessionProcess == nil, case .finished(let outcome) = runRecord.lifecycleState else {
             return false
         }

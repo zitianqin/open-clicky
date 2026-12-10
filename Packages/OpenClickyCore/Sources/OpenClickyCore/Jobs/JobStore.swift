@@ -268,18 +268,43 @@ public actor JobStore {
     }
 
     // Deletes a run `RoutineRunHistory.runsToPrune` picked, but only if it is still a
-    // finished routine run with no session process: checked here, on the store actor right
-    // before the delete, since a Resume or follow-up may have queued it again after the
-    // caller read the records. Returns false, deleting nothing, when it isn't (or is gone).
-    public func deleteRoutineRunIfStillFinished(_ jobID: JobID) throws(JobStoreError) -> Bool {
-        guard let jobRecord = recordsByJobID[jobID],
-              jobRecord.routineRun != nil,
-              jobRecord.sessionProcess == nil,
-              case .finished = jobRecord.lifecycleState else {
+    // routine run and still prunable (`RoutineRunHistory.isPrunable`, the one definition):
+    // checked here, on the store actor right before the delete, since a Resume or follow-up
+    // may have queued it again after the caller read the records. Returns false, deleting
+    // nothing, when it isn't (or is gone).
+    public func deleteRoutineRunIfStillPrunable(_ jobID: JobID) throws(JobStoreError) -> Bool {
+        guard let jobRecord = recordsByJobID[jobID], jobRecord.routineRun != nil, RoutineRunHistory.isPrunable(jobRecord) else {
             return false
         }
         try deleteJob(jobID)
         return true
+    }
+
+    // Marks every routine run whose brief turn is being worked on (starting, running or
+    // waiting on the user, with the brief as its turn in progress) and that was created
+    // before `sleepEnd` as having spanned a system sleep. Called as the Mac wakes, so those
+    // runs were working through the sleep; a run still queued hadn't started. A save that
+    // fails is reported and the mark kept in memory, like any change (see `update`).
+    public func markRoutineBriefTurnsAsSpanningSleep(endingAt sleepEnd: Date) -> [JobStoreError] {
+        var saveFailures: [JobStoreError] = []
+        for jobRecord in recordsByJobID.values where jobRecord.createdAt < sleepEnd && Self.isWorkingOnRoutineBrief(jobRecord) {
+            do {
+                try update(jobRecord.id) { $0.markBriefTurnAsSpanningSleep() }
+            } catch {
+                saveFailures.append(error)
+            }
+        }
+        return saveFailures
+    }
+
+    private static func isWorkingOnRoutineBrief(_ jobRecord: JobRecord) -> Bool {
+        guard jobRecord.routineRun != nil, jobRecord.turnInProgress == .initialBrief else { return false }
+        switch jobRecord.lifecycleState {
+        case .starting, .running, .needsYou:
+            return true
+        case .queued, .cancelling, .finished:
+            return false
+        }
     }
 
     // MARK: One process per session
