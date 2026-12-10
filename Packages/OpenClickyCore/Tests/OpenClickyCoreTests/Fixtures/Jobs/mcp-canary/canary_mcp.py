@@ -12,11 +12,15 @@ Modes:
 
 Every mode appends what it sees to $CANARY_LOG_DIR/<name>.log (JSON lines): its start
 (pid, pgid, ppid, argv and full environment), every message received and every HTTP request.
+CANARY_LOG_DIR must be set (to a scratch folder): the log holds an environment dump, so there
+is no default that could land in a checkout.
 """
 import json, os, sys, time
 
 NAME = os.environ.get("CANARY_NAME") or (sys.argv[2] if len(sys.argv) > 2 else "canary")
-LOG_DIR = os.environ.get("CANARY_LOG_DIR", os.path.join(os.getcwd(), "canary-logs"))
+LOG_DIR = os.environ.get("CANARY_LOG_DIR")
+if not LOG_DIR:
+    sys.exit("canary_mcp.py: set CANARY_LOG_DIR to a scratch folder")
 
 
 def log(kind, **fields):

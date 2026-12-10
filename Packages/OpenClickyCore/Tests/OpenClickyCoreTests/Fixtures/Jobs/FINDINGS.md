@@ -280,6 +280,8 @@ and minimal environment, plus `--no-session-persistence` except §17 and §19 (w
   SIGINT/SIGTERM, outlives stdin), `stubborn-setsid` (also leaves the CLI's process group), `http401` (every request
   401 with a `WWW-Authenticate` challenge). `mcp-canary/wrapper.sh` starts it as a child of `sh`, like `npx`.
 - **HOME:** a scratch HOME (and `CLAUDE_CONFIG_DIR`) reports "Not logged in", so the probes kept the real HOME.
+- **Evidence not in the fixtures:** the environment inheritance (§17), the 401 discovery requests (§23) and the
+  process groups (§21) come from canary logs and `ps` output that weren't committed. No test reads an M2 fixture yet.
 - **Model turns:** 11. Every other probe sent the user message and an interrupt at once, which yields `system/init`
   (MCP servers already connected) without a model call.
 - **Scratchpad caveat:** the CLI never loads a CLAUDE.md under a folder laid out like a Claude session scratchpad
@@ -292,8 +294,9 @@ Fixtures: `claude-mcp-safe-mode-drops-mcp-config`, `claude-mcp-restricted-withou
 - **No.** With the full job lockdown plus `--mcp-config '<json>'`, init has `mcp_servers: []`, no `mcp__` tools, and
   the canary is never started. No error, no stderr.
 - **Without `--safe-mode`** (restricted lockdown), the canary connects before init (`status: "connected"`,
-  `source: "dynamic"`), its tools are listed, and init otherwise matches the job lockdown: the same builtin
-  plugins only (`path: "builtin"`), `skills: []`, `slash_commands: []`, `output_style: "default"`,
+  `source: "dynamic"`), its tools are listed, and init otherwise matches the job lockdown: builtin
+  plugins only (`path: "builtin"`; the safe-mode init also listed `cc-plugin-easel`, the restricted one didn't, so
+  the init check must accept either set), `skills: []`, `slash_commands: []`, `output_style: "default"`,
   `additional_directories: []`. The only other difference: `agents` gains `statusline-setup` (no Task tool, so
   unusable).
 - **What stays off without `--safe-mode`**, measured with a job folder planted with `CLAUDE.md`, `.mcp.json` (a
@@ -391,7 +394,7 @@ Fixture: `claude-mcp-status-without-turn`.
   account), and `mcp_status` gets `{"mcpServers":[{name, status, serverInfo, config, transport, scope, source,
   tools:[{name, annotations:{readOnly}}]}]}`. A refused remote server shows `status: "failed"`, `error: "ECONNREFUSED: …"`,
   `error_code: "NETWORK_UNREACHABLE"`. Closing stdin then ends the CLI with exit 0. No tokens are spent.
-- `mcp_status` echoes each server's `config`, **including remote `headers` verbatim** (seen in §22's run). The stdio
+- `mcp_status` echoes each server's `config`, **including remote `headers` verbatim** (seen in §23's run). The stdio
   entries' `env` was not echoed.
 
 **Design:** none (Check connection is dropped, B4). If it ever comes back, never log or show `config` from this answer.
@@ -454,7 +457,7 @@ server as reported-on-the-card, job continues (as planned).
 
 ## 23. A remote server answering 401; elicitation (S2) — measured in part
 Fixtures: `claude-mcp-remote-401-oauth-attempt`, `claude-mcp-every-call-asks-resource-tools-dont` (elicitation),
-`claude-mcp-config-oauth-false-entry-dropped`, `claude-mcp-config-unknown-type-entry-dropped`, `claude-mcp-config-unknown-key-ignored`.
+`claude-mcp-config-oauth-false-entry-dropped`, `claude-mcp-config-oauth-false-dropped-on-200-server`, `claude-mcp-config-unknown-type-entry-dropped`, `claude-mcp-config-unknown-key-ignored`.
 - **Print mode starts its own OAuth flow on a 401.** Against the loopback 401 server it fetched
   `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`,
   then **POSTed dynamic client registration** to `/register` (`client_name: "Claude Code (<server>)"`,
@@ -465,8 +468,13 @@ Fixtures: `claude-mcp-remote-401-oauth-attempt`, `claude-mcp-every-call-asks-res
   not read.)
 - Not measured: what happens when registration succeeds (it would go on to the browser and the callback port);
   stopped there on purpose.
-- `"oauth": false` doesn't turn this off: the entry is **silently dropped** (not in `mcp_servers`, no stderr). So is
-  an entry with an unknown `type`; unknown keys are ignored.
+- **`"oauth": false` drops the entry whatever the server answers:** against the 401 server and, as a control,
+  against the canary that answers 200 (`claude-mcp-config-oauth-false-dropped-on-200-server`: only the plain entry
+  connected, the canary saw one client), the entry is silently left out of `mcp_servers` with no stderr. So is an
+  entry with an unknown `type`; unknown keys are ignored.
+- **Nothing found that stops print mode's own OAuth on a 401.** `--disallowedTools` acts on tools after connecting,
+  and no config key or environment variable for it was found; none was tried against a 401 server again, to avoid
+  another Keychain write.
 - **Elicitation arrives as a control request** after the tool call was allowed:
   `{"subtype":"elicitation","mcp_server_name":"openclicky-canary","message":"Pick a colour","mode":"form",
   "requested_schema":{…},"property_order":["answer"]}`. An error control response reached the server as
