@@ -1175,7 +1175,7 @@ final class CompanionManager: ObservableObject {
         // A typed answer (or a suggestion under one) is only shown, never
         // said: it doesn't go through the router, so it's never spoken or
         // shown in the caption, and the shelf is where it's read.
-        let isAnswerSpoken = conversationTranscript.entries.last?.isAnswerSpoken ?? true
+        let isAnswerSpoken = conversationTranscript.entries.first(where: { $0.id == conversationEntryID })?.isAnswerSpoken ?? true
         shelfEvents.send(.answerStarted)
         // During a call a spoken answer will be shown in the overlay's
         // caption, so it isn't peeked as well (see `bindSilentAnswerState`
@@ -1208,6 +1208,8 @@ final class CompanionManager: ObservableObject {
                 conversationTranscript.failed(conversationEntryID, message: screenCaptureFailureMessage)
                 if isAnswerSpoken {
                     speakErrorMessage(screenCaptureFailureMessage)
+                } else {
+                    announceUnspokenTextToVoiceOver(screenCaptureFailureMessage)
                 }
                 finishCurrentResponse()
                 return
@@ -1228,8 +1230,9 @@ final class CompanionManager: ObservableObject {
                 )
                 guard !Task.isCancelled else { return }
                 conversationTranscript.finished(conversationEntryID, with: agentReplyEnding)
-                if !isAnswerSpoken {
-                    announceUnspokenAnswerToVoiceOver(conversationEntryID)
+                if !isAnswerSpoken,
+                   let answerText = conversationTranscript.entries.first(where: { $0.id == conversationEntryID })?.answerText {
+                    announceUnspokenTextToVoiceOver(answerText)
                 }
                 pointAtElementIfRequested(by: agentReplyEnding.pointTarget, screenCaptures: screenCaptures)
                 if let jobDirective = agentReplyEnding.jobDirective {
@@ -1257,6 +1260,8 @@ final class CompanionManager: ObservableObject {
                     if isAnswerSpoken {
                         answerSpeechRouter.stopSaying()
                         speakErrorMessage(spokenErrorMessage)
+                    } else {
+                        announceUnspokenTextToVoiceOver(spokenErrorMessage)
                     }
                 } else {
                     // Replaced by a newer turn, or the agent shut down: nothing to say.
@@ -1268,18 +1273,17 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// A typed answer isn't spoken, so a VoiceOver user hears it read once
-    /// it has finished (medium priority: it doesn't cut off what VoiceOver
-    /// is reading, such as the user's own typing echo).
-    private func announceUnspokenAnswerToVoiceOver(_ conversationEntryID: ConversationEntry.ID) {
-        guard let answerText = conversationTranscript.entries.first(where: { $0.id == conversationEntryID })?.answerText,
-              !answerText.isEmpty
-        else { return }
+    /// What a typed answer's turn shows instead of saying (the finished
+    /// answer, a failure, its JOB outcome line) is read to a VoiceOver user
+    /// (medium priority: it doesn't cut off what VoiceOver is reading, such
+    /// as the user's own typing echo, and lines in a row are read in turn).
+    private func announceUnspokenTextToVoiceOver(_ unspokenText: String) {
+        guard !unspokenText.isEmpty else { return }
         NSAccessibility.post(
             element: NSApplication.shared,
             notification: .announcementRequested,
             userInfo: [
-                .announcement: answerText,
+                .announcement: unspokenText,
                 .priority: NSAccessibilityPriorityLevel.medium.rawValue,
             ]
         )
@@ -1364,9 +1368,11 @@ final class CompanionManager: ObservableObject {
     /// Hands the reply's JOB directive to the jobs, then says what became of
     /// it (after the answer's own sentences): a refusal, or which job a
     /// continue or cancel changed. A typed answer isn't spoken, so the line
-    /// is shown under it instead. The directive runs in its own task, so a
-    /// new push-to-talk press can't cut a job's creation in half; it only
-    /// keeps the line from being said over the new interaction.
+    /// is shown under it instead (and read to VoiceOver). The directive runs
+    /// in its own task, so a new push-to-talk press can't cut a job's
+    /// creation in half; it only keeps the line from being said over the new
+    /// interaction. A shown line talks over nothing, so the answer it
+    /// belongs to takes it even after the next interaction began.
     private func carryOutJobDirective(
         _ parsedJobDirective: Result<JobDirective, JobDirectiveRejection>,
         chatAgentKind: AgentKind,
@@ -1379,11 +1385,13 @@ final class CompanionManager: ObservableObject {
             await jobsModel.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: newJobModelIdentifier)
         }
         let lineToSay = await jobDirectiveHandling.value
-        guard !Task.isCancelled, let lineToSay else { return }
+        guard let lineToSay else { return }
         guard isAnswerSpoken else {
             conversationTranscript.jobDirectiveOutcomeAdded(lineToSay, to: conversationEntryID)
+            announceUnspokenTextToVoiceOver(lineToSay)
             return
         }
+        guard !Task.isCancelled else { return }
         answerSpeechRouter.say(lineToSay)
     }
 
