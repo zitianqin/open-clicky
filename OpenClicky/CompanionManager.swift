@@ -186,6 +186,18 @@ final class CompanionManager: ObservableObject {
         UserDefaults.standard.set(isShownInScreenRecordings, forKey: "isShownInScreenRecordings")
     }
 
+    /// User preference for showing the sentence being spoken as a caption on
+    /// the cursor's screen (Settings › Voice). The caption follows
+    /// `LocalSpeechSynthesizer.sentenceBeingSpoken`, so it adds nothing the
+    /// transient hide has to wait for. Persisted to UserDefaults; off by
+    /// default.
+    @Published private(set) var isCaptionsEnabled: Bool = UserDefaults.standard.bool(forKey: "isCaptionsEnabled")
+
+    func setCaptionsEnabled(_ isCaptionsEnabled: Bool) {
+        self.isCaptionsEnabled = isCaptionsEnabled
+        UserDefaults.standard.set(isCaptionsEnabled, forKey: "isCaptionsEnabled")
+    }
+
     /// The `sharingType` for OpenClicky's floating windows: `.readOnly` is
     /// AppKit's default (capturable), `.none` hides them from captures.
     static func windowSharingType(isShownInScreenRecordings: Bool) -> NSWindow.SharingType {

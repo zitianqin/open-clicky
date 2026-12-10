@@ -218,9 +218,10 @@ struct SettingsView: View {
     // MARK: - Voice
 
     /// What hears the user and what answers them: the microphone (with its live
-    /// level), the speaker, then the voice and its speed. Device rows live here
-    /// rather than in a tab of their own because they are about speech in and
-    /// out, and the tab stays short enough to need no scrolling.
+    /// level), the speaker, the voice and its speed, then captions of what it
+    /// says. Device rows live here rather than in a tab of their own because
+    /// they are about speech in and out, and the tab stays short enough to
+    /// need no scrolling.
     private var voiceSettingsTab: some View {
         VStack(alignment: .leading, spacing: 2) {
             MicrophoneSettingsRow(
@@ -262,6 +263,15 @@ struct SettingsView: View {
                 }
             }
             .padding(.leading, SettingsRowLayout.hintLeadingInset)
+
+            SettingsToggleRow(
+                systemImageName: "captions.bubble",
+                title: "Captions",
+                isOn: Binding(
+                    get: { companionManager.isCaptionsEnabled },
+                    set: { companionManager.setCaptionsEnabled($0) }
+                )
+            )
         }
     }
 

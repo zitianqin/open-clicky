@@ -104,6 +104,9 @@ enum BuddyNavigationMode {
 // streaming text bubble (responding).
 struct BlueCursorView: View {
     let screenFrame: CGRect
+    /// The screen's frame without the menu bar and Dock, read when the
+    /// overlay is made, so the caption sits above the Dock.
+    let screenVisibleFrame: CGRect
     /// Set when this overlay was built for an onboarding run: the view the
     /// cursor starts on plays the welcome bubble and reports back to
     /// CompanionManager with this identifier. Nil for a plain overlay.
@@ -113,8 +116,9 @@ struct BlueCursorView: View {
     @State private var cursorPosition: CGPoint
     @State private var isCursorOnThisScreen: Bool
 
-    init(screenFrame: CGRect, onboardingSequenceIdentifier: UUID?, companionManager: CompanionManager) {
+    init(screenFrame: CGRect, screenVisibleFrame: CGRect, onboardingSequenceIdentifier: UUID?, companionManager: CompanionManager) {
         self.screenFrame = screenFrame
+        self.screenVisibleFrame = screenVisibleFrame
         self.onboardingSequenceIdentifier = onboardingSequenceIdentifier
         self.companionManager = companionManager
 
@@ -333,6 +337,21 @@ struct BlueCursorView: View {
                 .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
                 .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
 
+            // Caption of the sentence being spoken, at the bottom centre of
+            // the screen the buddy is on (where it's pointing, during a
+            // flight to another screen), so only one screen shows it.
+            if companionManager.isCaptionsEnabled && buddyIsVisibleOnThisScreen {
+                SpeechCaptionView(
+                    localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
+                    maximumCaptionWidth: min(
+                        screenFrame.width * SpeechCaptionView.maximumWidthFractionOfScreen,
+                        SpeechCaptionView.maximumReadableWidth
+                    )
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, captionBottomInset)
+            }
+
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
         .ignoresSafeArea()
@@ -380,6 +399,13 @@ struct BlueCursorView: View {
 
             startNavigatingToElement(screenLocation: screenLocation)
         }
+    }
+
+    /// Space below the caption: the Dock's height when it sits at the
+    /// bottom of this screen, plus a margin.
+    private var captionBottomInset: CGFloat {
+        let dockHeightAtBottom = screenVisibleFrame.minY - screenFrame.minY
+        return dockHeightAtBottom + SpeechCaptionView.bottomMargin
     }
 
     /// Whether the buddy triangle should be visible on this screen.
@@ -769,6 +795,58 @@ private struct BlueCursorWaveformView: View {
     }
 }
 
+// MARK: - Speech Caption
+
+/// The sentence OpenClicky is saying, as a caption: light text on a nearly
+/// opaque dark plate with a hairline border, so it stays legible over any
+/// background, light or dark. Shown from the moment a sentence is heard
+/// until the next one is heard, and gone once speech stops or the queue
+/// empties (`LocalSpeechSynthesizer.sentenceBeingSpoken`).
+///
+/// Hidden from VoiceOver: the same words are already being spoken aloud,
+/// and announcing them would talk over the speech. The overlay ignores the
+/// mouse, so the caption has no hover or pointer behaviour.
+private struct SpeechCaptionView: View {
+    @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
+    let maximumCaptionWidth: CGFloat
+
+    /// Keeps the caption in the middle of the screen rather than stretched
+    /// edge to edge on a narrow display.
+    static let maximumWidthFractionOfScreen: CGFloat = 0.6
+    /// About 75 characters a line at the caption's font size, a comfortable
+    /// reading length on a wide display.
+    static let maximumReadableWidth: CGFloat = 640
+    /// Gap between the caption and the bottom of the screen (or the Dock).
+    static let bottomMargin: CGFloat = 48
+
+    var body: some View {
+        ZStack {
+            if let sentenceBeingSpoken = localSpeechSynthesizer.sentenceBeingSpoken {
+                Text(sentenceBeingSpoken)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(DS.Colors.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: DS.CornerRadius.large, style: .continuous)
+                            .fill(DS.Colors.background.opacity(0.9))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DS.CornerRadius.large, style: .continuous)
+                                    .stroke(DS.Colors.borderSubtle, lineWidth: 0.8)
+                            )
+                            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
+                    )
+                    .frame(maxWidth: maximumCaptionWidth)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: localSpeechSynthesizer.sentenceBeingSpoken)
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Blue Cursor Spinner
 
 /// A small blue spinning indicator that replaces the triangle cursor
@@ -840,6 +918,7 @@ class OverlayWindowManager {
 
             let contentView = BlueCursorView(
                 screenFrame: screen.frame,
+                screenVisibleFrame: screen.visibleFrame,
                 onboardingSequenceIdentifier: onboardingSequenceIdentifier,
                 companionManager: companionManager
             )
