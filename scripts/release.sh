@@ -190,7 +190,11 @@ sign_helper_then_app() {
   for entitlement_key in com.apple.security.personal-information.calendars com.apple.security.personal-information.addressbook; do
     grep -q "$entitlement_key" <<<"$helper_entitlements" || die "the helper isn't signed with $entitlement_key"
   done
-  codesign -d --verbose=2 "$helper_path" 2>&1 | grep -q 'flags=.*runtime' \
+  # Read into a variable first: `grep -q` stops reading early, and under
+  # pipefail codesign's SIGPIPE would fail the check.
+  local helper_signature_details
+  helper_signature_details=$(codesign -d --verbose=2 "$helper_path" 2>&1)
+  grep -q 'flags=.*runtime' <<<"$helper_signature_details" \
     || die "the helper isn't signed with the hardened runtime"
 }
 
