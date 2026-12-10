@@ -12,6 +12,7 @@ import AVFoundation
 import Combine
 import Foundation
 import OpenClickyCore
+import os
 import ScreenCaptureKit
 import Speech
 import SwiftUI
@@ -152,7 +153,10 @@ final class CompanionManager: ObservableObject {
     )
     /// The local agent CLI that answers. It keeps the conversation's memory
     /// itself, so nothing here stores earlier exchanges.
-    let agentSetupManager = AgentSetupManager(baseSystemPrompt: CompanionManager.companionVoiceResponseSystemPrompt)
+    let agentSetupManager = AgentSetupManager(baseSystemPrompt: CompanionManager.companionVoiceResponseSystemPrompt(for:))
+    /// Background jobs the chat agent starts, continues and cancels with a
+    /// JOB tag; their cards and the panel's Jobs list read it.
+    let jobsModel = JobsModel()
 
     /// The currently running agent response task, if any. Cancelled when the
     /// user speaks again (which interrupts the agent) so a new response can
@@ -189,6 +193,8 @@ final class CompanionManager: ObservableObject {
     /// interaction is completely over before it fades out, so it doesn't
     /// vanish the instant the last word is spoken.
     private static let transientOverlayLingerDuration: Duration = .seconds(1)
+
+    private static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "CompanionManager")
 
     /// True when every required permission (accessibility, screen recording,
     /// microphone, speech recognition, screen content) is granted. Used by
@@ -298,6 +304,9 @@ final class CompanionManager: ObservableObject {
         // Checks the agent CLI and starts its session now, so the first
         // question (or the onboarding demo) doesn't wait for it.
         agentSetupManager.start()
+        // Recovers jobs an earlier launch left (ending leftover processes)
+        // and starts the ones still waiting.
+        jobsModel.start()
 
         // If the user already completed onboarding AND all permissions are
         // still granted, show the cursor overlay immediately. If permissions
@@ -377,10 +386,13 @@ final class CompanionManager: ObservableObject {
         speechRecognitionSettings.refreshOnDeviceListeningLanguages()
     }
 
-    /// Ends the agent's session when OpenClicky quits, waiting for its
-    /// process to exit so it isn't left running.
-    func shutDownAgent() async {
-        await agentSetupManager.shutDown()
+    /// Ends the agent's session and every running background job when
+    /// OpenClicky quits, together, waiting for their processes to exit so
+    /// none is left running. Interrupted jobs resume from their cards.
+    func shutDownAgentAndJobs() async {
+        async let agentShutdown: Void = agentSetupManager.shutDown()
+        async let jobsShutdown: Void = jobsModel.shutDown()
+        _ = await (agentShutdown, jobsShutdown)
     }
 
     func clearDetectedElementLocation() {
@@ -847,7 +859,20 @@ final class CompanionManager: ObservableObject {
 
     /// The persona and rules every agent session starts with. The agent keeps
     /// the conversation itself, so this is only sent when a session starts.
-    private static let companionVoiceResponseSystemPrompt = """
+    /// Only Claude Code is told about background jobs: jobs run on Claude
+    /// Code, so a Codex chat couldn't start one (decision 8 of the jobs plan).
+    private static func companionVoiceResponseSystemPrompt(for agentKind: AgentKind) -> String {
+        switch agentKind {
+        case .claudeCode:
+            return companionPersonaAndPointingPrompt(squareBracketRule: "don't use square brackets anywhere else in your reply, except for the job tag described below.")
+                + "\n\n" + backgroundJobsPrompt
+        case .codex:
+            return companionPersonaAndPointingPrompt(squareBracketRule: "don't use square brackets anywhere else in your reply.")
+        }
+    }
+
+    private static func companionPersonaAndPointingPrompt(squareBracketRule: String) -> String {
+        """
     you're openclicky, a friendly always-on companion that lives in the user's menu bar. the user just spoke to you via push-to-talk and you can see their screen(s). your reply is read aloud by a voice on their mac, one sentence at a time as you write it, so write the way you'd actually talk. this is an ongoing conversation — you remember everything they've said before. you can look and talk, but you can't click, type or run anything on their computer, so tell them what to do instead.
 
     rules:
@@ -874,13 +899,42 @@ final class CompanionManager: ObservableObject {
 
     format: [POINT:x,y:label] where x,y are integer pixel coordinates in the screenshot's coordinate space, and label is a short 1-3 word description of the element (like "search bar" or "save button"). if the element is on the cursor's screen you can omit the screen number. if the element is on a DIFFERENT screen, append :screenN where N is the screen number from the image label (e.g. :screen2). this is important — without the screen number, the cursor will point at the wrong place.
 
-    if pointing wouldn't help, append [POINT:none]. don't use square brackets anywhere else in your reply.
+    if pointing wouldn't help, append [POINT:none]. \(squareBracketRule)
 
     examples:
     - user asks how to color grade in final cut: "you'll want to open the color inspector — it's right up in the top right area of the toolbar. click that and you'll get all the color wheels and curves. [POINT:1100,42:color inspector]"
     - user asks what html is: "html stands for hypertext markup language, it's basically the skeleton of every web page. curious how it connects to the css you're looking at? [POINT:none]"
     - user asks how to commit in xcode: "see that source control menu up top? click that and hit commit, or you can use command option c as a shortcut. [POINT:285,11:source control]"
     - element is on screen 2 (not where cursor is): "that's over on your other monitor — see the terminal window? [POINT:400,300:terminal:screen2]"
+    """
+    }
+
+    /// How the Claude Code chat starts, continues and cancels background
+    /// jobs, and what jobs can and can't do, in the persona's voice. The
+    /// tags follow `AgentReplyStreamParser`'s grammar; the jobs block is
+    /// `JobRecallBlock`, sent with each turn.
+    private static let backgroundJobsPrompt = """
+    background jobs:
+    you can hand bigger work to a background job: a separate claude code session that works on its own, in a new folder, while you keep talking with the user. start one only when the user asked for it in this turn, for work that needs files, web research or several steps, like writing a document, comparing options or summarising several pages. never start one for something you can answer out loud now, or to explain what's on their screen.
+
+    a job can read and write files only inside its own new folder, search and fetch the web (the user approves every web request), and keep a plan. a job can't see the screen, run commands, or open, read or change the user's own files, folders, repos, apps, mail or accounts. if the user asks for that, tell them a job can't do it instead of starting one.
+
+    the job sees nothing but its brief: not the screen and not this conversation. so make the brief self-contained, and copy into it everything it needs from the screen or from what the user said.
+
+    to start a job, first say one short sentence about what you're starting, then end your reply with the job tag on its own line and the brief after it:
+    [JOB:start:short title]
+    the brief, as many lines as it needs.
+    the title is a few words naming the job. in the title, write ] as \\] and : as \\:.
+
+    each turn may come with the user's jobs in an <openclicky_jobs> block. only the newest block is current; older ones earlier in the conversation are out of date. use it to answer questions about how jobs are going, and never say a job is done unless the newest block says it's done.
+    to add to a job: [JOB:continue:id] followed by what to add. to cancel a job: [JOB:cancel:id]. use only ids from the newest block. openclicky says out loud which job it changed, so for continue and cancel you can skip your own acknowledgement.
+
+    at most one job tag per reply. it's always the very last thing, after the point tag. nothing after a job tag is read aloud.
+
+    example:
+    - user, looking at a list of three tents, asks you to compare them in the background: "on it, i'll put together a tent comparison in the background. [POINT:none]
+    [JOB:start:Tent comparison]
+    compare the big agnes copper spur hv ul2, the nemo hornet 2p and the zpacks duplex on weight, price and packed size, from the makers' current pages. write the comparison to output/tents.md and list the pages you used."
     """
 
     // MARK: - Agent Response Pipeline
@@ -898,6 +952,15 @@ final class CompanionManager: ObservableObject {
             voiceState = .processing
             currentResponseStartInstant = .now
 
+            // Fixed at the start of the turn: switching agents or models
+            // mid-turn mustn't change which agent a directive came from or
+            // which ids it may name.
+            let chatAgentKind = agentSetupManager.selectedAgentKind
+            let newJobModelIdentifier = agentSetupManager.savedModelValue(for: .claudeCode) ?? ""
+            // Made alongside the screenshots. Before launch recovery is over
+            // the turn goes without one rather than waiting.
+            async let jobRecallBlockForTurn = jobsModel.makeRecallBlock(forChatAgentKind: chatAgentKind)
+
             let screenCaptures: [CompanionScreenCapture]
             do {
                 // Capture all connected screens so the agent has full context
@@ -909,18 +972,31 @@ final class CompanionManager: ObservableObject {
                 finishCurrentResponse()
                 return
             }
+            let jobRecallBlock = await jobRecallBlockForTurn
             guard !Task.isCancelled else { return }
 
             do {
                 let agentReplyEnding = try await respondWhileSpeakingSentences(
                     to: AgentTurnInput(
                         userText: transcript,
-                        images: screenCaptures.map(Self.makeAgentTurnImage(from:))
-                    )
+                        images: screenCaptures.map(Self.makeAgentTurnImage(from:)),
+                        turnContext: jobRecallBlock?.promptText
+                    ),
+                    jobShortIDsInRecallBlock: jobRecallBlock?.jobShortIDs ?? []
                 )
                 guard !Task.isCancelled else { return }
-                Self.logIgnoredJobDirective(in: agentReplyEnding)
                 pointAtElementIfRequested(by: agentReplyEnding.pointTarget, screenCaptures: screenCaptures)
+                if let jobDirective = agentReplyEnding.jobDirective {
+                    // The directive's ids and rules belong to the agent the turn
+                    // started on; one switched away from mid-turn is no longer
+                    // the user's chat, so its directive is dropped, not routed.
+                    let currentAgentKind = agentSetupManager.selectedAgentKind
+                    if currentAgentKind == chatAgentKind {
+                        await carryOutJobDirective(jobDirective, chatAgentKind: chatAgentKind, newJobModelIdentifier: newJobModelIdentifier)
+                    } else {
+                        Self.logger.notice("Dropped a JOB directive: the agent changed from \(chatAgentKind.displayName, privacy: .private) to \(currentAgentKind.displayName, privacy: .private) during the turn")
+                    }
+                }
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 print("⚠️ Agent response error: \(error)")
@@ -940,9 +1016,12 @@ final class CompanionManager: ObservableObject {
     /// first "[" onward is held back until the end, so a pointing tag or a
     /// job brief is never spoken; cancelling the task stops both the agent
     /// turn and the speaking, and throws `CancellationError`.
-    private func respondWhileSpeakingSentences(to agentTurnInput: AgentTurnInput) async throws -> AgentReplyEnding {
+    private func respondWhileSpeakingSentences(to agentTurnInput: AgentTurnInput, jobShortIDsInRecallBlock: Set<JobShortID>) async throws -> AgentReplyEnding {
         let (streamedTextDeltas, streamedTextDeltasContinuation) = AsyncStream.makeStream(of: String.self)
-        async let streamedReplyEnding: AgentReplyEnding? = speakSentencesAsTheyStream(from: streamedTextDeltas)
+        async let streamedReplyEnding: AgentReplyEnding? = speakSentencesAsTheyStream(
+            from: streamedTextDeltas,
+            jobShortIDsInRecallBlock: jobShortIDsInRecallBlock
+        )
 
         do {
             // The returned full answer isn't needed: the parser reads the
@@ -968,9 +1047,11 @@ final class CompanionManager: ObservableObject {
 
     /// Speaks the streamed answer and reads its ending through one
     /// `AgentReplyStreamParser`, so speech and the POINT/JOB directives come
-    /// from the same parse of the same text. Returns nil when cancelled.
-    private func speakSentencesAsTheyStream(from streamedTextDeltas: AsyncStream<String>) async -> AgentReplyEnding? {
-        var agentReplyStreamParser = Self.makeAgentReplyStreamParser()
+    /// from the same parse of the same text. Continue and cancel may only
+    /// name the jobs in this turn's recall block. Returns nil when cancelled,
+    /// so a cut-off reply never reaches its directive.
+    private func speakSentencesAsTheyStream(from streamedTextDeltas: AsyncStream<String>, jobShortIDsInRecallBlock: Set<JobShortID>) async -> AgentReplyEnding? {
+        var agentReplyStreamParser = AgentReplyStreamParser(jobShortIDsInRecallBlock: jobShortIDsInRecallBlock)
         for await textDelta in streamedTextDeltas {
             guard !Task.isCancelled else { return nil }
             for completedSentence in agentReplyStreamParser.appendStreamedText(textDelta) {
@@ -985,15 +1066,28 @@ final class CompanionManager: ObservableObject {
         return agentReplyEnding
     }
 
-    /// Background jobs aren't wired up yet, so no job ids are offered to the
-    /// agent: a `[JOB:continue:…]` or `[JOB:cancel:…]` is always refused.
-    private static func makeAgentReplyStreamParser() -> AgentReplyStreamParser {
-        AgentReplyStreamParser(jobShortIDsInRecallBlock: [])
+    /// Hands the reply's JOB directive to the jobs, then says what became of
+    /// it (after the answer's own sentences): a refusal, or which job a
+    /// continue or cancel changed. The directive runs in its own task, so a
+    /// new push-to-talk press can't cut a job's creation in half; it only
+    /// keeps the line from being said over the new interaction.
+    private func carryOutJobDirective(
+        _ parsedJobDirective: Result<JobDirective, JobDirectiveRejection>,
+        chatAgentKind: AgentKind,
+        newJobModelIdentifier: String
+    ) async {
+        let jobsModel = jobsModel
+        let jobDirectiveHandling = Task {
+            await jobsModel.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: newJobModelIdentifier)
+        }
+        let lineToSay = await jobDirectiveHandling.value
+        guard !Task.isCancelled, let lineToSay else { return }
+        answerSpeechRouter.say(lineToSay)
     }
 
-    /// Background jobs aren't wired up yet, so a JOB directive is only logged
-    /// and nothing is started. The parser never returns the brief as speech.
-    private static func logIgnoredJobDirective(in agentReplyEnding: AgentReplyEnding) {
+    /// The onboarding demo offers no job ids and starts nothing: a JOB tag in
+    /// its answer is only logged. The parser never returns a brief as speech.
+    private static func logIgnoredOnboardingDemoJobDirective(in agentReplyEnding: AgentReplyEnding) {
         guard let jobDirective = agentReplyEnding.jobDirective else { return }
         // Only the kind of directive is printed: a start directive's brief can
         // carry the user's screen content.
@@ -1004,7 +1098,7 @@ final class CompanionManager: ObservableObject {
         case .success(.cancel): directiveDescription = "cancel"
         case .failure(let rejection): directiveDescription = "rejected (\(rejection))"
         }
-        print("🧰 Ignoring JOB directive (\(directiveDescription)), jobs aren't wired up yet")
+        print("🧰 Ignoring JOB directive (\(directiveDescription)) in the onboarding demo")
     }
 
     /// Labels each screenshot with its pixel dimensions so the agent's
@@ -1345,10 +1439,10 @@ final class CompanionManager: ObservableObject {
 
             // The whole answer is already here, so it goes through the parser
             // in one piece. Its sentences are the comment, without the tag.
-            var agentReplyStreamParser = Self.makeAgentReplyStreamParser()
+            var agentReplyStreamParser = AgentReplyStreamParser(jobShortIDsInRecallBlock: [])
             let commentSentencesBeforeTag = agentReplyStreamParser.appendStreamedText(fullResponseText)
             let agentReplyEnding = agentReplyStreamParser.finishStream()
-            Self.logIgnoredJobDirective(in: agentReplyEnding)
+            Self.logIgnoredOnboardingDemoJobDirective(in: agentReplyEnding)
             let demoCommentText = (commentSentencesBeforeTag + agentReplyEnding.remainingSentences).joined(separator: " ")
 
             guard let pointTarget = agentReplyEnding.pointTarget else {

@@ -56,8 +56,10 @@ final class AgentSetupManager: ObservableObject {
     /// used instead; cleared when the user picks a model or another agent.
     @Published private(set) var replacedSavedModelNotice: String?
 
-    /// The persona and rules every session starts with.
-    private let baseSystemPrompt: String
+    /// The persona and rules every session of an agent starts with. Per
+    /// agent, because only Claude Code sessions are told about background
+    /// jobs (jobs run on Claude Code only).
+    private let baseSystemPrompt: (AgentKind) -> String
 
     private var agentHarness: (any AgentHarness)?
     private var harnessStatusObservationTask: Task<Void, Never>?
@@ -77,7 +79,7 @@ final class AgentSetupManager: ObservableObject {
     /// OpenClicky's version, which Codex records as its client's version.
     private static let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
 
-    init(baseSystemPrompt: String) {
+    init(baseSystemPrompt: @escaping (AgentKind) -> String) {
         self.baseSystemPrompt = baseSystemPrompt
         let savedAgentKind = UserDefaults.standard.string(forKey: Self.selectedAgentKindUserDefaultsKey).flatMap(AgentKind.init(rawValue:))
         let selectedAgentKind = savedAgentKind ?? .claudeCode
@@ -89,6 +91,13 @@ final class AgentSetupManager: ObservableObject {
     /// brings back the model last picked for that agent.
     private static func selectedModelUserDefaultsKey(for agentKind: AgentKind) -> String {
         "selectedModelValue.\(agentKind.rawValue)"
+    }
+
+    /// The model saved for `agentKind`, whether or not it's the selected
+    /// agent, or nil for its CLI's default. Background jobs run on Claude
+    /// Code with the chat's saved choice.
+    func savedModelValue(for agentKind: AgentKind) -> String? {
+        UserDefaults.standard.string(forKey: Self.selectedModelUserDefaultsKey(for: agentKind))
     }
 
     /// The model the agent runs: the user's choice, or else the one the CLI
@@ -125,7 +134,7 @@ final class AgentSetupManager: ObservableObject {
         guard agentKind != selectedAgentKind else { return }
         selectedAgentKind = agentKind
         UserDefaults.standard.set(agentKind.rawValue, forKey: Self.selectedAgentKindUserDefaultsKey)
-        selectedModelValue = UserDefaults.standard.string(forKey: Self.selectedModelUserDefaultsKey(for: agentKind))
+        selectedModelValue = savedModelValue(for: agentKind)
         replacedSavedModelNotice = nil
         signInMethodDisplayName = nil
         replaceHarness(with: nil)
@@ -224,7 +233,7 @@ final class AgentSetupManager: ObservableObject {
                 environment: environment,
                 workingDirectoryURL: Self.agentWorkspaceDirectoryURL,
                 modelValue: selectedModelValue,
-                baseSystemPrompt: baseSystemPrompt,
+                baseSystemPrompt: baseSystemPrompt(agentKind),
                 clientVersion: Self.appVersion
             )
             replaceHarness(with: agentHarness)

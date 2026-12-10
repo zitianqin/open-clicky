@@ -139,6 +139,12 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // Resending one the agent did keep only repeats the user's words; dropping it would
     // lose them. The runner clears it on the answer.
     public internal(set) var unansweredTurn: JobTurn?
+    // The turn the job is working on: set when it leaves the queue, kept until the turn
+    // finishes. Unlike `unansweredTurn` it outlives the model's first answer, so the card
+    // can show a follow-up for the whole turn (a follow-up the chat agent chose, which
+    // the user should see before and while it runs). Nil when it's missing from an older
+    // record.
+    public private(set) var turnInProgress: JobTurn?
     public var planSteps: [JobPlanStep]
     public var latestFinalMessage: JobFinalMessage?
     public var usage: JobUsage?
@@ -169,6 +175,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         sessionProcess = nil
         pendingTurn = .initialBrief
         unansweredTurn = nil
+        turnInProgress = nil
         planSteps = []
         latestFinalMessage = nil
         usage = nil
@@ -180,6 +187,15 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // folder, rather than building a path from it.
     var workspaceFolderName: String {
         JobWorkspaceLayout.folderName(forJobID: id, title: title)
+    }
+
+    // The one "most recent first" order, for the store's list, the card stack within a
+    // group and the app's Jobs list: the later change first, then the later creation.
+    public func wasChangedMoreRecently(than otherJobRecord: JobRecord) -> Bool {
+        if updatedAt != otherJobRecord.updatedAt {
+            return updatedAt > otherJobRecord.updatedAt
+        }
+        return createdAt > otherJobRecord.createdAt
     }
 
     // The failure reason, when the job ended in failure.
@@ -206,11 +222,14 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // it was never answered, so the job has no session yet, and a follow-up in a new
     // session carries the brief anyway (`ClaudeJobLaunchArguments.turnText`). A Resume's
     // carry-on turn is replaced: the user's message says what to do next. Only a queued
-    // job takes a follow-up (after `resumeRequested`, which restores the turn).
+    // job takes a follow-up (after `resumeRequested`, which restores the turn). Brings a
+    // dismissed card back: a follow-up can come from the chat agent alone, so its card
+    // must show what was sent even when the job was already waiting.
     public mutating func queueFollowUp(message: String) throws(JobStoreError) {
         guard lifecycleState == .queued else {
             throw .followUpQueuedWhileNotQueued(jobID: id, lifecycleState: lifecycleState)
         }
+        isDismissed = false
         switch pendingTurn {
         case .followUp(let restoredMessage)?:
             pendingTurn = .followUp(message: restoredMessage + "\n\n" + message)
@@ -235,6 +254,10 @@ public struct JobRecord: Codable, Hashable, Sendable {
         }
         if previousLifecycleState == .queued, newLifecycleState != .queued, let leavingTurn = pendingTurn {
             unansweredTurn = leavingTurn
+            turnInProgress = leavingTurn
+        }
+        if case .finished = newLifecycleState {
+            turnInProgress = nil
         }
         if newLifecycleState == .queued, previousLifecycleState != .queued, pendingTurn == nil {
             pendingTurn = unansweredTurn ?? .continueWhereItStopped

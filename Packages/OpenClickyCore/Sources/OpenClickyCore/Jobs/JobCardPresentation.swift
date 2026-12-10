@@ -6,7 +6,7 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     // Enough for a short plan to show in full; a longer one collapses its tail to "+k"
     // so a card never outgrows the stack. The current step is always shown separately.
     public static let maximumVisiblePlanStepCount = 5
-    // The stack shows this many cards, then a "+k more" row: three cards fit beside a
+    // The stack shows this many cards, then a "Show k more" row: three cards fit beside a
     // laptop screen's content without covering most of it.
     public static let maximumVisibleCardCount = 3
 
@@ -22,6 +22,9 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
     // While the job works: its plan. Nil when it has none, or isn't working.
     public let planProgress: JobCardPlanProgress?
     public let usage: JobUsage?
+    // The user's follow-up while it waits or runs. A follow-up can be queued by the chat
+    // agent alone (its directive names the job), so the card shows what was sent.
+    public let followUpMessage: String?
     // When the job last changed state, for a relative time ("2 min ago").
     public let lifecycleStateChangedAt: Date
     public let isDismissed: Bool
@@ -35,6 +38,7 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
         usage = jobRecord.usage
         lifecycleStateChangedAt = jobRecord.updatedAt
         isDismissed = jobRecord.isDismissed
+        followUpMessage = Self.followUpMessage(waitingOrRunningIn: jobRecord)
 
         let workingActions: [JobCardAction] = [.cancel, .dismiss]
         switch jobRecord.lifecycleState {
@@ -91,12 +95,11 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
         }
     }
 
-    // The cards to stack, most urgent first: needs you, then working (including
+    // Every card to stack, most urgent first: needs you, then working (including
     // stopping), then waiting, then finished; newest first within each. Dismissed jobs
-    // aren't stacked. At most `maximumVisibleCardCount` are visible; the rest are counted
-    // for the "+k more" row.
-    public static func cardStack(from jobRecords: [JobRecord]) -> (visibleCards: [JobCardPresentation], hiddenCardCount: Int) {
-        let stackedCards = jobRecords
+    // aren't stacked. An expanded stack shows them all.
+    public static func stackedCards(from jobRecords: [JobRecord]) -> [JobCardPresentation] {
+        jobRecords
             .filter { !$0.isDismissed }
             .sorted { firstRecord, secondRecord in
                 let firstUrgency = stackUrgency(of: firstRecord.lifecycleState)
@@ -104,14 +107,31 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
                 if firstUrgency != secondUrgency {
                     return firstUrgency < secondUrgency
                 }
-                if firstRecord.updatedAt != secondRecord.updatedAt {
-                    return firstRecord.updatedAt > secondRecord.updatedAt
-                }
-                return firstRecord.createdAt > secondRecord.createdAt
+                return firstRecord.wasChangedMoreRecently(than: secondRecord)
             }
             .map(JobCardPresentation.init(jobRecord:))
+    }
+
+    // The collapsed stack: the first `maximumVisibleCardCount` of `stackedCards`, and how
+    // many more there are for the "Show k more" row.
+    public static func cardStack(from jobRecords: [JobRecord]) -> (visibleCards: [JobCardPresentation], hiddenCardCount: Int) {
+        let stackedCards = stackedCards(from: jobRecords)
         let visibleCards = Array(stackedCards.prefix(maximumVisibleCardCount))
         return (visibleCards, stackedCards.count - visibleCards.count)
+    }
+
+    private static func followUpMessage(waitingOrRunningIn jobRecord: JobRecord) -> String? {
+        let waitingOrRunningTurn: JobTurn?
+        switch jobRecord.lifecycleState {
+        case .queued:
+            waitingOrRunningTurn = jobRecord.pendingTurn
+        case .starting, .running, .needsYou, .cancelling:
+            waitingOrRunningTurn = jobRecord.turnInProgress
+        case .finished:
+            waitingOrRunningTurn = nil
+        }
+        guard case .followUp(let message)? = waitingOrRunningTurn else { return nil }
+        return message
     }
 
     // Lower is more urgent.
@@ -125,6 +145,148 @@ public struct JobCardPresentation: Hashable, Sendable, Identifiable {
             return 2
         case .finished:
             return 3
+        }
+    }
+}
+
+// An approval request's text as the card shows it. All of it comes from the job's agent,
+// which may be repeating a web page, so every Unicode format (Cf), control (Cc), line
+// separator (Zl) and paragraph separator (Zp) scalar is shown as a visible `\u{XXXX}`
+// escape: a right-to-left override, a zero-width space or a line break hidden in an
+// address could otherwise make the card show another host than the one the request
+// reaches.
+public struct JobApprovalCardText: Hashable, Sendable {
+    // The tool's name as the CLI gave it, e.g. "Fetch".
+    public let displayName: String
+    // The CLI's one-line description of the request, which may repeat the address.
+    public let inputSummary: String
+    // One line each: for a command, the command and its folder; for files, each path; for
+    // an address, its host (or that it has none the card can read) above the full address.
+    public let targetLines: [String]
+    // The tool's input as pretty-printed JSON with sorted keys, so the same input always
+    // reads the same. Its own line breaks and tabs are kept.
+    public let rawInputText: String
+
+    // The line breaks and tabs of pretty-printed JSON, which lay it out rather than hide
+    // anything; a string's own line breaks and tabs are already escaped by the encoder.
+    private static let jsonLayoutScalars: Set<Unicode.Scalar> = ["\n", "\t"]
+    // At least four digits, the way Unicode writes code points (U+202E).
+    private static let minimumEscapeHexadecimalDigitCount = 4
+
+    public init(approvalRequest: JobApprovalRequest) {
+        displayName = Self.showingInvisibleScalars(in: approvalRequest.displayName)
+        inputSummary = Self.showingInvisibleScalars(in: approvalRequest.inputSummary)
+        targetLines = Self.unescapedTargetLines(for: approvalRequest.target).map { targetLine in
+            Self.showingInvisibleScalars(in: targetLine)
+        }
+        rawInputText = Self.showingInvisibleScalars(in: Self.prettyPrintedJSON(approvalRequest.toolInput), keeping: Self.jsonLayoutScalars)
+    }
+
+    // Replaces every format (Cf), control (Cc), line separator (Zl) and paragraph
+    // separator (Zp) scalar in `text`, other than those in `keptScalars`, with
+    // `\u{XXXX}` (uppercase hex, at least four digits).
+    public static func showingInvisibleScalars(in text: String, keeping keptScalars: Set<Unicode.Scalar> = []) -> String {
+        var shownText = ""
+        for unicodeScalar in text.unicodeScalars {
+            let generalCategory = unicodeScalar.properties.generalCategory
+            let isHiddenOrLineBreakingScalar = generalCategory == .format
+                || generalCategory == .control
+                || generalCategory == .lineSeparator
+                || generalCategory == .paragraphSeparator
+            guard isHiddenOrLineBreakingScalar, !keptScalars.contains(unicodeScalar) else {
+                shownText.unicodeScalars.append(unicodeScalar)
+                continue
+            }
+            let hexadecimalValue = String(unicodeScalar.value, radix: 16, uppercase: true)
+            let zeroPadding = String(repeating: "0", count: max(0, minimumEscapeHexadecimalDigitCount - hexadecimalValue.count))
+            shownText += "\\u{\(zeroPadding)\(hexadecimalValue)}"
+        }
+        return shownText
+    }
+
+    private static func unescapedTargetLines(for approvalTarget: JobApprovalTarget) -> [String] {
+        switch approvalTarget {
+        case .command(let commandLine, let workingDirectoryPath):
+            return [commandLine] + (workingDirectoryPath.map { ["in \($0)"] } ?? [])
+        case .files(let paths):
+            return paths
+        case .url(let address):
+            return [hostLine(for: address), address]
+        case .unspecified:
+            return []
+        }
+    }
+
+    private static func hostLine(for address: String) -> String {
+        guard let host = unambiguousHost(of: address) else {
+            return "Host: can't be read, check the full address"
+        }
+        return "Host: \(host)"
+    }
+
+    // The host the address reaches, or nil when the card can't be sure of it. Foundation's
+    // URL parser and the WHATWG one the CLI's fetch follows disagree on some addresses
+    // (measured: `https://evil.com\@apple.com` is apple.com to Foundation and evil.com to
+    // Node; `https:evil.com` has no host for Foundation), so a host is only named when the
+    // address has none of what they read differently: a backslash, a scheme without `//`,
+    // a user or password part, a scheme and host Foundation had to percent-encode, a percent
+    // sign in the scheme and host (WHATWG decodes it and then folds fullwidth and other
+    // look-alike characters to ASCII, so `%EF%BC%90%EF%BD%98%EF%BC%97%EF%BD%86.%EF%BC%91`
+    // reaches 127.0.0.1; a real host is never percent-encoded), or an IPv4 address written
+    // other than as four decimal numbers (`0x7f.1` and `2130706433` reach 127.0.0.1). Only
+    // the scheme and host are compared, so a path with accented letters still names its
+    // host. Lowercased the way the fetch reaches it, so `paypaI.com` shows as `paypai.com`.
+    static func unambiguousHost(of address: String) -> String? {
+        guard !address.contains("\\"),
+              let schemeSeparatorRange = address.range(of: "://")
+        else { return nil }
+        let addressAfterScheme = address[schemeSeparatorRange.upperBound...]
+        let authorityEndIndex = addressAfterScheme.firstIndex(where: { "/?#".contains($0) }) ?? addressAfterScheme.endIndex
+        let schemeAndAuthority = String(address[..<authorityEndIndex])
+        guard !schemeAndAuthority.contains("%"),
+              let parsedSchemeAndAuthority = URL(string: schemeAndAuthority),
+              parsedSchemeAndAuthority.absoluteString == schemeAndAuthority,
+              parsedSchemeAndAuthority.scheme?.count == address.distance(from: address.startIndex, to: schemeSeparatorRange.lowerBound),
+              parsedSchemeAndAuthority.user(percentEncoded: true) == nil,
+              parsedSchemeAndAuthority.password(percentEncoded: true) == nil,
+              let host = parsedSchemeAndAuthority.host(percentEncoded: true)?.lowercased(),
+              !host.isEmpty,
+              !isIPv4AddressWrittenUnusually(host)
+        else { return nil }
+        return host
+    }
+
+    // WHATWG reads a host whose last label is a number (decimal, or hexadecimal after
+    // `0x`) as an IPv4 address in any of several short forms; only the usual four decimal
+    // numbers, each 0 to 255 without a leading zero, read the same everywhere.
+    private static func isIPv4AddressWrittenUnusually(_ host: String) -> Bool {
+        let hostWithoutTrailingDot = host.hasSuffix(".") ? String(host.dropLast()) : host
+        let labels = hostWithoutTrailingDot.split(separator: ".", omittingEmptySubsequences: false)
+        guard let lastLabel = labels.last, isNumericIPv4Label(lastLabel) else { return false }
+        let isUsualFourDecimalNumbers = labels.count == 4 && labels.allSatisfy { label in
+            guard !label.isEmpty, label.allSatisfy(\.isASCII), label.allSatisfy(\.isNumber),
+                  let labelValue = Int(label), labelValue <= 255
+            else { return false }
+            return label == "0" || !label.hasPrefix("0")
+        }
+        return !isUsualFourDecimalNumbers
+    }
+
+    private static func isNumericIPv4Label(_ label: Substring) -> Bool {
+        guard !label.isEmpty else { return false }
+        if label.hasPrefix("0x") {
+            return label.dropFirst(2).allSatisfy(\.isHexDigit)
+        }
+        return label.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func prettyPrintedJSON(_ toolInput: JobJSONValue) -> String {
+        let rawInputEncoder = JSONEncoder()
+        rawInputEncoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        do {
+            return String(decoding: try rawInputEncoder.encode(toolInput), as: UTF8.self)
+        } catch {
+            return "Couldn't show the input: \(error.localizedDescription)"
         }
     }
 }

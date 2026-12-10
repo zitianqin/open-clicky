@@ -89,6 +89,82 @@ struct JobCardPresentationTests {
         #expect(hiddenCardCount == 2)
         let (allCards, _) = JobCardPresentation.cardStack(from: [olderFinished, newerFinished])
         #expect(allCards.map(\.title) == ["Newer finished", "Older finished"])
+
+        // Expanded, the stack shows every card that isn't dismissed, in the same order.
+        let expandedCards = JobCardPresentation.stackedCards(from: [olderFinished, waiting, dismissed, newerFinished, working, needingYou])
+        #expect(expandedCards.map(\.title) == ["Needs you", "Working", "Waiting", "Newer finished", "Older finished"])
+    }
+
+    // A follow-up the chat agent sent on its own must be seen, so it brings a dismissed
+    // card back even when the job was already waiting.
+    @Test func followUpBringsADismissedCardBack() throws {
+        var waitingRecord = try makeRecord(afterEvents: [])
+        waitingRecord.isDismissed = true
+        try waitingRecord.queueFollowUp(message: "Add a section on prices.")
+        #expect(!waitingRecord.isDismissed)
+    }
+
+    // Text from the agent (or a page it read) can't hide what an approval reaches: format
+    // and control scalars become visible escapes, an address shows its host on its own
+    // line, and only pretty-printed JSON keeps its line breaks.
+    @Test func approvalTextShowsInvisibleScalars() {
+        let reversedAddress = "https://example.com/\u{202E}moc.knab"
+        let fetchRequest = JobApprovalRequest(
+            requestID: "fetch",
+            toolName: "WebFetch",
+            displayName: "Fe\u{200B}tch",
+            inputSummary: "Read https://example.com/\u{202E}moc.knab\u{2028}now",
+            toolInput: .object(["url": .string(reversedAddress), "note": .string("zero\u{200B}width\u{85}next")]),
+            target: .url(reversedAddress)
+        )
+        let fetchText = JobApprovalCardText(approvalRequest: fetchRequest)
+        #expect(fetchText.targetLines == ["Host: example.com", "https://example.com/\\u{202E}moc.knab"])
+        #expect(fetchText.displayName == "Fe\\u{200B}tch")
+        #expect(fetchText.inputSummary == "Read https://example.com/\\u{202E}moc.knab\\u{2028}now")
+        #expect(fetchText.rawInputText.contains("\\u{202E}moc.knab"))
+        #expect(fetchText.rawInputText.contains("zero\\u{200B}width\\u{0085}next"))
+        #expect(fetchText.rawInputText.contains("\n"))
+        let rawInputHiddenScalars = fetchText.rawInputText.unicodeScalars.filter { unicodeScalar in
+            let generalCategory = unicodeScalar.properties.generalCategory
+            return (generalCategory == .format || generalCategory == .control) && unicodeScalar != "\n"
+        }
+        #expect(rawInputHiddenScalars.isEmpty)
+
+        let unreadableAddressText = JobApprovalCardText(approvalRequest: JobApprovalRequest(
+            requestID: "fetch", toolName: "WebFetch", displayName: "Fetch", inputSummary: "", toolInput: .null, target: .url("not an address")
+        ))
+        #expect(unreadableAddressText.targetLines == ["Host: can't be read, check the full address", "not an address"])
+
+        let commandText = JobApprovalCardText(approvalRequest: JobApprovalRequest(
+            requestID: "command", toolName: "Bash", displayName: "Bash", inputSummary: "", toolInput: .null,
+            target: .command(commandLine: "echo one\necho two", workingDirectoryPath: "/tmp/\u{200F}job")
+        ))
+        #expect(commandText.targetLines == ["echo one\\u{000A}echo two", "in /tmp/\\u{200F}job"])
+
+        #expect(JobApprovalCardText.showingInvisibleScalars(in: "plain café") == "plain café")
+    }
+
+    // The host line names a host only when Foundation and the WHATWG parser the CLI's
+    // fetch follows would read the same one (regression: `\\@` read as apple.com).
+    @Test func approvalHostIsOnlyNamedWhenUnambiguous() {
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://example.com/page?q=1") == "example.com")
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://evil.com\\@apple.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https:evil.com") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https:/evil.com") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://apple.com@evil.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://user:secret@evil.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://example.com/caf\u{E9}") == "example.com")
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://ex\u{E4}mple.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://paypaI.com/") == "paypai.com")
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://127.0.0.1:8080/") == "127.0.0.1")
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://0x7f.1/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://2130706433/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://0177.0.0.1/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://cafe.be/") == "cafe.be")
+        // Fullwidth `0x7f.1`, percent-encoded: WHATWG folds it to ASCII and reaches 127.0.0.1.
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://%EF%BC%90%EF%BD%98%EF%BC%97%EF%BD%86.%EF%BC%91/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://pay%C2%ADpal.com/") == nil)
+        #expect(JobApprovalCardText.unambiguousHost(of: "https://en.wikipedia.org/wiki/Caf%C3%A9") == "en.wikipedia.org")
     }
 
     // A dismissed card comes back when the job needs the user again: an approval, the
@@ -108,5 +184,26 @@ struct JobCardPresentationTests {
         jobRecord.isDismissed = true
         try jobRecord.applyLifecycleEvent(.resumeRequested, at: creationDate)
         #expect(!jobRecord.isDismissed)
+    }
+
+    // A follow-up (which the chat agent may have chosen on its own) shows while it
+    // waits and for the whole turn that runs it, not just until the model's first answer.
+    @Test func followUpShowsWhileItWaitsAndRuns() throws {
+        var jobRecord = try makeRecord(afterEvents: Self.running + [.turnFinished(.completed), .resumeRequested])
+        try jobRecord.queueFollowUp(message: "Add a section on prices.")
+        #expect(JobCardPresentation(jobRecord: jobRecord).followUpMessage == "Add a section on prices.")
+
+        try jobRecord.applyLifecycleEvent(.slotGranted, at: creationDate)
+        try jobRecord.applyLifecycleEvent(.sessionStarted, at: creationDate)
+        // The model has answered: the turn is no longer unanswered, but still running.
+        jobRecord.unansweredTurn = nil
+        #expect(JobCardPresentation(jobRecord: jobRecord).followUpMessage == "Add a section on prices.")
+
+        try jobRecord.applyLifecycleEvent(.turnFinished(.completed), at: creationDate)
+        #expect(JobCardPresentation(jobRecord: jobRecord).followUpMessage == nil)
+        #expect(jobRecord.turnInProgress == nil)
+
+        // The brief isn't a follow-up.
+        #expect(JobCardPresentation(jobRecord: try makeRecord(afterEvents: Self.running)).followUpMessage == nil)
     }
 }
