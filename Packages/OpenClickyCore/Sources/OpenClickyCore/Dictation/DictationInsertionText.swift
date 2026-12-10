@@ -8,14 +8,14 @@ import Foundation
 //
 // - Spacing: a space goes in front when the character right before the insertion point
 //   is neither whitespace nor an opening bracket or quote ("buy" + "some", but "(" +
-//   "some" and " " + "some").
+//   "some" and " " + "some"), and neither that character nor the first one typed is in a
+//   script written without spaces between words (Chinese, Japanese, Thai and the like).
 // - Sentence start (nothing before, a line break, or . ! ? and the like): the first
 //   letter is capitalised; the full stop stays.
 // - Mid-sentence (a letter, digit, comma, semicolon or dash before): the recognizer's
-//   capital on an ordinary first word is lowered, and its full stop is dropped, since the
-//   dictation most likely continues the sentence. "I" and words with more capitals
-//   ("NASA", "iPhone") are left alone. A name at the start ("Paris is …") is lowered
-//   too: the recognizer's capital can't be told apart from a name's.
+//   full stop is dropped, since the dictation most likely continues the sentence. The
+//   case is left alone: the recognizer's sentence capital can't be told apart from a
+//   name's ("Paris") or a German noun's, and lowering those would be wrong.
 // - Anything else (a colon, a closing quote, a symbol) leaves the transcript as it is.
 //
 // The app reads the text with Accessibility. When it can't be read, nothing is
@@ -36,9 +36,6 @@ public enum DictationInsertionText {
     // Marks after which the sentence goes on.
     static let midSentencePunctuationCharacters: Set<Character> = [",", ";", "-", "–", "—", "、", "，"]
 
-    // "I" and its contractions are capitalised mid-sentence too.
-    static let alwaysCapitalisedFirstWords: Set<String> = ["I", "I'm", "I’m", "I'll", "I’ll", "I've", "I’ve", "I'd", "I’d"]
-
     // The text to type for `transcript`. `textBeforeInsertionPoint` is up to
     // `precedingContextCharacterCount` characters right before the insertion point (the
     // start of the selection, which the paste replaces): "" at the start of the text, nil
@@ -52,14 +49,17 @@ public enum DictationInsertionText {
         case .sentenceStart:
             adjustedTranscript = capitalisingFirstLetter(of: trimmedTranscript)
         case .midSentence:
-            adjustedTranscript = removingRecognizerFullStop(from: loweringRecognizerCapital(of: trimmedTranscript))
+            adjustedTranscript = removingRecognizerFullStop(from: trimmedTranscript)
         case .unknown:
             adjustedTranscript = trimmedTranscript
         }
 
         guard let characterBeforeInsertionPoint = textBeforeInsertionPoint.last,
               !characterBeforeInsertionPoint.isWhitespace,
-              !openingCharacters.contains(characterBeforeInsertionPoint) else {
+              !openingCharacters.contains(characterBeforeInsertionPoint),
+              !isWrittenWithoutSpaces(characterBeforeInsertionPoint),
+              let firstInsertedCharacter = adjustedTranscript.first,
+              !isWrittenWithoutSpaces(firstInsertedCharacter) else {
             return adjustedTranscript
         }
         return " " + adjustedTranscript
@@ -100,19 +100,16 @@ public enum DictationInsertionText {
         return uppercasedFirstCharacter + text.dropFirst()
     }
 
-    // Lowers the capital the recognizer put on the first word, when that word has
-    // just the one capital (so "NASA" and "iPhone" keep theirs) and isn't "I".
-    private static func loweringRecognizerCapital(of text: String) -> String {
-        let firstWord = text.prefix { !$0.isWhitespace }
-            .trimmingCharacters(in: .punctuationCharacters.subtracting(CharacterSet(charactersIn: "'’")))
-        guard let firstCharacter = firstWord.first,
-              firstCharacter.isUppercase,
-              !firstWord.dropFirst().contains(where: \.isUppercase),
-              !alwaysCapitalisedFirstWords.contains(firstWord),
-              let firstCharacterOfText = text.first, firstCharacterOfText == firstCharacter else {
-            return text
-        }
-        return String(firstCharacter).lowercased() + text.dropFirst()
+    // Whether `character` belongs to a script written without spaces between words, by
+    // its Unicode Script_Extensions property, so marks shared by those scripts (the
+    // Japanese long vowel mark "ー", the ideographic comma "、") count too. Hangul isn't
+    // one: Korean puts spaces between words.
+    static func isWrittenWithoutSpaces(_ character: Character) -> Bool {
+        String(character).wholeMatch(of: #/
+            \p{Script_Extensions=Han} | \p{Script_Extensions=Hiragana} | \p{Script_Extensions=Katakana}
+            | \p{Script_Extensions=Thai} | \p{Script_Extensions=Lao} | \p{Script_Extensions=Khmer}
+            | \p{Script_Extensions=Myanmar}
+            /#) != nil
     }
 
     // Drops one closing full stop, but not an ellipsis, and not ? or !, which the user

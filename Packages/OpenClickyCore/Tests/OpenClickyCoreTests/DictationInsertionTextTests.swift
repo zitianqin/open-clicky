@@ -9,11 +9,11 @@ struct DictationInsertionTextTests {
     // MARK: - Spacing
 
     @Test func aSpaceGoesBetweenAWordAndTheDictation() {
-        #expect(insertedText("Some apples.", after: "I want to buy") == " some apples")
+        #expect(insertedText("Some apples.", after: "I want to buy") == " Some apples")
     }
 
     @Test func noSpaceAfterWhitespaceOrAnOpeningBracket() {
-        #expect(insertedText("Some apples.", after: "I want to buy ") == "some apples")
+        #expect(insertedText("Some apples.", after: "I want to buy ") == "Some apples")
         #expect(insertedText("Some apples.", after: "buy (") == "Some apples.")
         #expect(insertedText("Some apples.", after: "He said “") == "Some apples.")
     }
@@ -39,24 +39,48 @@ struct DictationInsertionTextTests {
 
     // MARK: - Mid-sentence
 
-    @Test func midSentenceTheRecognizersCapitalAndFullStopGo() {
-        #expect(insertedText("Some apples.", after: "apples, pears,") == " some apples")
-        #expect(insertedText("Twelve of them.", after: "we have 12") == " twelve of them")
+    @Test func midSentenceTheRecognizersFullStopGoes() {
+        #expect(insertedText("Some apples.", after: "apples, pears,") == " Some apples")
+        #expect(insertedText("Twelve of them.", after: "we have 12") == " Twelve of them")
+    }
+
+    // The recognizer's sentence capital can't be told from a name's or a German noun's.
+    @Test func midSentenceTheCaseIsLeftAlone() {
+        #expect(insertedText("Paris is lovely.", after: "I think") == " Paris is lovely")
+        #expect(insertedText("Haus ist groß.", after: "das") == " Haus ist groß")
     }
 
     @Test func midSentenceAQuestionMarkStays() {
-        #expect(insertedText("Is it raining?", after: "so") == " is it raining?")
+        #expect(insertedText("Is it raining?", after: "so") == " Is it raining?")
     }
 
     @Test func midSentenceAnEllipsisStays() {
-        #expect(insertedText("And then...", after: "well") == " and then...")
+        #expect(insertedText("And then...", after: "well") == " And then...")
     }
 
     @Test func iAndWordsWithMoreCapitalsKeepTheirCase() {
         #expect(insertedText("I think so.", after: "well") == " I think so")
-        #expect(insertedText("I'm here.", after: "well") == " I'm here")
         #expect(insertedText("NASA launched it.", after: "and") == " NASA launched it")
         #expect(insertedText("iPhone sales.", after: "and") == " iPhone sales")
+    }
+
+    // MARK: - Scripts written without spaces
+
+    @Test func noSpaceNextToChineseOrJapanese() {
+        #expect(insertedText("苹果", after: "我想买") == "苹果")
+        #expect(insertedText("りんご", after: "I want") == "りんご")
+        #expect(insertedText("apples", after: "東京の") == "apples")
+        // The long vowel mark is shared by Hiragana and Katakana.
+        #expect(insertedText("apples", after: "コーヒー") == "apples")
+    }
+
+    @Test func noSpaceNextToThai() {
+        #expect(insertedText("แอปเปิ้ล", after: "ฉันอยากซื้อ") == "แอปเปิ้ล")
+    }
+
+    // Korean puts spaces between words.
+    @Test func aSpaceGoesNextToKorean() {
+        #expect(insertedText("사과", after: "나는") == " 사과")
     }
 
     // MARK: - Unknown context
