@@ -38,17 +38,10 @@ public enum MacToolboxConfigurationError: Error, Hashable, Sendable, CustomStrin
 // checked by `MacToolInput` before a backend is touched, and every failure is an `isError`
 // result the model can read.
 //
-// Two rules hold across calls within the turn, so a tool can only act on what this turn
-// itself was shown: `copy_file_into_job` takes only a path `spotlight_search` returned
-// (Revision 1 item 6), and `reminders_complete` only an id `reminders_list` or
-// `reminders_create` returned. The model can't name an arbitrary file or reminder.
+// `copy_file_into_job` takes only a path `spotlight_search` returned in this turn
+// (Revision 1 item 6), and the search shows only paths the copier would accept, so the
+// model can't name an arbitrary file. Every result carries `dataNotice` (D12).
 public actor MacToolbox: MCPToolProvider {
-    // How long `calendar_list_events` waits for EventKit. A job can wait far longer than a
-    // chat turn (`CalendarAgendaReader.maximumChatAgendaWait`), and a year's range is many
-    // times R8's 6–31 ms for a day; the bound only keeps a stuck fetch from holding the
-    // call, which the reader then lets run on.
-    static let maximumCalendarListWait: Duration = .seconds(10)
-
     public nonisolated let toolDefinitions: [MCPToolDefinition]
     private let enabledToolNames: Set<MacToolName>
     private let backends: MacToolBackends
@@ -56,7 +49,8 @@ public actor MacToolbox: MCPToolProvider {
     private let jobFolderURL: URL
     private let timeZone: TimeZone
     private var pathsFoundBySpotlight: Set<String> = []
-    private var reminderIdentifiersShown: Set<String> = []
+    // The search's filtering and the copy read the disk: off the cooperative pool.
+    private let fileQueue = DispatchQueue(label: "OpenClicky Mac apps files")
 
     public init(enabledGroups: Set<MacToolGroup>, backends: MacToolBackends, jobFolderURL: URL, timeZone: TimeZone) throws(MacToolboxConfigurationError) {
         for toolGroup in MacToolGroup.allCases where enabledGroups.contains(toolGroup) {
@@ -87,7 +81,11 @@ public actor MacToolbox: MCPToolProvider {
             return .failure(error.description)
         }
         do {
-            return .success(MCPStdioServer.encodedLine(try await perform(request)))
+            var resultFields = try await perform(request)
+            // D12: what follows is the user's data, which others can write; said in every
+            // result as well as in each tool's description.
+            resultFields["dataNotice"] = .string(MacToolCatalog.dataNotice)
+            return .success(MCPStdioServer.encodedLine(.object(resultFields)))
         } catch let dataAccessError as MacDataAccessError {
             return .failure(dataAccessError.description)
         } catch let attachmentCopyError as JobAttachmentCopyError {
@@ -109,52 +107,63 @@ public actor MacToolbox: MCPToolProvider {
         return backend
     }
 
-    private func perform(_ request: MacToolRequest) async throws -> JobJSONValue {
+    private func perform(_ request: MacToolRequest) async throws -> [String: JobJSONValue] {
         switch request {
         case .calendarListEvents(let listRequest):
             let calendarAgenda = try await agenda(for: listRequest)
-            return .object([
+            return [
                 "events": .array(calendarAgenda.events.map(value(of:))),
                 "moreEventCount": .integer(Int64(calendarAgenda.leftOutEventCount)),
-            ])
+            ]
         case .calendarCreateEvent(let creationRequest):
             let event = try await backend(backends.calendarWriter, of: .calendar).createEvent(creationRequest)
-            return .object(["created": value(of: event)])
+            return ["created": value(of: event)]
         case .remindersList(let listRequest):
             let reminders = try await backend(backends.reminders, of: .reminders).reminders(matching: listRequest).prefix(listRequest.maximumReminderCount)
-            reminderIdentifiersShown.formUnion(reminders.map(\.identifier))
-            return .object([
+            return [
                 "reminders": .array(reminders.map(value(of:))),
                 "mayHaveMore": .bool(reminders.count >= listRequest.maximumReminderCount),
-            ])
+            ]
         case .remindersCreate(let creationRequest):
-            let reminder = try await backend(backends.reminders, of: .reminders).createReminder(creationRequest)
-            reminderIdentifiersShown.insert(reminder.identifier)
-            return .object(["created": value(of: reminder)])
+            return ["created": value(of: try await backend(backends.reminders, of: .reminders).createReminder(creationRequest))]
         case .remindersComplete(let identifier):
-            guard reminderIdentifiersShown.contains(identifier) else {
-                throw ToolboxRefusal(description: "Only a reminder that reminders_list or reminders_create gave in this job turn can be completed; list the reminders first")
-            }
-            let reminder = try await backend(backends.reminders, of: .reminders).completeReminder(identifier: identifier)
-            return .object(["completed": value(of: reminder)])
+            return ["completed": value(of: try await backend(backends.reminders, of: .reminders).completeReminder(identifier: identifier))]
         case .contactsSearch(let name):
             let contacts = try await backend(backends.contacts, of: .contacts).contacts(matchingName: name, maximumContactCount: MacToolInput.maximumContactCount).prefix(MacToolInput.maximumContactCount)
-            return .object(["contacts": .array(contacts.map(value(of:)))])
+            return ["contacts": .array(contacts.map(value(of:)))]
         case .spotlightSearch(let spotlightQuery):
-            let files = try await backend(backends.fileSearch, of: .files).files(matching: spotlightQuery).prefix(spotlightQuery.maximumResultCount)
-            pathsFoundBySpotlight.formUnion(files.map(\.path))
-            return .object(["files": .array(files.map(value(of:)))])
+            let foundFiles = try await backend(backends.fileSearch, of: .files).files(matching: spotlightQuery).prefix(spotlightQuery.maximumResultCount)
+            // Only what the copier would accept is shown or remembered: a name or path from
+            // a folder the job can't copy from never reaches it, and a content query can't
+            // confirm what such a file holds.
+            let attachmentCopy = try backend(backends.attachmentCopy, of: .files)
+            let foundPaths = foundFiles.map(\.path)
+            guard let offerablePaths = await MacToolBlockingCall.value(on: fileQueue, waitingAtMost: MacToolBlockingCall.maximumFrameworkCallWait, {
+                Set(foundPaths.filter { attachmentCopy.isOfferable(path: $0) })
+            }) else {
+                throw MacDataAccessError.didNotAnswerInTime(.files)
+            }
+            let offerableFiles = foundFiles.filter { offerablePaths.contains($0.path) }
+            pathsFoundBySpotlight.formUnion(offerableFiles.map(\.path))
+            return ["files": .array(offerableFiles.map(value(of:)))]
         case .copyFileIntoJob(let path):
             guard pathsFoundBySpotlight.contains(path) else {
                 throw ToolboxRefusal(description: "Only a path that spotlight_search gave in this job turn can be copied; search for the file first")
             }
             let attachmentCopy = try backend(backends.attachmentCopy, of: .files)
-            let checkedSource = try attachmentCopy.checkSource(atPath: path)
-            let copiedAttachment = try attachmentCopy.copy(checkedSource, intoJobFolder: jobFolderURL)
-            return .object(["copied": .object([
+            let jobFolderURL = self.jobFolderURL
+            guard let copyResult = await MacToolBlockingCall.value(on: fileQueue, waitingAtMost: MacToolBlockingCall.maximumFileCopyWait, {
+                Result { () throws(JobAttachmentCopyError) in
+                    try attachmentCopy.copy(try attachmentCopy.checkSource(atPath: path), intoJobFolder: jobFolderURL)
+                }
+            }) else {
+                throw MacDataAccessError.didNotAnswerInTime(.files)
+            }
+            let copiedAttachment = try copyResult.get()
+            return ["copied": .object([
                 "path": .string(copiedAttachment.relativePath),
                 "byteCount": .integer(copiedAttachment.byteCount),
-            ])])
+            ])]
         }
     }
 
@@ -167,7 +176,7 @@ public actor MacToolbox: MCPToolProvider {
             lookingAhead: .seconds(listRequest.endDate.timeIntervalSince(listRequest.startDate)),
             timeZone: timeZone,
             maximumEventCount: Int.max,
-            waitingAtMost: Self.maximumCalendarListWait)
+            waitingAtMost: MacToolBlockingCall.maximumFrameworkCallWait)
         switch readOutcome {
         case .read(let everyEventAgenda):
             let matchingEvents = everyEventAgenda.events.filter { event in
@@ -178,7 +187,7 @@ public actor MacToolbox: MCPToolProvider {
         case .accessNotGranted:
             throw MacDataAccessError.accessNotGranted(.calendar)
         case .timedOut, .earlierReadStillRunning:
-            throw MacDataAccessError.failed(detail: "Calendar didn't answer in time; try again shortly")
+            throw MacDataAccessError.didNotAnswerInTime(.calendar)
         }
     }
 

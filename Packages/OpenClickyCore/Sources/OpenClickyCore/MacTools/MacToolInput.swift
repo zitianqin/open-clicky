@@ -33,10 +33,9 @@ public struct MacToolInput: Sendable {
     public static let maximumReminderCount = 100
     public static let maximumContactCount = 25
 
-    // A year: any reasonable "what's on in …" question, while a typo'd year (2062) is caught.
-    public static let maximumListedDayCount = 366
-    // An event that long is almost certainly a mistaken date rather than a plan.
-    public static let maximumEventDayCount = 366
+    // A year, both for a listed range and an event's length: any reasonable "what's on
+    // in …" question, while a typo'd year (2062) or an event that long is a mistaken date.
+    public static let maximumDaySpan = 366
 
     // String caps: titles and names as long as any the apps show in full, notes long
     // enough for an agenda, all short enough to read on the approval card.
@@ -68,8 +67,8 @@ public struct MacToolInput: Sendable {
             let startDate = try startOfRange(try reader.requiredString("from"), field: "from")
             let endDate = try startOfRange(try reader.requiredString("to"), field: "to")
             guard endDate > startDate else { throw MacToolInputError("to must be after from") }
-            guard endDate.timeIntervalSince(startDate) <= Double(Self.maximumListedDayCount) * Self.secondsPerDay else {
-                throw MacToolInputError("from and to can be at most \(Self.maximumListedDayCount) days apart")
+            guard endDate.timeIntervalSince(startDate) <= Double(Self.maximumDaySpan) * Self.secondsPerDay else {
+                throw MacToolInputError("from and to can be at most \(Self.maximumDaySpan) days apart")
             }
             let matchingText = try reader.optionalText("query", maximumCharacterCount: Self.maximumSearchTextCharacterCount)
             request = .calendarListEvents(CalendarEventListRequest(startDate: startDate, endDate: endDate, matchingText: matchingText, maximumEventCount: Self.maximumCalendarEventCount))
@@ -184,8 +183,8 @@ public struct MacToolInput: Sendable {
         switch (start, end) {
         case (.moment(let startDate), .moment(let endDate)):
             guard endDate > startDate else { throw MacToolInputError("end must be after start") }
-            guard endDate.timeIntervalSince(startDate) <= Double(Self.maximumEventDayCount) * Self.secondsPerDay else {
-                throw MacToolInputError("an event can last at most \(Self.maximumEventDayCount) days")
+            guard endDate.timeIntervalSince(startDate) <= Double(Self.maximumDaySpan) * Self.secondsPerDay else {
+                throw MacToolInputError("an event can last at most \(Self.maximumDaySpan) days")
             }
             return .timed(startDate: startDate, endDate: endDate)
         case (.day(let firstDay), .day(let lastDay)):
@@ -196,8 +195,8 @@ public struct MacToolInput: Sendable {
                 throw MacToolInputError("start and end must be days that exist")
             }
             guard dayCount >= 0 else { throw MacToolInputError("end must be on or after start") }
-            guard dayCount < Self.maximumEventDayCount else {
-                throw MacToolInputError("an event can last at most \(Self.maximumEventDayCount) days")
+            guard dayCount < Self.maximumDaySpan else {
+                throw MacToolInputError("an event can last at most \(Self.maximumDaySpan) days")
             }
             return .allDay(firstDay: firstDay, lastDay: lastDay)
         default:
@@ -207,16 +206,20 @@ public struct MacToolInput: Sendable {
 
     // Foundation rolls impossible dates over (30 February becomes 2 March), so a date
     // exists only if it reads back as the same parts. A time skipped by a daylight-saving
-    // change reads back differently too and is refused the same way.
+    // change reads back differently too and is refused the same way. A day is compared by
+    // year, month and day only: where the clocks change at midnight (Santiago, Havana,
+    // Beirut) the day's first moment is 01:00, and the day still exists.
     private func dateExists(_ dateComponents: DateComponents, in dateTimeZone: TimeZone) -> Bool {
         let calendar = Self.gregorianCalendar(in: dateTimeZone)
         guard let date = calendar.date(from: dateComponents) else { return false }
         let readBackComponents = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        return readBackComponents.year == dateComponents.year
+        let isSameDay = readBackComponents.year == dateComponents.year
             && readBackComponents.month == dateComponents.month
             && readBackComponents.day == dateComponents.day
-            && readBackComponents.hour == (dateComponents.hour ?? 0)
-            && readBackComponents.minute == (dateComponents.minute ?? 0)
+        guard dateComponents.hour != nil else { return isSameDay }
+        return isSameDay
+            && readBackComponents.hour == dateComponents.hour
+            && readBackComponents.minute == dateComponents.minute
             && readBackComponents.second == (dateComponents.second ?? 0)
     }
 

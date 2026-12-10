@@ -34,6 +34,21 @@ struct MacToolInputTests {
         #expect(try input.date("2026-12-11T19:30:00+11:00", field: "x") == .moment(date(2026, 12, 11, 9, 30)))
     }
 
+    // Where the clocks change at midnight the day starts at 01:00, but the day exists.
+    @Test(arguments: [
+        ("America/Santiago", "2026-09-06"),
+        ("America/Havana", "2026-03-08"),
+        ("Asia/Beirut", "2026-03-29"),
+    ])
+    func acceptsADayWhoseMidnightIsSkipped(timeZoneIdentifier: String, dayText: String) throws {
+        let midnightInput = MacToolInput(timeZone: TimeZone(identifier: timeZoneIdentifier)!)
+        let dayParts = dayText.split(separator: "-").compactMap { Int($0) }
+        #expect(try midnightInput.date(dayText, field: "x") == .day(MacToolDay(year: dayParts[0], month: dayParts[1], day: dayParts[2])))
+        // The skipped midnight itself doesn't exist.
+        #expect(throws: MacToolInputError.self) { try midnightInput.date("\(dayText)T00:30", field: "x") }
+        #expect(try midnightInput.startOfRange(dayText, field: "x") < midnightInput.startOfRange("\(dayText)T12:00", field: "x"))
+    }
+
     @Test(arguments: [
         "2026-02-30", "2026-13-01", "2026-12-11T24:00", "2026-12-11T09:60", "2026-12-11T09:30:60",
         "26-12-11", "2026-12-11 09:30", "2026-12-11T09", "2026-12-11T09:30+11", "2026-12-11T09:30+19:00",
@@ -131,6 +146,35 @@ struct MacToolInputTests {
         #expect(try request(.copyFileIntoJob, ["path": .string("/Users/someone/a b.pdf ")]) == .copyFileIntoJob(path: "/Users/someone/a b.pdf "))
         #expect(refusal(.copyFileIntoJob, ["path": .string("")]) != nil)
         #expect(refusal(.copyFileIntoJob, ["path": .string("/" + String(repeating: "a", count: Int(PATH_MAX)))]) != nil)
+    }
+
+    // The schema and the validator can't drift: every property a schema lists is accepted
+    // with a valid value, and leaving out any field it marks required is refused.
+    @Test(arguments: MacToolName.allCases)
+    func schemaAndValidatorAgree(toolName: MacToolName) throws {
+        let validValuesByArgumentName: [String: JobJSONValue] = [
+            "from": .string("2026-12-11"), "to": .string("2026-12-12"), "query": .string("lease"),
+            "title": .string("Prep"), "start": .string("2026-12-11T09:00"), "end": .string("2026-12-11T10:00"),
+            "calendar": .string("Work"), "location": .string("Room 1"), "notes": .string("Agenda"),
+            "list": .string("Reminders"), "includeCompleted": .bool(true), "dueBefore": .string("2026-12-12"),
+            "due": .string("2026-12-11"), "id": .string("ABC"), "name": .string("Ada"),
+            "kind": .string("pdf"), "path": .string("/Users/someone/a.pdf"),
+        ]
+        let inputSchema = MacToolCatalog.definition(of: toolName).inputSchema
+        guard case .object(let propertySchemas) = inputSchema["properties"] else {
+            Issue.record("no properties")
+            return
+        }
+        let everyArgument = try propertySchemas.keys.reduce(into: [String: JobJSONValue]()) { arguments, argumentName in
+            arguments[argumentName] = try #require(validValuesByArgumentName[argumentName], "no test value for \(argumentName)")
+        }
+        #expect(refusal(toolName, everyArgument) == nil)
+        for requiredArgument in inputSchema["required"]?.arrayValue ?? [] {
+            let requiredName = try #require(requiredArgument.stringValue)
+            var argumentsWithoutIt = everyArgument
+            argumentsWithoutIt[requiredName] = nil
+            #expect(refusal(toolName, argumentsWithoutIt) == "\(requiredName) is required")
+        }
     }
 
     // Every tool refuses an argument its schema doesn't name, and every schema says so.

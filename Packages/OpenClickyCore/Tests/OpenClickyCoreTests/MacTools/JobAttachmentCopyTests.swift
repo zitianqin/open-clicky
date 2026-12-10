@@ -173,4 +173,32 @@ struct JobAttachmentCopyTests {
         }
         #expect(!FileManager.default.fileExists(atPath: jobFolderURL.appending(path: "attachments/a.txt").path))
     }
+
+    @Test func refusesAHardLinkedFile() throws {
+        defer { scratchHome.remove() }
+        let sourceURL = try scratchHome.writeFile("Projects/a.txt")
+        #expect(link(sourceURL.path, scratchHome.url("Projects/b.txt").path) == 0)
+        #expect(copyRefusal(sourceURL.path) == .hardLinked)
+    }
+
+    // Granting the home folder (or anything not a protected folder) can't switch the
+    // consent rule off.
+    @Test func ignoresAGrantWiderThanAProtectedFolder() throws {
+        defer { scratchHome.remove() }
+        let documentURL = try scratchHome.writeFile("Documents/notes.txt")
+        let homeGrantedCopier = JobAttachmentCopy(
+            homeFolderURL: scratchHome.homeFolderURL,
+            openClickyFolderURLs: [],
+            consentProtectedFolderURLs: [scratchHome.url("Documents")],
+            consentGrantedFolderURLs: [scratchHome.homeFolderURL])
+        #expect(copyRefusal(documentURL.path, copier: homeGrantedCopier) == .folderAccessNotGranted(folderName: "Documents"))
+        let subfolderGrantedCopier = JobAttachmentCopy(
+            homeFolderURL: scratchHome.homeFolderURL,
+            openClickyFolderURLs: [],
+            consentProtectedFolderURLs: [scratchHome.url("Documents")],
+            consentGrantedFolderURLs: [scratchHome.url("Documents")])
+        #expect(copyRefusal(documentURL.path, copier: subfolderGrantedCopier) == nil)
+        #expect(subfolderGrantedCopier.isOfferable(path: documentURL.path))
+        #expect(!homeGrantedCopier.isOfferable(path: documentURL.path))
+    }
 }

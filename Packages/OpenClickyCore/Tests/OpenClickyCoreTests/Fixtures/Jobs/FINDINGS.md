@@ -682,5 +682,5 @@ stdin (no model call); run 2 was one haiku turn calling two probe tools, with th
 - **Process:** the server's parent is the `claude` binary itself (its pid's command), its process group the
   launching process's (as §21), and its cwd the CLI's cwd, the job folder.
 
-**Design:** `MCPStdioServer` answers `server/discover` "method not found", negotiates 2025-11-25 (or the newest it
-knows), declares tools only, ignores `_meta`, and handles requests one at a time.
+**Design:** `MCPStdioServer` answers `server/discover` "method not found", echoes the protocol version the
+client asks for when it supports it (2025-11-25, 2025-06-18 or 2025-03-26) and answers 2025-11-25 to any other, declares tools only, ignores `_meta`, and handles requests one at a time.

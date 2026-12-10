@@ -76,22 +76,17 @@ struct MacToolboxTests {
         #expect(await calendarWriter.creationRequests.count == 1)
     }
 
-    // Only an id this turn was shown can be completed.
-    @Test func completesOnlyRemindersThisTurnListedOrMade() async throws {
+    // Ids are opaque, so any id is passed on; every result is marked as data (D12).
+    @Test func listsAndCompletesRemindersAndMarksResultsAsData() async throws {
         let remindersAccess = FakeRemindersAccess()
         await remindersAccess.setReminders([MacReminder(identifier: "listed-1", title: "Call", listName: "Reminders", due: .day(MacToolDay(year: 2026, month: 12, day: 11)), isCompleted: false)])
         let toolbox = try MacToolbox(enabledGroups: [.reminders], backends: MacToolBackends(reminders: remindersAccess), jobFolderURL: URL(filePath: "/nonexistent"), timeZone: timeZone)
-
-        let unseenResult = try await result(toolbox, .remindersComplete, ["id": .string("listed-1")])
-        #expect(unseenResult.isError)
-        #expect(await remindersAccess.completedIdentifiers.isEmpty)
-
         let listResult = try await result(toolbox, .remindersList)
         #expect(listResult.value?["reminders"]?.arrayValue?.first?["due"] == .string("2026-12-11"))
-        #expect(try await !result(toolbox, .remindersComplete, ["id": .string("listed-1")]).isError)
-        _ = try await result(toolbox, .remindersCreate, ["title": .string("New")])
-        #expect(try await !result(toolbox, .remindersComplete, ["id": .string("created-1")]).isError)
-        #expect(await remindersAccess.completedIdentifiers == ["listed-1", "created-1"])
+        #expect(listResult.value?["dataNotice"] == .string(MacToolCatalog.dataNotice))
+        #expect(try await !result(toolbox, .remindersComplete, ["id": .string("any-id")]).isError)
+        #expect(await remindersAccess.completedIdentifiers == ["any-id"])
+        #expect(toolbox.toolDefinitions.allSatisfy { $0.description.contains(MacToolCatalog.dataNotice) })
     }
 
     @Test func remindersWithoutAccessSaysWhichSwitch() async throws {
@@ -141,18 +136,57 @@ struct MacToolboxTests {
         #expect(try await result(toolbox, .copyFileIntoJob, ["path": .string(notFoundURL.path)]).isError)
     }
 
-    // The copier's own refusals still apply to a path Spotlight returned.
+    // The copier checks again at the copy: a path shown by the search that changed since
+    // (here, given a second name) is refused.
     @Test func aFoundPathIsStillCheckedByTheCopier() async throws {
         let scratchHome = try ScratchHomeFolder()
         defer { scratchHome.remove() }
-        let documentURL = try scratchHome.writeFile("Documents/notes.txt")
+        let documentURL = try scratchHome.writeFile("Projects/notes.txt")
         let fileSearch = FakeFileSearch()
         await fileSearch.setResults([MacFileSearchResult(path: documentURL.path, displayName: "notes.txt", contentTypeIdentifier: nil, modificationDate: nil)])
-        let attachmentCopy = JobAttachmentCopy(homeFolderURL: scratchHome.homeFolderURL, openClickyFolderURLs: [], consentProtectedFolderURLs: [scratchHome.url("Documents")], consentGrantedFolderURLs: [])
+        let attachmentCopy = JobAttachmentCopy(homeFolderURL: scratchHome.homeFolderURL, openClickyFolderURLs: [], consentProtectedFolderURLs: [], consentGrantedFolderURLs: [])
         let toolbox = try MacToolbox(enabledGroups: [.files], backends: MacToolBackends(fileSearch: fileSearch, attachmentCopy: attachmentCopy), jobFolderURL: try scratchHome.makeFolder("Jobs/job-1"), timeZone: timeZone)
-        _ = try await result(toolbox, .spotlightSearch, ["query": .string("notes")])
+        let searchResult = try await result(toolbox, .spotlightSearch, ["query": .string("notes")])
+        #expect(searchResult.value?["files"]?.arrayValue?.count == 1)
+        #expect(link(documentURL.path, scratchHome.url("Projects/other.txt").path) == 0)
         let copyResult = try await result(toolbox, .copyFileIntoJob, ["path": .string(documentURL.path)])
         #expect(copyResult.isError)
-        #expect(copyResult.text == JobAttachmentCopyError.folderAccessNotGranted(folderName: "Documents").description)
+        #expect(copyResult.text == JobAttachmentCopyError.hardLinked.description)
+    }
+
+    // A search result the copier would refuse is never shown or remembered: names from
+    // ungranted consent folders, other jobs' folders, hidden folders and ~/Library.
+    @Test func searchShowsOnlyPathsTheCopierWouldAccept() async throws {
+        let scratchHome = try ScratchHomeFolder()
+        defer { scratchHome.remove() }
+        let shownURL = try scratchHome.writeFile("Projects/lease.pdf")
+        let hiddenPaths = [
+            try scratchHome.writeFile("Documents/lease.pdf"),
+            try scratchHome.writeFile("OpenClicky Jobs/other-job/output/lease.pdf"),
+            try scratchHome.writeFile(".private/lease.pdf"),
+            try scratchHome.writeFile("Library/Mail/lease.eml"),
+        ].map(\.path)
+        #expect(chflags(scratchHome.url("Library").path, UInt32(UF_HIDDEN)) == 0)
+        let fileSearch = FakeFileSearch()
+        await fileSearch.setResults(([shownURL.path] + hiddenPaths + ["/etc/lease.pdf"]).map { MacFileSearchResult(path: $0, displayName: "lease", contentTypeIdentifier: nil, modificationDate: nil) })
+        let attachmentCopy = JobAttachmentCopy(homeFolderURL: scratchHome.homeFolderURL, openClickyFolderURLs: [scratchHome.url("OpenClicky Jobs")], consentProtectedFolderURLs: [scratchHome.url("Documents")], consentGrantedFolderURLs: [])
+        let toolbox = try MacToolbox(enabledGroups: [.files], backends: MacToolBackends(fileSearch: fileSearch, attachmentCopy: attachmentCopy), jobFolderURL: try scratchHome.makeFolder("Jobs/job-1"), timeZone: timeZone)
+        let searchResult = try await result(toolbox, .spotlightSearch, ["query": .string("lease")])
+        #expect(searchResult.value?["files"]?.arrayValue?.map { $0["path"]?.stringValue } == [shownURL.path])
+        for hiddenPath in hiddenPaths {
+            #expect(try await result(toolbox, .copyFileIntoJob, ["path": .string(hiddenPath)]).text.contains("spotlight_search"))
+        }
+    }
+
+    // A stuck framework gives an answer after the wait instead of hanging the call.
+    @Test func blockingWorkThatOverrunsGivesUp() async {
+        let releaseWork = DispatchSemaphore(value: 0)
+        let outcome = await MacToolBlockingCall.value(on: DispatchQueue(label: "test stuck work"), waitingAtMost: .milliseconds(50)) { () -> Int in
+            releaseWork.wait()
+            return 1
+        }
+        #expect(outcome == nil)
+        releaseWork.signal()
+        #expect(await MacToolBlockingCall.value(on: DispatchQueue(label: "test quick work"), waitingAtMost: .seconds(5)) { 2 } == 2)
     }
 }

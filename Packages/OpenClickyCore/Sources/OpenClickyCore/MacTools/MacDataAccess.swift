@@ -140,6 +140,8 @@ public enum MacDataAccessError: Error, Hashable, Sendable, CustomStringConvertib
     case calendarNotFound(name: String, availableNames: [String])
     case reminderListNotFound(name: String, availableNames: [String])
     case reminderNotFound(identifier: String)
+    // The framework (or its daemon) didn't answer within the call's wait.
+    case didNotAnswerInTime(MacToolGroup)
     case failed(detail: String)
 
     public var description: String {
@@ -152,6 +154,8 @@ public enum MacDataAccessError: Error, Hashable, Sendable, CustomStringConvertib
             return "There's no reminders list named \(Self.quoted(name)). Lists: \(availableNames.map(Self.quoted).joined(separator: ", "))."
         case .reminderNotFound(let identifier):
             return "There's no reminder with id \(Self.quoted(identifier))."
+        case .didNotAnswerInTime(let toolGroup):
+            return "\(toolGroup.displayName) didn't answer in time; try again shortly."
         case .failed(let detail):
             return "It didn't work: \(detail)"
         }
@@ -160,5 +164,29 @@ public enum MacDataAccessError: Error, Hashable, Sendable, CustomStringConvertib
     // JSON string quoting, so a name holding quotes or line breaks reads unambiguously.
     private static func quoted(_ text: String) -> String {
         MCPStdioServer.encodedLine(.string(text))
+    }
+}
+
+// Blocking framework work (EventKit, Contacts, MDQuery, a file copy) runs on the caller's
+// private serial queue, never on Swift's cooperative pool, and the tool call waits at
+// most `maximumWait` (`TaskDeadline`): a stuck daemon gives a tool error instead of a hung
+// call. The work itself can't be cancelled and runs on; a serial queue means at most one
+// such call is stuck per backend, and later calls time out behind it.
+enum MacToolBlockingCall {
+    // EventKit and Contacts answer in milliseconds (spike R8: 6–31 ms for a day's events,
+    // 141 ms for every contact cold) and Spotlight in well under a second (R6: 273 ms
+    // cold); ten seconds is far past any of them and still short for a job waiting on it.
+    static let maximumFrameworkCallWait: Duration = .seconds(10)
+    // A 25 MB copy on a local disk takes well under a second; a disk that slow is stuck.
+    static let maximumFileCopyWait: Duration = .seconds(30)
+
+    // Nil when `maximumWait` passed (or the caller was cancelled) first.
+    static func value<Value: Sendable>(on queue: DispatchQueue, waitingAtMost maximumWait: Duration, _ work: @escaping @Sendable () -> Value) async -> Value? {
+        let blockingWork = Task {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
+                queue.async { continuation.resume(returning: work()) }
+            }
+        }
+        return await TaskDeadline.value(of: blockingWork, waitingAtMost: maximumWait)
     }
 }

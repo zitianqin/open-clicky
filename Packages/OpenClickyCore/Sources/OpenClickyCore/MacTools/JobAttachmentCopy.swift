@@ -19,6 +19,7 @@ public enum JobAttachmentCopyError: Error, Hashable, Sendable, CustomStringConve
     // prompt (plan D5): only folders OpenClicky has already been allowed are read.
     case folderAccessNotGranted(folderName: String)
     case notARegularFile
+    case hardLinked
     case tooLarge(byteLimit: Int)
     case notLocal
     case notDownloaded
@@ -45,6 +46,8 @@ public enum JobAttachmentCopyError: Error, Hashable, Sendable, CustomStringConve
             return "OpenClicky hasn't been allowed to read \(folderName). The user can allow it in OpenClicky's Settings › Context"
         case .notARegularFile:
             return "It isn't a regular file"
+        case .hardLinked:
+            return "The file has more than one name (a hard link), so it can't be copied"
         case .tooLarge(let byteLimit):
             return "The file is larger than \(ByteCountFormatter.string(fromByteCount: Int64(byteLimit), countStyle: .file))"
         case .notLocal:
@@ -88,8 +91,10 @@ public struct CopiedJobAttachment: Hashable, Sendable {
 // folders and outside folders macOS would ask about unless already allowed, local, fully
 // downloaded and at most `maximumAttachmentByteCount`.
 //
-// `checkSource` looks only at names and `lstat`, which never waits on a consent prompt
-// (spike R4); `copy` then opens each folder from the home folder down with `openat`
+// `checkSource` opens nothing: it reads names and metadata (`lstat`, and the link
+// resolution `JobStore.isItem` does), which never wait on a consent prompt (spike R4),
+// and the same rule decides which Spotlight results the job is shown (`isOfferable`).
+// `copy` then opens each folder from the home folder down with `openat`
 // and `O_NOFOLLOW` and the file with `O_NOFOLLOW | O_NONBLOCK`, so a folder or file swapped
 // for a link since the check is refused rather than followed, and the opened file must
 // still be the one checked (device, inode, size, modification time). The destination is
@@ -118,7 +123,11 @@ public struct JobAttachmentCopy: Sendable {
         self.homeFolderURL = homeFolderURL
         self.openClickyFolderURLs = openClickyFolderURLs
         self.consentProtectedFolderURLs = consentProtectedFolderURLs
-        self.consentGrantedFolderURLs = consentGrantedFolderURLs
+        // Only a protected folder, or a folder inside one, can be granted: anything wider
+        // (the home folder itself) would switch the consent rule off.
+        self.consentGrantedFolderURLs = consentGrantedFolderURLs.filter { grantedFolderURL in
+            consentProtectedFolderURLs.contains { JobStore.isItem(at: grantedFolderURL, insideFolder: $0) }
+        }
     }
 
     // The copier for this user: OpenClicky's folders are the skills folders jobs must not
@@ -139,7 +148,35 @@ public struct JobAttachmentCopy: Sendable {
 
     // MARK: Checking
 
+    // The rule every path the job is shown or may copy must pass: `MacToolbox` drops a
+    // `spotlight_search` result that fails it (so a name or path from a folder the job
+    // can't copy from never reaches it, and a content query can't confirm what such a
+    // file holds), and `checkSource` applies it before a copy. Nothing is opened: names,
+    // then metadata reads (`lstat`, and the link resolution `JobStore.isItem` does),
+    // which never wait on a consent prompt (spike R4).
+    public func isOfferable(path: String) -> Bool {
+        do {
+            let relativePathComponents = try relativePathComponentsPassingNameRules(path)
+            _ = try lastItemStatus(walking: relativePathComponents, requiringCopyableFile: false)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     public func checkSource(atPath path: String) throws(JobAttachmentCopyError) -> CheckedAttachmentSource {
+        let relativePathComponents = try relativePathComponentsPassingNameRules(path)
+        let fileStatus = try lastItemStatus(walking: relativePathComponents, requiringCopyableFile: true)
+        var fileSystemStatus = statfs()
+        guard statfs(itemPath(of: relativePathComponents), &fileSystemStatus) == 0 else { throw Self.statError(errno) }
+        guard fileSystemStatus.f_flags & UInt32(MNT_LOCAL) != 0 else { throw .notLocal }
+        return CheckedAttachmentSource(relativePathComponents: relativePathComponents, identity: DocumentFileIdentity(fileStatus: fileStatus))
+    }
+
+    // The path below the home folder, if its names pass: a plain absolute path in the home
+    // folder, no dot-named item, no package folder on the way, not in OpenClicky's folders,
+    // not in a consent-protected folder OpenClicky hasn't been allowed.
+    private func relativePathComponentsPassingNameRules(_ path: String) throws(JobAttachmentCopyError) -> [String] {
         guard path.hasPrefix("/") else { throw .notAPlainAbsolutePath }
         let pathComponents = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst().map(String.init)
         guard !pathComponents.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
@@ -154,10 +191,17 @@ public struct JobAttachmentCopy: Sendable {
         if let hiddenName = relativePathComponents.first(where: { $0.hasPrefix(".") }) {
             throw .hiddenPathComponent(name: hiddenName)
         }
+        // The same package test `FocusedDocumentReference` uses: a folder whose extension
+        // names a declared package type.
+        for folderName in relativePathComponents.dropLast() {
+            let folderExtension = (folderName as NSString).pathExtension
+            if !folderExtension.isEmpty, let packageType = UTType(filenameExtension: folderExtension, conformingTo: .package), packageType.isDeclared {
+                throw .insidePackage(name: folderName)
+            }
+        }
         let sourceURL = relativePathComponents.reduce(homeFolderURL) { partialURL, pathComponent in
             partialURL.appending(path: pathComponent, directoryHint: .notDirectory)
         }
-        // By name, before anything on disk is touched below the home folder.
         guard !openClickyFolderURLs.contains(where: { JobStore.isItem(at: sourceURL, insideFolder: $0) }) else {
             throw .openClickyFolder
         }
@@ -165,42 +209,43 @@ public struct JobAttachmentCopy: Sendable {
            !consentGrantedFolderURLs.contains(where: { JobStore.isItem(at: sourceURL, insideFolder: $0) }) {
             throw .folderAccessNotGranted(folderName: consentProtectedFolderURL.lastPathComponent)
         }
+        return relativePathComponents
+    }
 
-        var itemPath = homeFolderURL.path
+    // `lstat` of each item below the home folder: no link and no hidden item anywhere, and
+    // folders on the way; when copying, a copyable file at the end. Returns the last status.
+    private func lastItemStatus(walking relativePathComponents: [String], requiringCopyableFile: Bool) throws(JobAttachmentCopyError) -> stat {
         var fileStatus = stat()
-        for (componentIndex, pathComponent) in relativePathComponents.enumerated() {
-            itemPath += (itemPath.hasSuffix("/") ? "" : "/") + pathComponent
+        for componentIndex in relativePathComponents.indices {
             let relativePath = relativePathComponents[...componentIndex].joined(separator: "/")
-            guard lstat(itemPath, &fileStatus) == 0 else {
+            guard lstat(itemPath(of: Array(relativePathComponents[...componentIndex])), &fileStatus) == 0 else {
                 throw Self.statError(errno)
             }
             let isLastComponent = componentIndex == relativePathComponents.count - 1
-            try Self.checkItem(named: pathComponent, relativePath: relativePath, fileStatus: fileStatus, isFile: isLastComponent)
+            try Self.checkItem(named: relativePathComponents[componentIndex], relativePath: relativePath, fileStatus: fileStatus, isFile: isLastComponent, requiringCopyableFile: requiringCopyableFile)
         }
-        var fileSystemStatus = statfs()
-        guard statfs(itemPath, &fileSystemStatus) == 0 else { throw Self.statError(errno) }
-        guard fileSystemStatus.f_flags & UInt32(MNT_LOCAL) != 0 else { throw .notLocal }
-        return CheckedAttachmentSource(relativePathComponents: relativePathComponents, identity: DocumentFileIdentity(fileStatus: fileStatus))
+        return fileStatus
+    }
+
+    private func itemPath(of relativePathComponents: [String]) -> String {
+        ([homeFolderURL.path.hasSuffix("/") ? String(homeFolderURL.path.dropLast()) : homeFolderURL.path] + relativePathComponents).joined(separator: "/")
     }
 
     // The checks made on each item on the way, from `lstat` while checking and from the
     // opened descriptor's `fstat` while copying.
-    private static func checkItem(named itemName: String, relativePath: String, fileStatus: stat, isFile: Bool) throws(JobAttachmentCopyError) {
+    private static func checkItem(named itemName: String, relativePath: String, fileStatus: stat, isFile: Bool, requiringCopyableFile: Bool = true) throws(JobAttachmentCopyError) {
         let itemKind = fileStatus.st_mode & S_IFMT
         if itemKind == S_IFLNK { throw .link(relativePath: relativePath) }
         if fileStatus.st_flags & UInt32(UF_HIDDEN) != 0 { throw .hiddenPathComponent(name: itemName) }
-        if isFile {
+        if !isFile {
+            guard itemKind == S_IFDIR else { throw .missing }
+        } else if requiringCopyableFile {
             guard itemKind == S_IFREG else { throw .notARegularFile }
+            // A hard link is the same file under another name, possibly in a folder the
+            // job may not copy from; nothing on disk says which name is the original.
+            guard fileStatus.st_nlink <= 1 else { throw .hardLinked }
             guard fileStatus.st_flags & UInt32(SF_DATALESS) == 0 else { throw .notDownloaded }
             guard fileStatus.st_size <= maximumAttachmentByteCount else { throw .tooLarge(byteLimit: maximumAttachmentByteCount) }
-        } else {
-            guard itemKind == S_IFDIR else { throw .missing }
-            // The same package test `FocusedDocumentReference` uses: a folder whose
-            // extension names a declared package type.
-            let folderExtension = (itemName as NSString).pathExtension
-            if !folderExtension.isEmpty, let packageType = UTType(filenameExtension: folderExtension, conformingTo: .package), packageType.isDeclared {
-                throw .insidePackage(name: itemName)
-            }
         }
     }
 
@@ -210,15 +255,13 @@ public struct JobAttachmentCopy: Sendable {
     // own name or, when that is taken, "name 2.ext" and so on. A failure part-way removes
     // the partial copy.
     public func copy(_ source: CheckedAttachmentSource, intoJobFolder jobFolderURL: URL) throws(JobAttachmentCopyError) -> CopiedJobAttachment {
-        // A file evicted to iCloud after the check would be downloaded by reading it, and
-        // OpenClicky makes no network requests of its own: this thread's reads fail rather
-        // than download (restored before returning), as `DocumentTextExtraction` does.
-        let previousDatalessPolicy = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
-        guard previousDatalessPolicy >= 0,
-              setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
-        else { throw .unreadable(detail: String(cString: strerror(errno))) }
-        defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, previousDatalessPolicy) }
+        // A file evicted to iCloud since the check is refused rather than downloaded.
+        try DatalessFileReads.withoutDownloading(failure: { JobAttachmentCopyError.unreadable(detail: String(cString: strerror($0))) }) { () throws(JobAttachmentCopyError) in
+            try copyWithoutDownloading(source, intoJobFolder: jobFolderURL)
+        }
+    }
 
+    private func copyWithoutDownloading(_ source: CheckedAttachmentSource, intoJobFolder jobFolderURL: URL) throws(JobAttachmentCopyError) -> CopiedJobAttachment {
         let sourceDescriptor = try openCheckedSource(source)
         defer { close(sourceDescriptor) }
         let attachmentsFolderDescriptor = try openAttachmentsFolder(inJobFolder: jobFolderURL)

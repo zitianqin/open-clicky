@@ -5,11 +5,22 @@ import Foundation
 // needed) over the user's home folder, the only folder `JobAttachmentCopy` copies from.
 // The query string and its cap come only from `SpotlightQuery`, so the user's words are
 // always escaped and the cap always set. Spotlight's index is read through `mds`, so the
-// search itself opens no file and causes no folder-consent prompt.
+// search itself opens no file and causes no folder-consent prompt. `MDQueryExecute`
+// blocks, so it runs on `spotlightQueue` within `MacToolBlockingCall.maximumFrameworkCallWait`.
 public struct SpotlightFileSearch: MacFileSearch {
+    private let spotlightQueue = DispatchQueue(label: "OpenClicky Mac apps Spotlight")
+
     public init() {}
 
     public func files(matching spotlightQuery: SpotlightQuery) async throws(MacDataAccessError) -> [MacFileSearchResult] {
+        let callResult = await MacToolBlockingCall.value(on: spotlightQueue, waitingAtMost: MacToolBlockingCall.maximumFrameworkCallWait) {
+            Result { () throws(MacDataAccessError) in try Self.runQuery(spotlightQuery) }
+        }
+        guard let callResult else { throw .didNotAnswerInTime(.files) }
+        return try callResult.get()
+    }
+
+    private static func runQuery(_ spotlightQuery: SpotlightQuery) throws(MacDataAccessError) -> [MacFileSearchResult] {
         guard let metadataQuery = MDQueryCreate(kCFAllocatorDefault, spotlightQuery.queryString as CFString, nil, nil) else {
             throw .failed(detail: "Spotlight couldn't read the search")
         }
