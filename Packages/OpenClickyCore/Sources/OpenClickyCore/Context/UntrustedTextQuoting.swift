@@ -33,7 +33,11 @@ enum UntrustedTextQuoting {
     // control, line separator and paragraph separator character is written as `\u{XXXX}`
     // (`JobApprovalCardText.showingInvisibleScalars`), so a bidi override can't make
     // quoted text read differently from what it is.
-    static let keptInvisibleScalars: Set<Unicode.Scalar> = ["\n", "\r", "\t", "\u{200C}", "\u{200D}"]
+    static let keptInvisibleScalars: Set<Unicode.Scalar> = Set<Unicode.Scalar>(["\n", "\r", "\t"]).union(joinerScalars)
+    // The zero-width non-joiner and joiner: invisible, but part of how emoji ("👩‍💻") and
+    // scripts such as Persian and the Indic scripts are spelled, so every path that shows
+    // or speaks third-party text keeps them as they are.
+    static let joinerScalars: Set<Unicode.Scalar> = ["\u{200C}", "\u{200D}"]
 
     struct QuotedPart: Equatable {
         // Empty when left out.
