@@ -24,6 +24,10 @@ public struct ConversationEntry: Sendable, Hashable, Identifiable {
     public let id: UUID
     public let origin: ConversationEntryOrigin
     public let userText: String
+    // Whether the answer is read aloud as it streams. A voice message's answer is; a
+    // typed one's isn't (the user is reading, maybe in a meeting, and can ask for it
+    // with Read aloud); a suggestion's answer follows the answer it came from.
+    public let isAnswerSpoken: Bool
     // The answer as shown: `AgentReplyStreamParser`'s displayable text, so it never holds
     // a directive tag. Line breaks are kept.
     public fileprivate(set) var answerText: String
@@ -31,6 +35,9 @@ public struct ConversationEntry: Sendable, Hashable, Identifiable {
     // answer has them, and only until the next message is sent.
     public fileprivate(set) var suggestedNextSteps: [String]
     public fileprivate(set) var state: ConversationEntryState
+    // What became of the answer's JOB directive ("Sent that to “Report”.", or why it
+    // was refused), for an answer that isn't spoken: a spoken answer says it instead.
+    public fileprivate(set) var jobDirectiveOutcomeLine: String?
 }
 
 // The chat as the app shows it: what the user said and what the agent answered, oldest
@@ -48,6 +55,13 @@ public struct ConversationTranscript: Sendable, Hashable {
 
     public private(set) var entries: [ConversationEntry] = []
 
+    // The agent the conversation was started with by New chat or an agent switch, for
+    // the one "New chat with <agent>" divider above the entries; nil at launch, when
+    // there is no earlier conversation to set this one apart from. Not an entry: it
+    // isn't a message, so it never counts toward `maximumShownEntryCount` and the agent
+    // never remembers it.
+    public private(set) var newConversationAgentDisplayName: String?
+
     public init() {}
 
     // The user sent a message; its answer starts streaming. The app runs one turn at a
@@ -56,6 +70,7 @@ public struct ConversationTranscript: Sendable, Hashable {
     // oldest entries go once there are more than `maximumShownEntryCount`.
     @discardableResult
     public mutating func userSent(_ userText: String, origin: ConversationEntryOrigin) -> ConversationEntry.ID {
+        let isAnswerSpoken = isAnswerSpoken(forMessageWith: origin)
         for entryIndex in entries.indices {
             if entries[entryIndex].state == .streaming {
                 entries[entryIndex].state = .stopped
@@ -66,9 +81,11 @@ public struct ConversationTranscript: Sendable, Hashable {
             id: UUID(),
             origin: origin,
             userText: userText,
+            isAnswerSpoken: isAnswerSpoken,
             answerText: "",
             suggestedNextSteps: [],
-            state: .streaming
+            state: .streaming,
+            jobDirectiveOutcomeLine: nil
         )
         entries.append(newEntry)
         let excessEntryCount = entries.count - Self.maximumShownEntryCount
@@ -76,6 +93,17 @@ public struct ConversationTranscript: Sendable, Hashable {
             entries.removeFirst(excessEntryCount)
         }
         return newEntry.id
+    }
+
+    // Whether a new message's answer is spoken. A suggestion is only ever offered under
+    // the latest answer, so it follows that one: clicking a suggestion under a typed
+    // answer gets a silent answer, under a spoken one a spoken answer.
+    private func isAnswerSpoken(forMessageWith origin: ConversationEntryOrigin) -> Bool {
+        switch origin {
+        case .voice: return true
+        case .typed: return false
+        case .suggestion: return entries.last?.isAnswerSpoken ?? true
+        }
     }
 
     // `displayableTextDelta` from `AgentReplyStreamUpdate`.
@@ -108,9 +136,19 @@ public struct ConversationTranscript: Sendable, Hashable {
         }
     }
 
-    // New chat, or a switch to another agent (which starts its own conversation).
-    public mutating func startedNewConversation() {
+    // An answered entry's JOB directive was carried out or refused; `line` says how.
+    public mutating func jobDirectiveOutcomeAdded(_ line: String, to entryID: ConversationEntry.ID) {
+        guard let entryIndex = entries.firstIndex(where: { $0.id == entryID }),
+              entries[entryIndex].state == .answered
+        else { return }
+        entries[entryIndex].jobDirectiveOutcomeLine = line
+    }
+
+    // New chat, or a switch to another agent (which starts its own conversation), with
+    // the agent the new conversation is with.
+    public mutating func startedNewConversation(withAgentNamed agentDisplayName: String) {
         entries = []
+        newConversationAgentDisplayName = agentDisplayName
     }
 
     private mutating func updateStreamingEntry(_ entryID: ConversationEntry.ID, _ update: (inout ConversationEntry) -> Void) {

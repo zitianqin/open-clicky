@@ -2,9 +2,10 @@
 //  AgentSettingsSection.swift
 //  OpenClicky
 //
-//  The panel's Agent section: which agent answers (Claude Code or Codex),
-//  whether its CLI is ready (and what to do if it isn't), how it's signed in,
-//  and which model it uses. Every list here comes from the system at runtime.
+//  The panel's Agent section: which agent answers (Claude Code or Codex) and
+//  which model it uses (one menu, `AgentAndModelMenuContent`, shared with the
+//  shelf's composer), whether its CLI is ready (and what to do if it isn't)
+//  and how it's signed in. Every list here comes from the system at runtime.
 //  The voice that speaks answers is picked in the settings window.
 //
 
@@ -14,9 +15,6 @@ import SwiftUI
 struct AgentSettingsSection: View {
     @ObservedObject var agentSetupManager: AgentSetupManager
     @ObservedObject var speechRecognitionSettings: SpeechRecognitionSettings
-    /// Names the CLI's own default model while the CLI hasn't listed it
-    /// (once listed, the CLI's own name for its default entry is shown).
-    private static let unlistedCommandLineDefaultModelDisplayName = "Default"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -37,7 +35,13 @@ struct AgentSettingsSection: View {
                     }
                 }
 
-                modelPickerRow
+                if let replacedSavedModelNotice = agentSetupManager.replacedSavedModelNotice {
+                    Text(replacedSavedModelNotice)
+                        .font(.system(size: 10))
+                        .foregroundColor(DS.Colors.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 24)
+                }
             }
 
             if !speechRecognitionSettings.isOnDeviceRecognitionAvailable {
@@ -64,7 +68,7 @@ struct AgentSettingsSection: View {
                         .foregroundColor(isAgentStatusAProblem ? DS.Colors.warning : DS.Colors.textTertiary)
                         .frame(width: 16)
 
-                    agentPicker
+                    agentAndModelMenu
                 }
 
                 Spacer()
@@ -89,7 +93,7 @@ struct AgentSettingsSection: View {
     private var agentStatusBadge: some View {
         switch agentSetupManager.setupStatus {
         case .checking:
-            Text("Checking…")
+            Text(agentSetupManager.setupStatus.shortDisplayText)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(DS.Colors.textTertiary)
         case .ready:
@@ -97,25 +101,15 @@ struct AgentSettingsSection: View {
                 Circle()
                     .fill(DS.Colors.success)
                     .frame(width: 6, height: 6)
-                Text("Ready")
+                Text(agentSetupManager.setupStatus.shortDisplayText)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(DS.Colors.success)
             }
-        case .notInstalled:
-            problemBadge("Not installed")
-        case .notLoggedIn:
-            problemBadge("Not logged in")
-        case .needsUpdate:
-            problemBadge("Needs update")
-        case .failed:
-            problemBadge("Couldn't start")
+        case .notInstalled, .notLoggedIn, .needsUpdate, .failed:
+            Text(agentSetupManager.setupStatus.shortDisplayText)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(DS.Colors.warning)
         }
-    }
-
-    private func problemBadge(_ problemText: String) -> some View {
-        Text(problemText)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundColor(DS.Colors.warning)
     }
 
     private var isAgentStatusAProblem: Bool {
@@ -144,91 +138,25 @@ struct AgentSettingsSection: View {
         }
     }
 
-    // MARK: - Agent
+    // MARK: - Agent and model
 
-    /// The agent's name, as a menu that switches to the other agent. The
-    /// section header already says this is the agent, so the name is the
-    /// row's only label.
-    private var agentPicker: some View {
-        PanelMenu(selectedOptionDisplayName: agentSetupManager.selectedAgentKind.displayName) {
-            Picker("Agent", selection: selectedAgentKindBinding) {
-                ForEach(AgentKind.allCases) { agentKind in
-                    Text(agentKind.displayName).tag(agentKind)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
+    /// "<agent> · <model>" as a menu that switches either. The section header
+    /// already says this is the agent, so the label is the row's only text.
+    /// Capped so a long model name can't push the status badge out.
+    private var agentAndModelMenu: some View {
+        PanelMenu(
+            selectedOptionDisplayName: AgentAndModelMenuContent.menuLabel(for: agentSetupManager),
+            maximumWidth: Self.agentAndModelMenuMaximumWidth
+        ) {
+            AgentAndModelMenuContent(agentSetupManager: agentSetupManager)
         }
+        .accessibilityLabel("Agent and model")
+        .accessibilityValue(AgentAndModelMenuContent.menuLabel(for: agentSetupManager))
     }
 
-    private var selectedAgentKindBinding: Binding<AgentKind> {
-        Binding(
-            get: { agentSetupManager.selectedAgentKind },
-            set: { agentSetupManager.selectAgent($0) }
-        )
-    }
-
-    // MARK: - Model
-
-    private var modelPickerRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            valueRow(systemImageName: "cpu", title: "Model") {
-                if agentSetupManager.availableModelOptions.isEmpty {
-                    // The CLI hasn't listed its models yet (or can't), so it
-                    // runs the saved model or its own default.
-                    Text(selectedModelDisplayName)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(DS.Colors.textTertiary)
-                } else {
-                    PanelMenu(selectedOptionDisplayName: selectedModelDisplayName) {
-                        Picker("Model", selection: selectedModelValueBinding) {
-                            ForEach(agentSetupManager.availableModelOptions.filter { !$0.isOverflow }) { modelOption in
-                                Text(modelOption.displayName).tag(modelOption.value)
-                            }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-
-                        let moreModelOptions = agentSetupManager.availableModelOptions.filter(\.isOverflow)
-                        if !moreModelOptions.isEmpty {
-                            Menu("More models") {
-                                Picker("More models", selection: selectedModelValueBinding) {
-                                    ForEach(moreModelOptions) { modelOption in
-                                        Text(modelOption.displayName).tag(modelOption.value)
-                                    }
-                                }
-                                .pickerStyle(.inline)
-                                .labelsHidden()
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let replacedSavedModelNotice = agentSetupManager.replacedSavedModelNotice {
-                Text(replacedSavedModelNotice)
-                    .font(.system(size: 10))
-                    .foregroundColor(DS.Colors.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 24)
-            }
-        }
-    }
-
-    private var selectedModelValueBinding: Binding<String> {
-        Binding(
-            get: { agentSetupManager.activeModelOption?.value ?? "" },
-            set: { agentSetupManager.selectModel(value: $0) }
-        )
-    }
-
-    /// The listed name of the model the agent runs; while it isn't listed,
-    /// the saved model's value or the placeholder for the CLI's default.
-    private var selectedModelDisplayName: String {
-        agentSetupManager.activeModelOption?.displayName
-            ?? agentSetupManager.selectedModelValue
-            ?? Self.unlistedCommandLineDefaultModelDisplayName
-    }
+    /// The panel is 320 wide less its padding; this leaves room for the
+    /// terminal icon and the widest status badge beside the menu.
+    private static let agentAndModelMenuMaximumWidth: CGFloat = 190
 
     // MARK: - Shared row pieces
 

@@ -4,7 +4,8 @@
 //
 //  The shelf: one borderless, non-activating panel that hangs from the
 //  notch (or sits at the top right of a screen without one) and holds the
-//  latest answer with its suggestions and the background-job cards. The
+//  latest answer with its suggestions, the conversation with its message
+//  composer, and the background-job cards. The
 //  package's `ShelfGeometry` places it and `ShelfPresentation` decides how
 //  much of it shows; this owns the window, the screen it's on, the outside
 //  click monitor and the events that move the shelf between its modes.
@@ -13,6 +14,7 @@
 import AppKit
 import Combine
 import OpenClickyCore
+import os
 import SwiftUI
 
 /// A non-activating panel that can still become key, so a click on the
@@ -53,6 +55,22 @@ final class ShelfState: ObservableObject {
     /// An answer is on screen in the overlay's caption instead of spoken
     /// (`AnswerSpeechRouter.silentAnswerText`): Stop has it to clear.
     @Published fileprivate(set) var isShowingSilentAnswer = false
+    /// A push-to-talk press or a dictation holds the microphone, so a typed
+    /// message would be refused: Send is dimmed.
+    @Published fileprivate(set) var isMicrophoneBusy = false
+}
+
+/// The composer's draft and focus, apart from `ShelfState` so typing
+/// re-renders the composer alone. The draft lives here, in memory only,
+/// rather than in the view: closing the shelf (Esc, a click outside) drops
+/// the composer's view but keeps what the user was typing.
+@MainActor
+final class ShelfComposerState: ObservableObject {
+    @Published var draftText = ""
+    /// Set when the user asked for the composer (a click on the pill or the
+    /// peek, the Message button, the Open Message shortcut); the composer
+    /// takes the focus when it sees it, on appearing or at once, and clears it.
+    @Published var isFocusRequested = false
 }
 
 /// The open shelf's content size as SwiftUI laid it out, and the mode and
@@ -73,9 +91,12 @@ final class ShelfPanelManager {
     /// (`.screenSaver`) flies over both.
     private static let shelfWindowLevel = NSWindow.Level.statusBar
 
+    private static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "ShelfPanelManager")
+
     private let companionManager: CompanionManager
     private let jobsModel: JobsModel
     private let shelfState = ShelfState()
+    private let shelfComposerState = ShelfComposerState()
     private var shelfPresentation = ShelfPresentation()
     private var panel: ShelfPanel?
     private var hostingView: NSView?
@@ -131,6 +152,11 @@ final class ShelfPanelManager {
                 self?.shelfState.isShowingSilentAnswer = isShowingSilentAnswer
             }
             .store(in: &cancellables)
+        companionManager.isMicrophoneBusyForShelfInteractionsPublisher
+            .sink { [weak self] isMicrophoneBusy in
+                self?.shelfState.isMicrophoneBusy = isMicrophoneBusy
+            }
+            .store(in: &cancellables)
         jobsModel.cardShowRequests
             .sink { [weak self] in
                 self?.handle(.jobCardShowRequested)
@@ -138,7 +164,11 @@ final class ShelfPanelManager {
             .store(in: &cancellables)
         companionManager.shelfEvents
             .sink { [weak self] shelfEvent in
-                self?.handle(shelfEvent)
+                if shelfEvent == .messageComposerRequested {
+                    self?.openComposerForTyping(by: shelfEvent)
+                } else {
+                    self?.handle(shelfEvent)
+                }
             }
             .store(in: &cancellables)
         companionManager.$isShownInScreenRecordings
@@ -180,12 +210,18 @@ final class ShelfPanelManager {
     private func createPanel() {
         let shelfView = ShelfView(
             shelfState: shelfState,
+            shelfComposerState: shelfComposerState,
             jobsModel: jobsModel,
+            agentSetupManager: companionManager.agentSetupManager,
             actions: ShelfActions(
-                expand: { [weak self] in self?.expandFromClick() },
+                expand: { [weak self] in self?.openComposerForTyping(by: .pillClicked) },
                 sendSuggestion: { [weak self] suggestedNextStep in self?.companionManager.sendSuggestion(suggestedNextStep) },
+                sendTypedMessage: { [weak self] draftText in self?.companionManager.sendTypedMessage(draftText) ?? false },
+                readAloud: { [weak self] conversationEntryID in self?.companionManager.readAloud(conversationEntryID) },
                 stopAnswer: { [weak self] in self?.companionManager.stopAnswer() },
                 startNewChat: { [weak self] in self?.companionManager.startNewChat() },
+                dismiss: { [weak self] in self?.dismissShelf() },
+                composerFocused: { [weak self] in self?.handle(.composerFocused) },
                 reportOpenContentMeasurement: { [weak self] openContentMeasurement in
                     self?.openContentMeasurementDidChange(openContentMeasurement)
                 },
@@ -226,7 +262,7 @@ final class ShelfPanelManager {
         shelfPanel.contentView = hostingView
         self.hostingView = hostingView
         shelfPanel.escapePressed = { [weak self] in
-            self?.handle(.dismissRequested)
+            self?.dismissShelf()
         }
         panel = shelfPanel
     }
@@ -270,20 +306,47 @@ final class ShelfPanelManager {
         placePanel()
     }
 
+    /// Esc or a click outside. A silent (typed) answer still streaming stays
+    /// as a peek, since it's never spoken and would otherwise go on with
+    /// nothing on screen. Dismissing always gives the keyboard back: a peek
+    /// left behind is ordered out first, so the app the user was in takes
+    /// their typing again, and `placePanel` brings it back without making it
+    /// key (it does that only for a shelf that is closing, and a peek is open).
+    private func dismissShelf() {
+        let latestConversationEntry = shelfState.conversationTranscript.entries.last
+        let isUnspokenAnswerStreaming = latestConversationEntry.map { conversationEntry in
+            conversationEntry.state == .streaming && !conversationEntry.isAnswerSpoken
+        } ?? false
+        if isUnspokenAnswerStreaming, let panel, panel.isKeyWindow {
+            panel.orderOut(nil)
+        }
+        handle(.dismissRequested(isUnspokenAnswerStreaming: isUnspokenAnswerStreaming))
+    }
+
     private func handle(_ shelfEvent: ShelfEvent) {
         shelfPresentation.handle(shelfEvent)
         updateShelf()
     }
 
-    /// A click on the pill or the peek: the only time the shelf takes the
-    /// keyboard. Opening on its own (a job needing the user) never does,
-    /// so it can't take typing from the app the user is in.
-    private func expandFromClick() {
-        handle(.pillClicked)
-        // A click on an empty pill opens nothing; taking the keyboard then
-        // would send the user's typing to an invisible panel.
-        guard shelfState.mode == .peek || shelfState.mode == .expanded else { return }
-        panel?.makeKey()
+    /// A click on the pill or the peek, the Message button or the Open
+    /// Message shortcut: the only times the shelf takes the keyboard, with
+    /// the composer focused. Opening on its own (a job needing the user)
+    /// never does, so it can't take typing from the app the user is in.
+    /// The panel is non-activating, so the app in front keeps its menu bar.
+    private func openComposerForTyping(by userRequestEvent: ShelfEvent) {
+        handle(userRequestEvent)
+        // Taking the keyboard for a shelf that didn't open would send the
+        // user's typing to an invisible panel.
+        guard shelfState.mode == .expanded, let panel else { return }
+        panel.makeKey()
+        // Measured in a scratch app on macOS 27.2: `makeKey` on this kind of
+        // panel from a timer, a Carbon hot key and a click in another
+        // OpenClicky panel each made it key and it took typing. Should it
+        // ever not, the user's typing goes to the app in front, so say so.
+        if !panel.isKeyWindow {
+            Self.logger.fault("The shelf didn't become key for the composer; typing goes to the app in front")
+        }
+        shelfComposerState.isFocusRequested = true
     }
 
     // MARK: - Window
@@ -401,7 +464,7 @@ final class ShelfPanelManager {
                 MainActor.assumeIsolated {
                     guard let self, let panel = self.panel else { return }
                     guard !panel.frame.contains(NSEvent.mouseLocation) else { return }
-                    self.handle(.dismissRequested)
+                    self.dismissShelf()
                 }
             }
         } else if !isShelfOpen, let outsideClickMonitor {

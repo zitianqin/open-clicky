@@ -4,7 +4,8 @@
 //
 //  The one place that listens system-wide for OpenClicky's shortcuts and
 //  owns which shortcut each purpose uses (saved in UserDefaults): push to
-//  talk now, and dictation, which stays unbound until the user records one.
+//  talk, and dictation and Open Message, which stay unbound until the user
+//  records them.
 //  One listen-only CGEvent tap serves every modifier-only shortcut, because
 //  Carbon hot keys need a key; each shortcut with a key is its own Carbon hot
 //  key, which reports press and release and keeps the key from reaching the
@@ -489,6 +490,7 @@ final class GlobalShortcutMonitor: ObservableObject {
         switch shortcutPurpose {
         case .pushToTalk: return 1
         case .dictation: return 2
+        case .openMessage: return 3
         }
     }
 
@@ -546,6 +548,7 @@ final class GlobalShortcutMonitor: ObservableObject {
         switch shortcutPurpose {
         case .pushToTalk: return "pushToTalkShortcut"
         case .dictation: return "dictationShortcut"
+        case .openMessage: return "openMessageShortcut"
         }
     }
 
