@@ -82,6 +82,12 @@ final class CompanionManager: ObservableObject {
     /// "introduce yourself" prompt streams in.
     private var isOnboardingDemoPointingInProgress = false
 
+    /// True from a run's start until its welcome reports finishing (or the
+    /// run is cancelled). Unlike `activeOnboardingSequenceIdentifier`, which
+    /// stays set after a run ends normally, this says whether a window is
+    /// still playing the welcome, which a screen change must not take away.
+    private var isOnboardingWelcomePlaying = false
+
     // MARK: - Onboarding Prompt Bubble
 
     /// Text streamed character-by-character on the cursor after the onboarding demo finishes.
@@ -250,6 +256,7 @@ final class CompanionManager: ObservableObject {
     private var speechSynthesizerSpeakingCancellable: AnyCancellable?
     private var silentAnswerCancellable: AnyCancellable?
     private var jobAnnouncementFeedCancellable: AnyCancellable?
+    private var screenParametersCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
     private var pendingKeyboardShortcutStartTask: Task<Void, Never>?
     /// True from a push-to-talk press that started listening until that
@@ -378,6 +385,7 @@ final class CompanionManager: ObservableObject {
         bindDictationBusyState()
         bindSpeechSynthesizerSpeakingState()
         bindSilentAnswerState()
+        bindScreenParameterChanges()
         // Checks the agent CLI and starts its session now, so the first
         // question (or the onboarding demo) doesn't wait for it.
         agentSetupManager.start()
@@ -450,6 +458,7 @@ final class CompanionManager: ObservableObject {
 
         let onboardingSequenceIdentifier = playWelcomeAnimation ? UUID() : nil
         activeOnboardingSequenceIdentifier = onboardingSequenceIdentifier
+        isOnboardingWelcomePlaying = playWelcomeAnimation
 
         overlayWindowManager.showOverlay(
             onScreens: NSScreen.screens,
@@ -457,6 +466,74 @@ final class CompanionManager: ObservableObject {
             onboardingSequenceIdentifier: onboardingSequenceIdentifier
         )
         isOverlayVisible = true
+    }
+
+    /// Screens added, removed, rearranged or changing resolution: the overlay
+    /// has one window per screen, built for that screen's frame, so it follows
+    /// every change while it's shown. Delivered on the main queue, where
+    /// AppKit posts it.
+    private func bindScreenParameterChanges() {
+        screenParametersCancellable = NotificationCenter.default
+            .publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.reconcileOverlayWithCurrentScreens()
+            }
+    }
+
+    /// Keeps the windows of unchanged displays (their cursor state carries
+    /// on), removes those of displays that are gone or changed frame, and
+    /// adds plain windows for new or changed ones. Does nothing while the
+    /// overlay is hidden or fading out.
+    ///
+    /// While an onboarding welcome is playing, taking away a window built
+    /// for it may take the welcome with it, and its completion would never
+    /// come, leaving the run (and the transient hide waiting for it) stuck.
+    /// So then the whole overlay is rebuilt plain, which cancels the run, the
+    /// same as any other overlay rebuild (Replay starts it again). Windows
+    /// added for new displays are plain, so there is never a second welcome,
+    /// and removing them (as a new display's frame settles) leaves the run
+    /// alone. The demo needs no rebuild: its agent turn doesn't use a window,
+    /// its pointing checks the screen first (`canPointAtElement`), and a
+    /// flight whose window goes ends below through
+    /// `detectedElementPointingDidFinish`, which streams the prompt in.
+    private func reconcileOverlayWithCurrentScreens() {
+        guard let reconciliation = overlayWindowManager.reconciliationWithCurrentScreens(),
+              reconciliation.changesAnything else {
+            return
+        }
+
+        if isOnboardingWelcomePlaying && overlayWindowManager.removesAnyOnboardingWelcomeWindow(reconciliation) {
+            print("🖥️ Screens changed during onboarding; rebuilding the overlay and ending the run")
+            showCursorOverlay(playWelcomeAnimation: false)
+            // The run was what kept a transient overlay up; with it gone,
+            // nothing else may be left to start the fade.
+            scheduleTransientHideIfNeeded()
+            return
+        }
+
+        overlayWindowManager.applyScreenReconciliation(reconciliation)
+
+        // A pointing target is flown only by the window of its display. If
+        // that window was just removed or rebuilt, no flight will ever
+        // finish, and the target would keep the buddy hidden on every screen
+        // and the transient overlay up, so the pointing ends here.
+        if let detectedElementDisplayFrame,
+           !reconciliation.screensToKeep.contains(where: { $0.frame == detectedElementDisplayFrame }) {
+            print("🎯 Element pointing: its screen changed; dropping the target")
+            detectedElementPointingDidFinish()
+        }
+    }
+
+    /// Whether a pointing target captured on a display with this frame can be
+    /// flown to now. The screenshot's mapping was captured at the start of
+    /// the turn; if the display was removed or changed frame since, its
+    /// coordinates no longer match any overlay window, and setting the target
+    /// would hide the buddy on every screen while no window flies to it.
+    private func canPointAtElement(onDisplayFrame displayFrame: CGRect) -> Bool {
+        let currentScreenFrames = OverlayWindowManager.currentOverlayScreens().map(\.frame)
+        return currentScreenFrames.contains(displayFrame)
+            && overlayWindowManager.hasOverlayWindow(forScreenFrame: displayFrame)
     }
 
     /// Ends the current voice response so something else can take over the
@@ -577,6 +654,7 @@ final class CompanionManager: ObservableObject {
         speechSynthesizerSpeakingCancellable?.cancel()
         silentAnswerCancellable?.cancel()
         jobAnnouncementFeedCancellable?.cancel()
+        screenParametersCancellable?.cancel()
         accessibilityCheckTimer?.invalidate()
         accessibilityCheckTimer = nil
     }
@@ -1639,6 +1717,10 @@ final class CompanionManager: ObservableObject {
             print("🎯 Element pointing: no element")
             return
         }
+        guard canPointAtElement(onDisplayFrame: targetScreenCapture.coordinateMapping.displayFrame) else {
+            print("🎯 Element pointing: its screen changed since the screenshot; not pointing")
+            return
+        }
         let pointCoordinate = CGPoint(x: pointTarget.pixelX, y: pointTarget.pixelY)
 
         // The spinner hides the triangle, so make sure the flight is visible.
@@ -1781,6 +1863,7 @@ final class CompanionManager: ObservableObject {
     /// callback, the demo request, the pointing follow-up, and the prompt.
     private func cancelOnboardingSequence() {
         activeOnboardingSequenceIdentifier = nil
+        isOnboardingWelcomePlaying = false
         onboardingDemoTask?.cancel()
         onboardingDemoTask = nil
         isOnboardingDemoPointingInProgress = false
@@ -1791,6 +1874,7 @@ final class CompanionManager: ObservableObject {
     /// has faded out. Starts the pointing demo if this run is still current.
     func onboardingWelcomeAnimationDidFinish(onboardingSequenceIdentifier: UUID) {
         guard onboardingSequenceIdentifier == activeOnboardingSequenceIdentifier else { return }
+        isOnboardingWelcomePlaying = false
         startOnboardingDemoInteraction()
     }
 
@@ -1965,6 +2049,12 @@ final class CompanionManager: ObservableObject {
             // Don't fly off if the user pressed the hotkey or onboarding
             // restarted while the demo turn was in flight.
             guard !Task.isCancelled else { return false }
+            // With no window to fly in, the prompt streams in straight away,
+            // as when there is nothing to point at.
+            guard canPointAtElement(onDisplayFrame: cursorScreenCapture.coordinateMapping.displayFrame) else {
+                print("🎯 Onboarding demo: its screen changed since the screenshot; not pointing")
+                return false
+            }
 
             isOnboardingDemoPointingInProgress = true
 
