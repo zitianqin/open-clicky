@@ -28,6 +28,9 @@ public struct UpcomingMeetingCandidate: Hashable, Sendable {
     public let location: String?
     // At least one attendee who isn't the user: a solo block ("Gym") isn't a meeting.
     public let hasOtherAttendees: Bool
+    // The user is an attendee or the organiser: a colleague's meeting seen on a shared or
+    // delegated calendar has other attendees too, but isn't the user's to go to.
+    public let isUserTakingPart: Bool
     // The event's availability is "free": holds and FYIs, not something to be at.
     public let isFree: Bool
     // The same two flags `CalendarEvent` carries: not happening for the user.
@@ -44,6 +47,7 @@ public struct UpcomingMeetingCandidate: Hashable, Sendable {
         isAllDay: Bool,
         location: String?,
         hasOtherAttendees: Bool,
+        isUserTakingPart: Bool,
         isFree: Bool,
         isCancelled: Bool,
         isDeclinedByUser: Bool
@@ -54,6 +58,7 @@ public struct UpcomingMeetingCandidate: Hashable, Sendable {
         self.isAllDay = isAllDay
         self.location = location
         self.hasOtherAttendees = hasOtherAttendees
+        self.isUserTakingPart = isUserTakingPart
         self.isFree = isFree
         self.isCancelled = isCancelled
         self.isDeclinedByUser = isDeclinedByUser
@@ -62,7 +67,7 @@ public struct UpcomingMeetingCandidate: Hashable, Sendable {
 
 // Which events get a heads-up (plan D3, without the join-link clause: Join is cut). Every
 // rule must hold, so a field the source can't read and reports as the safe value (no other
-// attendees, free) means no heads-up rather than a wrong one. Tentative and unanswered
+// attendees, the user not taking part, free) means no heads-up rather than a wrong one. Tentative and unanswered
 // invitations still qualify: the user may well go.
 enum MeetingHeadsUpEligibility {
     static func qualifies(_ candidate: UpcomingMeetingCandidate) -> Bool {
@@ -71,6 +76,7 @@ enum MeetingHeadsUpEligibility {
             && !candidate.isDeclinedByUser
             && !candidate.isFree
             && candidate.hasOtherAttendees
+            && candidate.isUserTakingPart
     }
 }
 

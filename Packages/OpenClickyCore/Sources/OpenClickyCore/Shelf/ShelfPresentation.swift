@@ -173,9 +173,9 @@ public struct ShelfPresentation: Hashable, Sendable {
     }
 
     // A peek with no answer to show closes, rather than waiting, invisible, to come
-    // back when something unrelated arrives; so does an expanded shelf a job or a meeting
-    // opened on its own once it has neither a conversation nor a card. The expanded shelf the user
-    // opened always has its composer to show.
+    // back when something unrelated arrives; so does an expanded shelf a job or a
+    // meeting opened on its own once it has neither a conversation nor a card. The
+    // expanded shelf the user opened always has its composer to show.
     private mutating func closeIfNothingToShow() {
         switch openness {
         case .peeking where !hasConversation:

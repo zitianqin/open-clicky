@@ -55,16 +55,7 @@ struct MeetingHeadsUpCardView: View {
                 JobCardButton(title: "Dismiss", accessibilityLabel: "Dismiss the heads-up", action: dismiss)
             }
         }
-        .padding(12)
-        .frame(width: JobCardStackView.cardWidth, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: DS.CornerRadius.extraLarge, style: .continuous)
-                .fill(DS.Colors.background)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.CornerRadius.extraLarge, style: .continuous)
-                .stroke(DS.Colors.borderSubtle, lineWidth: 1)
-        )
+        .shelfCardChrome()
         .accessibilityElement(children: .contain)
         // Labelled by its title, or by the line without details while they're hidden.
         .accessibilityLabel(areDetailsHidden ? lineWithoutDetails : card.meetings[0].title)

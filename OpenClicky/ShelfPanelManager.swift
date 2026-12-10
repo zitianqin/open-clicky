@@ -60,9 +60,10 @@ final class ShelfState: ObservableObject {
     @Published fileprivate(set) var isMicrophoneBusy = false
     /// `MeetingHeadsUpScheduler.cards`, soonest first.
     @Published fileprivate(set) var meetingHeadsUpCards: [MeetingHeadsUpGroup] = []
-    /// Another app is using the microphone while windows show in screen
-    /// recordings: the user may be sharing their screen, so meeting cards
-    /// hide titles and locations (Revision 1 item 7). Follows both live.
+    /// Another app is using the microphone (or OpenClicky can't tell) while
+    /// windows show in screen recordings: the user may be sharing their
+    /// screen, so meeting cards hide titles and locations (Revision 1 item
+    /// 7). Follows all three live.
     @Published fileprivate(set) var areMeetingDetailsHidden = false
 }
 
@@ -174,11 +175,14 @@ final class ShelfPanelManager {
                 self?.meetingHeadsUpCardsDidChange(meetingHeadsUpCards)
             }
             .store(in: &cancellables)
+        // Fails closed: while the monitor can't tell (it then reports nobody
+        // else using the microphone, so speech isn't wrongly silenced), the
+        // user may still be in a call, so details stay hidden.
         companionManager.microphoneUseMonitor.$microphoneUseState
             .map(\.isAnotherProcessUsingMicrophone)
-            .combineLatest(companionManager.$isShownInScreenRecordings)
-            .map { isAnotherAppUsingMicrophone, isShownInScreenRecordings in
-                isAnotherAppUsingMicrophone && isShownInScreenRecordings
+            .combineLatest(companionManager.microphoneUseMonitor.isMonitoringFailingPublisher, companionManager.$isShownInScreenRecordings)
+            .map { isAnotherAppUsingMicrophone, isMicrophoneMonitoringFailing, isShownInScreenRecordings in
+                (isAnotherAppUsingMicrophone || isMicrophoneMonitoringFailing) && isShownInScreenRecordings
             }
             .removeDuplicates()
             .sink { [weak self] areMeetingDetailsHidden in

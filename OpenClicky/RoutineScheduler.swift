@@ -44,13 +44,13 @@ final class RoutineScheduler {
     private let networkPathMonitor = NWPathMonitor()
     /// Path updates arrive here, then hop to the main actor.
     private let networkPathMonitorQueue = DispatchQueue(label: "com.openclicky.OpenClicky.RoutineScheduler.networkPath")
-    private var notificationObservers: [(center: NotificationCenter, observer: NSObjectProtocol)] = []
+    private let notificationObservations = NotificationObservations()
     private var schedulerEventsCancellable: AnyCancellable?
     private var networkAvailabilityConsumptionTask: Task<Void, Never>?
     /// The effects of every event, carried out one list after another: a
     /// sleep must be noted before the plan that follows reads the failure
     /// streak, and an older plan's timer must not be armed after a newer one's.
-    private var latestEffectsTask: Task<Void, Never>?
+    private let effectChain = SerialEffectChain<RoutineSchedulerState.Effect>()
     private var hasStarted = false
 
     private static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "RoutineScheduler")
@@ -101,24 +101,16 @@ final class RoutineScheduler {
         }
     }
 
-    /// Delivered on the main queue whatever thread posts it (the clock and
-    /// time-zone notifications don't document theirs), so the handler can
-    /// say it's on the main actor. The event is made when the notification
-    /// arrives, so a sleep or wake carries that moment.
+    /// The event is made when the notification arrives, so a sleep or wake
+    /// carries that moment.
     private func observe(_ notificationName: Notification.Name, on notificationCenter: NotificationCenter, makeEvent: @escaping @MainActor () -> RoutineSchedulerState.Event) {
-        let observer = notificationCenter.addObserver(forName: notificationName, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                Self.logger.notice("\(notificationName.rawValue, privacy: .public)")
-                self?.handle(makeEvent())
-            }
+        notificationObservations.observe(notificationName, on: notificationCenter) { [weak self] in
+            Self.logger.notice("\(notificationName.rawValue, privacy: .public)")
+            self?.handle(makeEvent())
         }
-        notificationObservers.append((notificationCenter, observer))
     }
 
     deinit {
-        for (notificationCenter, observer) in notificationObservers {
-            notificationCenter.removeObserver(observer)
-        }
         networkPathMonitor.cancel()
         networkAvailabilityConsumptionTask?.cancel()
     }
@@ -130,13 +122,8 @@ final class RoutineScheduler {
     }
 
     private func carryOut(_ effects: [RoutineSchedulerState.Effect]) {
-        guard !effects.isEmpty else { return }
-        let previousEffectsTask = latestEffectsTask
-        latestEffectsTask = Task { [weak self] in
-            await previousEffectsTask?.value
-            for effect in effects {
-                await self?.carryOut(effect)
-            }
+        effectChain.carryOut(effects) { [weak self] effect in
+            await self?.carryOut(effect)
         }
     }
 

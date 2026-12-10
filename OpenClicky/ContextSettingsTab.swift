@@ -3,10 +3,10 @@
 //  OpenClicky
 //
 //  Settings › Context: what OpenClicky reads from the user's Mac besides the
-//  screenshots. The Calendar in chat and Meeting heads-up switches, each with
-//  the calendar access status while it's on, the lead time, and the line
-//  saying that whatever OpenClicky may read, the processes it starts may
-//  read too.
+//  screenshots. The Calendar in chat and Meeting heads-up switches, the lead
+//  time, the calendar access status once under them while either is on, and
+//  the line saying that whatever OpenClicky may read, the processes it
+//  starts may read too.
 //
 
 import AppKit
@@ -20,29 +20,29 @@ struct ContextSettingsTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            CalendarSwitchRow(
+            SettingsToggleRow(
                 systemImageName: "calendar",
                 title: "Calendar in chat",
                 isOn: Binding(
                     get: { calendarInChatSettings.isCalendarInChatEnabled },
                     set: { calendarInChatSettings.setCalendarInChatEnabled($0) }
-                ),
-                calendarAccessState: calendarAccessState
+                )
             )
 
-            CalendarSwitchRow(
+            SettingsToggleRow(
                 systemImageName: "bell",
                 title: "Meeting heads-up",
                 isOn: Binding(
                     get: { meetingHeadsUpSettings.isMeetingHeadsUpEnabled },
                     set: { meetingHeadsUpSettings.setMeetingHeadsUpEnabled($0) }
-                ),
-                calendarAccessState: calendarAccessState
+                )
             )
 
             if meetingHeadsUpSettings.isMeetingHeadsUpEnabled {
                 leadTimeRow
             }
+
+            calendarAccessRows
 
             // Measured (spike R1): every process OpenClicky starts (the chat
             // CLI, background jobs and every connector program) is given
@@ -76,39 +76,33 @@ struct ContextSettingsTab: View {
             .accessibilityValue(selectedLeadTime.displayText)
         }
     }
-}
 
-/// A switch that needs calendar access, then, while it's on without full
-/// access, one line saying why it can't read the calendars and, where the
-/// user can fix it from here, the one link that does. Both calendar switches
-/// read the one `CalendarAccessState`, so they always say the same.
-private struct CalendarSwitchRow: View {
-    let systemImageName: String
-    let title: String
-    let isOn: Binding<Bool>
-    @ObservedObject var calendarAccessState: CalendarAccessState
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SettingsToggleRow(
-                systemImageName: systemImageName,
-                title: title,
-                isOn: isOn,
-                hintText: accessStatusLine,
-                isHintAFailure: accessStatusLine != nil && !calendarAccessState.isRequestingCalendarAccess
-            )
-
-            if let accessFixLink {
-                PanelLinkButton(title: accessFixLink.title, color: DS.Colors.blue400, action: accessFixLink.action)
-                    .padding(.leading, SettingsRowLayout.hintLeadingInset)
-                    .padding(.bottom, 4)
-            }
+    /// Both switches need the one calendar access, so while either is on
+    /// without it, one line under them says why the calendars can't be read
+    /// and, where the user can fix it from here, the one link that does.
+    @ViewBuilder
+    private var calendarAccessRows: some View {
+        if let accessStatusLine {
+            Text(accessStatusLine)
+                .font(.system(size: 10))
+                .foregroundColor(calendarAccessState.isRequestingCalendarAccess ? DS.Colors.textTertiary : DS.Colors.warning)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, SettingsRowLayout.hintLeadingInset)
+        }
+        if let accessFixLink {
+            PanelLinkButton(title: accessFixLink.title, color: DS.Colors.blue400, action: accessFixLink.action)
+                .padding(.leading, SettingsRowLayout.hintLeadingInset)
+                .padding(.bottom, 4)
         }
     }
 
-    /// Nil while the switch is off or access is full.
+    private var isAnyCalendarSwitchOn: Bool {
+        calendarInChatSettings.isCalendarInChatEnabled || meetingHeadsUpSettings.isMeetingHeadsUpEnabled
+    }
+
+    /// Nil while both switches are off or access is full.
     private var accessStatusLine: String? {
-        guard isOn.wrappedValue else { return nil }
+        guard isAnyCalendarSwitchOn else { return nil }
         switch calendarAccessState.calendarAccessStatus {
         case .fullAccess:
             return nil
@@ -126,7 +120,7 @@ private struct CalendarSwitchRow: View {
     /// Restricted access is set by a profile or Screen Time, so there's
     /// nothing to link to.
     private var accessFixLink: (title: String, action: () -> Void)? {
-        guard isOn.wrappedValue else { return nil }
+        guard isAnyCalendarSwitchOn else { return nil }
         switch calendarAccessState.calendarAccessStatus {
         case .notDetermined where !calendarAccessState.isRequestingCalendarAccess:
             return ("Allow access", { calendarAccessState.requestCalendarAccessFromUserClick() })

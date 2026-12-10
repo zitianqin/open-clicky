@@ -69,6 +69,19 @@ final class MicrophoneUseMonitor: ObservableObject {
         processListReadFailureExplanation ?? listenerFailureExplanation
     }
 
+    /// Whether `monitoringFailureExplanation` is set, now and as it changes:
+    /// what must fail closed (meeting cards' details) can't trust
+    /// `microphoneUseState` while it is.
+    var isMonitoringFailingPublisher: AnyPublisher<Bool, Never> {
+        $processListReadFailureExplanation
+            .combineLatest($listenerFailureExplanation)
+            .map { processListReadFailureExplanation, listenerFailureExplanation in
+                processListReadFailureExplanation != nil || listenerFailureExplanation != nil
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
     private let ownProcessIdentifier = getpid()
     /// The listener block added to each microphone, kept so it can be removed
     /// with the same block when the microphone goes away.

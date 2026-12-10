@@ -612,11 +612,14 @@ final class CompanionManager: ObservableObject {
     }
 
     /// Called by MenuBarPanelManager each time the panel opens. The user may
-    /// have fixed the agent's setup or their Dictation settings meanwhile,
-    /// and neither posts a notification.
+    /// have fixed the agent's setup, their Dictation settings or calendar
+    /// access meanwhile, and none of them posts a notification.
     func refreshWhenPanelOpens() {
         agentSetupManager.refreshWhenPanelOpens()
         speechRecognitionSettings.refreshOnDeviceListeningLanguages()
+        // Access granted in System Settings turns meeting heads-ups on
+        // without opening OpenClicky's Settings.
+        calendarAccessState.refreshCalendarAccessStatus()
     }
 
     /// Ends the agent's session and every running background job when

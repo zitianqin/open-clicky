@@ -52,11 +52,11 @@ final class MeetingHeadsUpScheduler: ObservableObject {
     private var schedulerState = MeetingHeadsUpSchedulerState()
     /// Made in `start()`, which gives it its handler; armed only by a plan.
     private var deadlineTimer: WallClockDeadlineTimer?
-    private var notificationObservers: [(center: NotificationCenter, observer: NSObjectProtocol)] = []
+    private let notificationObservations = NotificationObservations()
     private var settingsCancellables = Set<AnyCancellable>()
     /// The effects of every event, carried out one list after another, so an
     /// older plan's timer is never armed after a newer one's.
-    private var latestEffectsTask: Task<Void, Never>?
+    private let effectChain = SerialEffectChain<MeetingHeadsUpSchedulerState.Effect>()
     private var hasStarted = false
 
     private static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "MeetingHeadsUpScheduler")
@@ -101,11 +101,11 @@ final class MeetingHeadsUpScheduler: ObservableObject {
             .store(in: &settingsCancellables)
 
         let workspaceNotificationCenter = NSWorkspace.shared.notificationCenter
-        observe(NSWorkspace.willSleepNotification, on: workspaceNotificationCenter, as: .systemWillSleep)
-        observe(NSWorkspace.didWakeNotification, on: workspaceNotificationCenter, as: .systemDidWake)
-        observe(.NSSystemClockDidChange, on: .default, as: .clockOrTimeZoneChanged)
-        observe(.NSSystemTimeZoneDidChange, on: .default, as: .clockOrTimeZoneChanged)
-        observe(.EKEventStoreChanged, on: .default, as: .calendarChanged)
+        observe(NSWorkspace.willSleepNotification, on: workspaceNotificationCenter, as: .systemWillSleep, rereadingAccess: false)
+        observe(NSWorkspace.didWakeNotification, on: workspaceNotificationCenter, as: .systemDidWake, rereadingAccess: true)
+        observe(.NSSystemClockDidChange, on: .default, as: .clockOrTimeZoneChanged, rereadingAccess: true)
+        observe(.NSSystemTimeZoneDidChange, on: .default, as: .clockOrTimeZoneChanged, rereadingAccess: true)
+        observe(.EKEventStoreChanged, on: .default, as: .calendarChanged, rereadingAccess: true)
     }
 
     /// Dismiss on a card: it goes and stays gone. Its meetings were already
@@ -115,21 +115,22 @@ final class MeetingHeadsUpScheduler: ObservableObject {
         publishCards()
     }
 
-    /// Delivered on the main queue whatever thread posts it (EventKit and the
-    /// clock notifications don't document theirs), so the handler can say
-    /// it's on the main actor.
-    private func observe(_ notificationName: Notification.Name, on notificationCenter: NotificationCenter, as schedulerEvent: MeetingHeadsUpSchedulerState.Event) {
-        let observer = notificationCenter.addObserver(forName: notificationName, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.handle(schedulerEvent)
+    /// `rereadingAccess`: the access status is read again first, since it
+    /// can't be observed. Access granted in System Settings then turns
+    /// heads-ups on at the next wake, clock change or calendar change, not
+    /// only when OpenClicky's Settings or menu panel opens.
+    private func observe(
+        _ notificationName: Notification.Name,
+        on notificationCenter: NotificationCenter,
+        as schedulerEvent: MeetingHeadsUpSchedulerState.Event,
+        rereadingAccess: Bool
+    ) {
+        notificationObservations.observe(notificationName, on: notificationCenter) { [weak self] in
+            guard let self else { return }
+            if rereadingAccess {
+                calendarAccessState.refreshCalendarAccessStatus()
             }
-        }
-        notificationObservers.append((notificationCenter, observer))
-    }
-
-    deinit {
-        for (notificationCenter, observer) in notificationObservers {
-            notificationCenter.removeObserver(observer)
+            handle(schedulerEvent)
         }
     }
 
@@ -147,13 +148,8 @@ final class MeetingHeadsUpScheduler: ObservableObject {
     }
 
     private func carryOut(_ effects: [MeetingHeadsUpSchedulerState.Effect]) {
-        guard !effects.isEmpty else { return }
-        let previousEffectsTask = latestEffectsTask
-        latestEffectsTask = Task { [weak self] in
-            await previousEffectsTask?.value
-            for effect in effects {
-                await self?.carryOut(effect)
-            }
+        effectChain.carryOut(effects) { [weak self] effect in
+            await self?.carryOut(effect)
         }
     }
 
@@ -168,43 +164,35 @@ final class MeetingHeadsUpScheduler: ObservableObject {
             }
             headsUpsGivenSubject.send(groups)
         case .armTimer(let deadline):
+            Self.logger.notice("Meeting heads-ups: next deadline \(String(describing: deadline), privacy: .public)")
             deadlineTimer?.arm(at: deadline)
         case .disarmTimer:
             deadlineTimer?.disarm()
         }
     }
 
-    /// Fetches the planner's window, then plans with the announced set, the
-    /// lead time and sleep as they are once the fetch is back, at that
-    /// moment, so the deadline it arms is after now however long EventKit
-    /// took. `autoupdatingCurrent` follows a time-zone change without a
-    /// relaunch.
+    /// Fetches the planner's window, then hands the events to the state,
+    /// which plans with the lead time as it is once the fetch is back, at
+    /// that moment, so the deadline it arms is after now however long
+    /// EventKit took.
     private func plan() async {
         let fetchWindow = MeetingHeadsUpPlanner.fetchWindow(at: Date())
         let fetchResult = await Self.fetchCandidates(from: calendarEventSource, in: fetchWindow, on: candidateFetchQueue)
-        let planDate = Date()
-        let planOutcome: MeetingHeadsUpSchedulerState.PlanOutcome
+        let fetchOutcome: MeetingHeadsUpSchedulerState.FetchOutcome
         switch fetchResult {
         case .success(let candidates):
-            let meetingPlan = MeetingHeadsUpPlanner.plan(
-                candidates: candidates,
-                occurrencesAlreadyAnnounced: schedulerState.occurrencesAlreadyAnnounced,
-                now: planDate,
-                leadTime: meetingHeadsUpSettings.leadTime,
-                isSystemAsleep: schedulerState.isSystemAsleep
-            )
-            Self.logger.notice("Planned meeting heads-ups: \(candidates.count, privacy: .public) events, \(meetingPlan.headsUpsToGiveNow.count, privacy: .public) to give, \(meetingPlan.cardsToShow.count, privacy: .public) cards; next deadline \(String(describing: meetingPlan.nextDeadline), privacy: .public)")
-            planOutcome = .planned(meetingPlan)
+            Self.logger.notice("Meeting heads-ups: fetched \(candidates.count, privacy: .public) events")
+            fetchOutcome = .fetched(candidates)
         case .failure(.accessNotGranted(let accessStatus)):
             Self.logger.notice("Meeting heads-ups off: calendar access is \(String(describing: accessStatus), privacy: .public)")
             // Keeps the Context tab's line true if access was revoked since
             // the window last read it.
             calendarAccessState.noteAccessStatusFoundByRead(accessStatus)
-            planOutcome = .accessNotGranted
+            fetchOutcome = .accessNotGranted
         }
         // Queued behind this list (`carryOut` chains every list), so the
         // plan's own arm and any further pass come after it.
-        carryOut(schedulerState.planFinished(planOutcome, at: planDate))
+        carryOut(schedulerState.planFinished(fetchOutcome, leadTime: meetingHeadsUpSettings.leadTime, at: Date()))
         publishCards()
     }
 

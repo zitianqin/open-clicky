@@ -4,9 +4,10 @@
 //
 //  The shelf's content: the pill hugging the notch, the latest answer
 //  peeking under it, and the expanded shelf with the conversation, the
-//  message composer, the meeting heads-up cards and the job cards. It lays out what `ShelfPanelManager`
-//  decided (the package's `ShelfPresentation`) and reads no model of its own
-//  beyond what it's given (the composer's switcher reads `AgentSetupManager`).
+//  message composer, the meeting heads-up cards and the job cards. It lays
+//  out what `ShelfPanelManager` decided (the package's `ShelfPresentation`)
+//  and reads no model of its own beyond what it's given (the composer's
+//  switcher reads `AgentSetupManager`).
 //
 
 import AppKit

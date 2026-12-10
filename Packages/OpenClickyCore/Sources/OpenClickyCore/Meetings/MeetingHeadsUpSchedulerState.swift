@@ -4,8 +4,8 @@ import Foundation
 // timer, notifications or EventKit, so the rules are a table test. The app
 // (`MeetingHeadsUpScheduler`) turns its notifications, the settings and its one timer into
 // `Event`s, hands each to `handle`, carries out the `Effect`s it gets back in order, and
-// hands each plan's result to `planFinished`. It shows `cards` and plans with
-// `occurrencesAlreadyAnnounced`.
+// hands each fetch's result to `planFinished`, which runs `MeetingHeadsUpPlanner` with
+// what it remembers (the announced set, sleep). The app shows `cards`.
 //
 // - Active only while the switch is on and calendar access is full. Becoming active plans;
 //   becoming inactive (the switch turned off, access lost, or a fetch finding it gone)
@@ -37,8 +37,7 @@ public struct MeetingHeadsUpSchedulerState: Hashable, Sendable {
     }
 
     public enum Effect: Hashable, Sendable {
-        // Fetch the candidates for `MeetingHeadsUpPlanner.fetchWindow(at:)`, plan with
-        // `occurrencesAlreadyAnnounced` and `isSystemAsleep` as they are then, and hand the
+        // Fetch the candidates for `MeetingHeadsUpPlanner.fetchWindow(at:)` and hand the
         // result to `planFinished`.
         case plan
         // Give these heads-ups (soonest first).
@@ -49,9 +48,10 @@ public struct MeetingHeadsUpSchedulerState: Hashable, Sendable {
         case disarmTimer
     }
 
-    // How one plan ended.
-    public enum PlanOutcome: Hashable, Sendable {
-        case planned(MeetingHeadsUpPlan)
+    // What one plan's fetch gave.
+    public enum FetchOutcome: Hashable, Sendable {
+        // Every event in the fetch window; the planner picks the meetings.
+        case fetched([UpcomingMeetingCandidate])
         // The source found access gone (revoked since the status was last read).
         case accessNotGranted
     }
@@ -65,8 +65,8 @@ public struct MeetingHeadsUpSchedulerState: Hashable, Sendable {
     // and none while inactive.
     public private(set) var cards: [MeetingHeadsUpGroup] = []
     // Memory only (Revision 1 item 3): a relaunch inside a lead window announces once more.
-    public private(set) var occurrencesAlreadyAnnounced: Set<UpcomingMeetingOccurrence> = []
-    public private(set) var isSystemAsleep = false
+    private(set) var occurrencesAlreadyAnnounced: Set<UpcomingMeetingOccurrence> = []
+    private(set) var isSystemAsleep = false
     private var isSwitchOn = false
     private var hasFullAccess = false
     // A dismissed card stays gone at later plans; one more meeting announced in its minute
@@ -95,30 +95,42 @@ public struct MeetingHeadsUpSchedulerState: Hashable, Sendable {
         }
     }
 
-    // A plan `handle` asked for came back at `now`: remember what it announced, show its
-    // cards, give its heads-ups and arm its deadline, then plan once more if something
-    // changed meanwhile. A plan finishing after the scheduler went inactive changes
-    // nothing: its cards and heads-ups are for a switch that is now off.
-    public mutating func planFinished(_ planOutcome: PlanOutcome, at now: Date) -> [Effect] {
-        let startsAnotherPass = planPasses.planFinished()
-        switch planOutcome {
-        case .accessNotGranted:
-            return changeActivity { $0.hasFullAccess = false }
-        case .planned(let plan):
-            guard isActive else { return [] }
-            occurrencesAlreadyAnnounced.formUnion(plan.occurrencesToMark)
-            forgetOccurrences(startedBefore: now.addingTimeInterval(-Self.forgetOccurrencesStartedBefore))
-            cards = plan.cardsToShow.filter(isShown)
-            var effects: [Effect] = []
-            if !plan.headsUpsToGiveNow.isEmpty {
-                effects.append(.giveHeadsUps(plan.headsUpsToGiveNow))
-            }
-            effects.append(.armTimer(at: plan.nextDeadline))
-            if startsAnotherPass {
-                effects.append(.plan)
-            }
-            return effects
+    // The fetch a `plan` effect made came back at `now`: plan with the lead time as it is
+    // now and what this remembers, then remember what the plan announced, show its cards,
+    // give its heads-ups and arm its deadline, and plan once more if something changed
+    // meanwhile. A fetch finishing after the scheduler went inactive changes nothing: its
+    // cards and heads-ups are for a switch that is now off.
+    public mutating func planFinished(_ fetchOutcome: FetchOutcome, leadTime: MeetingHeadsUpLeadTime, at now: Date) -> [Effect] {
+        var effects: [Effect] = []
+        if case .accessNotGranted = fetchOutcome {
+            effects = changeActivity { $0.hasFullAccess = false }
         }
+        // Inactive, no further pass may start, or the coalescer would be left with a plan
+        // in flight that nobody runs, and nothing would ever plan again.
+        if !isActive {
+            planPasses.dropWantedPass()
+        }
+        let startsAnotherPass = planPasses.planFinished()
+        guard isActive, case .fetched(let candidates) = fetchOutcome else { return effects }
+
+        let plan = MeetingHeadsUpPlanner.plan(
+            candidates: candidates,
+            occurrencesAlreadyAnnounced: occurrencesAlreadyAnnounced,
+            now: now,
+            leadTime: leadTime,
+            isSystemAsleep: isSystemAsleep
+        )
+        occurrencesAlreadyAnnounced.formUnion(plan.occurrencesToMark)
+        forgetOccurrences(startedBefore: now.addingTimeInterval(-Self.forgetOccurrencesStartedBefore))
+        cards = plan.cardsToShow.filter(isShown)
+        if !plan.headsUpsToGiveNow.isEmpty {
+            effects.append(.giveHeadsUps(plan.headsUpsToGiveNow))
+        }
+        effects.append(.armTimer(at: plan.nextDeadline))
+        if startsAnotherPass {
+            effects.append(.plan)
+        }
+        return effects
     }
 
     // Dismiss on a card: it goes now and at every later plan. Its meetings were announced,

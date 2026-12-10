@@ -190,6 +190,8 @@ public final class EventKitCalendarEventSource: CalendarEventSource, @unchecked 
                 isAllDay: eventKitEvent.isAllDay,
                 location: eventKitEvent.location,
                 hasOtherAttendees: eventKitEvent.attendees?.contains { !$0.isCurrentUser } ?? false,
+                isUserTakingPart: (eventKitEvent.attendees?.contains { $0.isCurrentUser } ?? false)
+                    || (eventKitEvent.organizer?.isCurrentUser ?? false),
                 isFree: eventKitEvent.availability == .free,
                 isCancelled: eventKitEvent.status == .canceled,
                 isDeclinedByUser: Self.isDeclinedByCurrentUser(eventKitEvent)
