@@ -151,4 +151,31 @@ struct SegmentedTranscriptAccumulatorTests {
         _ = accumulator.transcript(afterReceiving: firstSegment, audioSecondsFed: 60)
         #expect(accumulator.transcript(afterReceiving: "然后", audioSecondsFed: 61) == firstSegment + "然后")
     }
+
+    // A revision that shortens a Chinese segment past the gate isn't a reset, though the
+    // segment has no spaces between its words.
+    @Test func aRevisionOfTextWithoutSpacesIsNotAReset() {
+        let spokenText = String(repeating: "今天天气很好", count: 8) + "我们去市场了"
+        let revisedText = String(repeating: "今天天气很好", count: 8) + "我们去市场"
+        var accumulator = SegmentedTranscriptAccumulator()
+        _ = accumulator.transcript(afterReceiving: spokenText, audioSecondsFed: 50)
+        #expect(accumulator.transcript(afterReceiving: revisedText, audioSecondsFed: 51) == revisedText)
+        #expect(accumulator.committedSegments.isEmpty)
+    }
+
+    // A short segment followed by a longer first partial after the reset is still kept.
+    @Test func aLongerTextThatDoesNotContinueIsAResetAfterTheGate() {
+        var accumulator = SegmentedTranscriptAccumulator()
+        _ = accumulator.transcript(afterReceiving: "Okay.", audioSecondsFed: 2)
+        #expect(accumulator.transcript(afterReceiving: "Alright", audioSecondsFed: 61) == "Okay. Alright")
+        #expect(accumulator.committedSegments == ["Okay."])
+    }
+
+    // Growing partials keep the old text whole, so they never reset, even past the gate.
+    @Test func aGrowingPartialPastTheGateIsNotAReset() {
+        var accumulator = SegmentedTranscriptAccumulator()
+        _ = accumulator.transcript(afterReceiving: "Okay.", audioSecondsFed: 50)
+        #expect(accumulator.transcript(afterReceiving: "Okay, so then", audioSecondsFed: 51) == "Okay, so then")
+        #expect(accumulator.committedSegments.isEmpty)
+    }
 }

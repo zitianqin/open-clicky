@@ -26,11 +26,13 @@ public struct SegmentedTranscriptAccumulator: Equatable, Sendable {
     // little early, or detected a little late, is still caught.
     static let minimumAudioSecondsBetweenResets: TimeInterval = 45
 
-    // The least share of the old words a revision keeps unchanged at the start. A
-    // revision rewrites the last few words ("marker three" to "marker 3."), so it keeps
-    // nearly all of them; a reset keeps none, or by chance its first word ("The" after
-    // "The weather…"), which a plain prefix check would read as continuing.
-    static let minimumShareOfWordsKeptByRevision = 0.5
+    // The least share of the old text a revision keeps unchanged at the start, counted
+    // in letters and digits (see `comparableCharacters`). A revision rewrites the last few
+    // words ("marker three" to "marker 3.", 我们去市场了 to 我们去市场), so it keeps nearly
+    // all of it; a reset keeps none, or by chance its first word ("The" after "The
+    // weather…"), which a plain prefix check would read as continuing. Characters rather
+    // than words, because Chinese, Japanese and Thai put no spaces between words.
+    static let minimumShareOfTextKeptByRevision = 0.5
 
     // Segments the recognizer finished before a reset, oldest first.
     public private(set) var committedSegments: [String] = []
@@ -78,31 +80,30 @@ public struct SegmentedTranscriptAccumulator: Equatable, Sendable {
 
     // Whether going from `previousText` to `newText` is the recognizer starting over
     // rather than revising its guess. Before `minimumAudioSecondsBetweenResets` of the
-    // segment it never is. After it, any text that is shorter and doesn't continue the
-    // old words is, whatever its length, so a short segment ("Let me see", then silence)
-    // is kept too. Continuing means the two texts start with the same words, at least
-    // `minimumShareOfWordsKeptByRevision` of the old ones. An empty text doesn't continue
-    // anything: losing a segment is worse than keeping a word the recognizer meant to
-    // drop.
+    // segment it never is. After it, any text that doesn't continue the old one is,
+    // whatever its length: shorter ("Let me see", then silence, then "Okay") or longer
+    // ("Okay.", then "Alright"), so a short segment is kept too. Continuing means the two
+    // start with the same letters and digits, at least `minimumShareOfTextKeptByRevision`
+    // of the old ones; a partial that grows the old text keeps all of them. An empty text
+    // doesn't continue anything: losing a segment is worse than keeping a word the
+    // recognizer meant to drop. An old text with no letters or digits has nothing to lose.
     static func isReset(from previousText: String, to newText: String, audioSecondsInCurrentSegment: TimeInterval) -> Bool {
-        guard audioSecondsInCurrentSegment >= minimumAudioSecondsBetweenResets,
-              newText.count < previousText.count else {
-            return false
-        }
-        let newWords = wordsOf(newText)
-        let previousWords = wordsOf(previousText)
-        let sharedLeadingWordCount = zip(previousWords, newWords).prefix { previousWord, newWord in previousWord == newWord }.count
-        let continuesPreviousText = sharedLeadingWordCount > 0
-            && Double(sharedLeadingWordCount) >= Double(previousWords.count) * minimumShareOfWordsKeptByRevision
+        guard audioSecondsInCurrentSegment >= minimumAudioSecondsBetweenResets else { return false }
+        let previousCharacters = comparableCharacters(of: previousText)
+        guard !previousCharacters.isEmpty else { return false }
+        let newCharacters = comparableCharacters(of: newText)
+        let sharedLeadingCharacterCount = zip(previousCharacters, newCharacters)
+            .prefix { previousCharacter, newCharacter in previousCharacter == newCharacter }
+            .count
+        let continuesPreviousText = sharedLeadingCharacterCount > 0
+            && Double(sharedLeadingCharacterCount) >= Double(previousCharacters.count) * minimumShareOfTextKeptByRevision
         return !continuesPreviousText
     }
 
-    // Lowercased words without their punctuation, so a revision that only adds a
-    // capital or a comma still counts as continuing.
-    private static func wordsOf(_ text: String) -> [String] {
-        text.lowercased()
-            .split(whereSeparator: \.isWhitespace)
-            .map { word in word.filter { character in character.isLetter || character.isNumber } }
-            .filter { word in !word.isEmpty }
+    // The text's letters and digits, lowercased, with spaces and punctuation dropped, so
+    // a revision that only adds a capital, a comma or a space still counts as continuing,
+    // in scripts with or without spaces between words.
+    private static func comparableCharacters(of text: String) -> [Character] {
+        Array(text.lowercased().filter { character in character.isLetter || character.isNumber })
     }
 }
