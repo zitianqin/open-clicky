@@ -61,6 +61,9 @@ struct ShelfActions {
     let startNewChat: () -> Void
     /// Esc in the composer: the shelf closes, keeping the draft.
     let dismiss: () -> Void
+    /// The composer's field took the focus, so the shelf is now the user's
+    /// (a shelf a job opened then stays when its cards go).
+    let composerFocused: () -> Void
     /// The open shelf's measured size and the mode it was laid out in, so
     /// its window can follow it.
     let reportOpenContentMeasurement: (ShelfOpenContentMeasurement) -> Void
@@ -199,6 +202,7 @@ struct ShelfView: View {
                         sendTypedMessage: actions.sendTypedMessage,
                         stopAnswer: actions.stopAnswer,
                         dismiss: actions.dismiss,
+                        composerFocused: actions.composerFocused,
                         scrollIntoView: {
                             scrollViewProxy.scrollTo(Self.composerScrollIdentifier, anchor: .bottom)
                         }
@@ -536,6 +540,7 @@ private struct ShelfComposerView: View {
     let sendTypedMessage: (String) -> Bool
     let stopAnswer: () -> Void
     let dismiss: () -> Void
+    let composerFocused: () -> Void
     let scrollIntoView: () -> Void
 
     /// The field grows with its text up to this many lines, then scrolls,
@@ -588,6 +593,11 @@ private struct ShelfComposerView: View {
         .onAppear(perform: takeRequestedFocus)
         .onChange(of: shelfComposerState.isFocusRequested) {
             takeRequestedFocus()
+        }
+        .onChange(of: isMessageFieldFocused) {
+            if isMessageFieldFocused {
+                composerFocused()
+            }
         }
     }
 

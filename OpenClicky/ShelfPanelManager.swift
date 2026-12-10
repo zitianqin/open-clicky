@@ -210,6 +210,7 @@ final class ShelfPanelManager {
                 stopAnswer: { [weak self] in self?.companionManager.stopAnswer() },
                 startNewChat: { [weak self] in self?.companionManager.startNewChat() },
                 dismiss: { [weak self] in self?.handle(.dismissRequested) },
+                composerFocused: { [weak self] in self?.handle(.composerFocused) },
                 reportOpenContentMeasurement: { [weak self] openContentMeasurement in
                     self?.openContentMeasurementDidChange(openContentMeasurement)
                 },

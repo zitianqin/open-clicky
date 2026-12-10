@@ -172,7 +172,7 @@ struct ShelfPresentationTests {
 
     @Test func aVoiceAnswerPeeksAndTheNextPressClosesIt() {
         var shelfPresentation = ShelfPresentation()
-        shelfPresentation.handle(.answerStarted(origin: .voice))
+        shelfPresentation.handle(.answerStarted)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .peek)
         shelfPresentation.handle(.shortcutPressConfirmed)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
@@ -180,29 +180,29 @@ struct ShelfPresentationTests {
 
     @Test func aPeekClosesOnAnOutsideClickAndExpandsOnAClick() {
         var shelfPresentation = ShelfPresentation()
-        shelfPresentation.handle(.answerStarted(origin: .suggestion))
+        shelfPresentation.handle(.answerStarted)
         shelfPresentation.handle(.dismissRequested)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
 
-        shelfPresentation.handle(.answerStarted(origin: .voice))
+        shelfPresentation.handle(.answerStarted)
         shelfPresentation.handle(.peekClicked)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
         // Once expanded, the next press and answer leave it expanded.
         shelfPresentation.handle(.shortcutPressConfirmed)
-        shelfPresentation.handle(.answerStarted(origin: .voice))
+        shelfPresentation.handle(.answerStarted)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
     }
 
     // During a call the caption already shows the answer: no peek, or the peek goes.
     @Test func anAnswerShownSilentlyDoesntPeek() {
         var shelfPresentation = ShelfPresentation()
-        shelfPresentation.handle(.answerStarted(origin: .voice))
+        shelfPresentation.handle(.answerStarted)
         shelfPresentation.handle(.answerShownSilently)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
 
         // An expanded shelf stays: the answer is in the conversation it shows.
         shelfPresentation.handle(.pillClicked)
-        shelfPresentation.handle(.answerStarted(origin: .voice))
+        shelfPresentation.handle(.answerStarted)
         shelfPresentation.handle(.answerShownSilently)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
     }
@@ -245,10 +245,10 @@ struct ShelfPresentationTests {
     // next message is typed.
     @Test func clearingTheConversationClosesAPeekButNotTheComposer() throws {
         var shelfPresentation = ShelfPresentation()
-        shelfPresentation.handle(.answerStarted(origin: .voice))
+        shelfPresentation.handle(.answerStarted)
         shelfPresentation.handle(.conversationCleared)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
-        shelfPresentation.handle(.answerStarted(origin: .voice))
+        shelfPresentation.handle(.answerStarted)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .peek)
 
         shelfPresentation.handle(.peekClicked)
@@ -256,24 +256,60 @@ struct ShelfPresentationTests {
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
     }
 
-    // A typed answer shows in the expanded shelf it was typed in, so it never peeks.
-    @Test func aTypedAnswerDoesntPeek() {
+    // A typed answer starts in the expanded shelf it was typed in. If the user closes
+    // the shelf (Esc, a click outside) while it streams, the next answer still peeks,
+    // so a typed answer never runs with nothing on screen.
+    @Test func aTypedAnswerWithTheShelfClosedPeeks() {
         var shelfPresentation = ShelfPresentation()
-        shelfPresentation.handle(.answerStarted(origin: .typed))
-        #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
+        shelfPresentation.handle(.messageComposerRequested)
+        shelfPresentation.handle(.answerStarted)
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
+
+        shelfPresentation.handle(.dismissRequested)
+        shelfPresentation.handle(.answerStarted)
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .peek)
     }
 
-    // The last card going leaves the expanded shelf open on its composer; at the edge,
-    // once it's closed, nothing shows.
-    @Test func theLastCardGoingLeavesTheComposerOpen() throws {
+    // A shelf a job opened on its own closes when its last card goes and there's no
+    // conversation: the user never asked for it. At the edge nothing shows then.
+    @Test func aShelfAJobOpenedClosesWhenItsLastCardGoes() throws {
         var shelfPresentation = ShelfPresentation()
         shelfPresentation.handle(.jobCardsChanged([try card(afterEvents: Self.needingYou)]))
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
         shelfPresentation.handle(.jobCardsChanged([]))
-        #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
-        shelfPresentation.handle(.dismissRequested)
         #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
         #expect(shelfPresentation.mode(anchor: .screenEdge) == .hidden)
+    }
+
+    // A shelf the user opened, or whose composer they focused, stays open on its
+    // composer when the last card goes: they may be about to type.
+    @Test func aShelfTheUserOpenedOrFocusedStaysWhenItsLastCardGoes() throws {
+        let needingYouCards = [try card(afterEvents: Self.needingYou)]
+
+        var openedByUser = ShelfPresentation()
+        openedByUser.handle(.pillClicked)
+        openedByUser.handle(.jobCardsChanged(needingYouCards))
+        openedByUser.handle(.jobCardsChanged([]))
+        #expect(openedByUser.mode(anchor: notchAnchor) == .expanded)
+
+        var focusedByUser = ShelfPresentation()
+        focusedByUser.handle(.jobCardsChanged(needingYouCards))
+        focusedByUser.handle(.composerFocused)
+        focusedByUser.handle(.jobCardsChanged([]))
+        #expect(focusedByUser.mode(anchor: notchAnchor) == .expanded)
+        focusedByUser.handle(.dismissRequested)
+        #expect(focusedByUser.mode(anchor: .screenEdge) == .hidden)
+    }
+
+    // A conversation keeps a shelf a job opened: it closes only once both are gone.
+    @Test func aShelfAJobOpenedStaysWhileItHasAConversation() throws {
+        var shelfPresentation = ShelfPresentation()
+        shelfPresentation.handle(.answerStarted)
+        shelfPresentation.handle(.jobCardsChanged([try card(afterEvents: Self.needingYou)]))
+        shelfPresentation.handle(.jobCardsChanged([]))
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .expanded)
+        shelfPresentation.handle(.conversationCleared)
+        #expect(shelfPresentation.mode(anchor: notchAnchor) == .collapsed)
     }
 
     @Test func thePillShowsTheVoiceFirstThenANeedThenTheWorkingCount() throws {

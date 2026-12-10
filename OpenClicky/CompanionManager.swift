@@ -1176,7 +1176,7 @@ final class CompanionManager: ObservableObject {
         // said: it doesn't go through the router, so it's never spoken or
         // shown in the caption, and the shelf is where it's read.
         let isAnswerSpoken = conversationTranscript.entries.last?.isAnswerSpoken ?? true
-        shelfEvents.send(.answerStarted(origin: origin))
+        shelfEvents.send(.answerStarted)
         // During a call a spoken answer will be shown in the overlay's
         // caption, so it isn't peeked as well (see `bindSilentAnswerState`
         // for a call starting mid-answer). It's still in the transcript.

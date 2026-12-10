@@ -44,12 +44,16 @@ public enum ShelfEvent: Hashable, Sendable {
     // The user asked to type a message: the menu panel's Message button or the Open
     // Message shortcut.
     case messageComposerRequested
+    // The composer's field took the keyboard focus: the user clicked into it, or the
+    // app focused it for one of the requests above.
+    case composerFocused
     // Esc, or a click outside the shelf.
     case dismissRequested
     // A push-to-talk or dictation press turned out to be the user talking.
     case shortcutPressConfirmed
-    // A message was sent and its answer has started.
-    case answerStarted(origin: ConversationEntryOrigin)
+    // A message was sent (by voice, typing or a suggestion: all peek alike) and its
+    // answer has started.
+    case answerStarted
     // The latest answer is shown silently in the overlay's caption during a call
     // (`AnswerSpeechRouter`), so a peek would show the same words twice.
     case answerShownSilently
@@ -59,27 +63,33 @@ public enum ShelfEvent: Hashable, Sendable {
     case jobCardsChanged([JobCardPresentation])
 }
 
-// The shelf's state machine. It remembers what the user (or a job needing them)
-// opened, and, from the events, whether there is a conversation and any job card.
-// The expanded shelf always holds the message composer, so it is never empty and
-// stays open through New chat, an agent switch or the last card going (the user may
-// be about to type). A peek shows only the latest answer, so it closes when the
-// conversation is cleared, and the next answer peeks again.
+// The shelf's state machine. It remembers what was opened and whether the user opened
+// it, and, from the events, whether there is a conversation and any job card.
 //
 // - A click on the pill or the peek, the Message button and the Open Message shortcut
 //   expand it. Those are the only ways it is opened with the keyboard focus (the app
 //   makes it key for them and nowhere else).
-// - A job entering needs-you, or a job's card asked for from the Jobs list, expands
-//   it, without the focus.
-// - A voice answer, or a spoken suggestion answer, starting peeks, when nothing is
-//   open, unless the answer is shown silently during a call.
-// - Esc or a click outside closes it; so do the next press and clearing the
-//   conversation for a peek.
+// - A job's card asked for from the Jobs list expands it, without the focus.
+// - A job entering needs-you expands it on its own. Such a shelf closes once it has
+//   nothing to show (no conversation, no card), as long as the user hasn't focused its
+//   composer: the user didn't ask for it, so it goes when the cards it opened for do.
+// - An expanded shelf the user opened (or whose composer they focused) always holds
+//   the composer, so it stays open through New chat, an agent switch or the last card
+//   going: the user may be about to type.
+// - Any answer starting (voice, typed or suggestion) peeks when nothing is open, unless
+//   it is shown silently during a call. A typed answer usually starts in the expanded
+//   shelf it was typed in, but the user may close the shelf while it streams; it then
+//   peeks so it doesn't vanish.
+// - A peek shows only the latest answer, so it closes when the conversation is
+//   cleared, and the next answer peeks again.
+// - Esc or a click outside closes it; so does the next press, for a peek.
 public struct ShelfPresentation: Hashable, Sendable {
     private enum Openness: Hashable, Sendable {
         case closed
         case peeking
-        case expanded
+        // `isOpenedByUser` is false for a shelf a job needing the user opened, until
+        // the user opens it themselves or focuses its composer.
+        case expanded(isOpenedByUser: Bool)
     }
 
     private var openness = Openness.closed
@@ -97,7 +107,11 @@ public struct ShelfPresentation: Hashable, Sendable {
     public mutating func handle(_ shelfEvent: ShelfEvent) {
         switch shelfEvent {
         case .pillClicked, .peekClicked, .jobCardShowRequested, .messageComposerRequested:
-            openness = .expanded
+            openness = .expanded(isOpenedByUser: true)
+        case .composerFocused:
+            if case .expanded = openness {
+                openness = .expanded(isOpenedByUser: true)
+            }
         case .dismissRequested:
             openness = .closed
         case .shortcutPressConfirmed, .answerShownSilently:
@@ -111,22 +125,18 @@ public struct ShelfPresentation: Hashable, Sendable {
             if openness == .peeking {
                 openness = .closed
             }
-        case .answerStarted(let origin):
+        case .answerStarted:
             hasConversation = true
-            switch origin {
-            case .voice, .suggestion:
-                if openness == .closed {
-                    openness = .peeking
-                }
-            case .typed:
-                // Typed in the expanded shelf, where the answer already shows.
-                break
+            // Whatever the origin: a typed answer that started in the expanded shelf
+            // finds it open, and one whose shelf was closed peeks rather than vanishing.
+            if openness == .closed {
+                openness = .peeking
             }
         case .jobCardsChanged(let stackedJobCards):
             hasJobCards = !stackedJobCards.isEmpty
             let newJobIDsNeedingYou = Set(stackedJobCards.filter(\.isNeedingYou).map(\.jobID))
-            if !newJobIDsNeedingYou.subtracting(jobIDsNeedingYou).isEmpty {
-                openness = .expanded
+            if !newJobIDsNeedingYou.subtracting(jobIDsNeedingYou).isEmpty && openness != .expanded(isOpenedByUser: true) {
+                openness = .expanded(isOpenedByUser: false)
             }
             jobIDsNeedingYou = newJobIDsNeedingYou
         }
@@ -134,10 +144,17 @@ public struct ShelfPresentation: Hashable, Sendable {
     }
 
     // A peek with no answer to show closes, rather than waiting, invisible, to come
-    // back when something unrelated arrives. The expanded shelf always has its composer.
+    // back when something unrelated arrives; so does an expanded shelf a job opened on
+    // its own once it has neither a conversation nor a card. The expanded shelf the user
+    // opened always has its composer to show.
     private mutating func closeIfNothingToShow() {
-        if openness == .peeking && !hasConversation {
+        switch openness {
+        case .peeking where !hasConversation:
             openness = .closed
+        case .expanded(isOpenedByUser: false) where !hasConversation && !hasJobCards:
+            openness = .closed
+        case .closed, .peeking, .expanded:
+            break
         }
     }
 
