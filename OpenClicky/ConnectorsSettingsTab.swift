@@ -3,11 +3,13 @@
 //  OpenClicky
 //
 //  Settings › Connectors: the local MCP servers background jobs can use.
-//  Lists them with a switch each, and edits one at a time: name, command,
-//  arguments, and environment variables, any of which can be a secret kept
-//  in the Keychain and never shown again.
+//  First the built-in Mac apps connector with a switch per group, then the
+//  user's connectors with a switch each, edited one at a time: name,
+//  command, arguments, and environment variables, any of which can be a
+//  secret kept in the Keychain and never shown again.
 //
 
+import AppKit
 import OpenClickyCore
 import SwiftUI
 
@@ -15,6 +17,7 @@ import SwiftUI
 /// change (SettingsView observes CompanionManager, which republishes neither).
 struct ConnectorsSettingsTab: View {
     @ObservedObject var connectorsSettings: ConnectorsSettings
+    @ObservedObject var macAppsConnectorSettings: MacAppsConnectorSettings
     @ObservedObject var jobsModel: JobsModel
 
     /// The connector being added or edited; nil shows the list.
@@ -43,7 +46,23 @@ struct ConnectorsSettingsTab: View {
                     remove: removeDraftConnector
                 )
             } else {
+                MacAppsConnectorSection(macAppsConnectorSettings: macAppsConnectorSettings)
+
+                Divider()
+                    .background(DS.Colors.borderSubtle)
+                    .padding(.vertical, 4)
+
                 connectorList
+
+                // Measured (spike R1): every process OpenClicky starts is given
+                // its permissions, and that covers Accessibility and Screen
+                // Recording too, so a connector program could control or
+                // record the screen, not only read data (M5 S4 review).
+                Text("Connectors and the jobs that start them run with all of OpenClicky's permissions, including Accessibility and Screen Recording.")
+                    .font(.system(size: 10))
+                    .foregroundColor(DS.Colors.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8)
             }
         }
     }
@@ -132,6 +151,155 @@ struct ConnectorsSettingsTab: View {
             if removalFailureDescription == nil {
                 self.connectorDraft = nil
             }
+        }
+    }
+}
+
+/// The built-in Mac apps connector: a header, then one switch per group, each
+/// asking for its permission when turned on, with a status line while it's on
+/// without access; under Files, the switch for Desktop, Documents and
+/// Downloads.
+private struct MacAppsConnectorSection: View {
+    @ObservedObject var macAppsConnectorSettings: MacAppsConnectorSettings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(MacAppsConnector.displayName)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(DS.Colors.textSecondary)
+                .padding(.vertical, 4)
+                .accessibilityAddTraits(.isHeader)
+
+            if macAppsConnectorSettings.isHelperMissing {
+                Text("This copy of OpenClicky is missing the Mac apps helper, so jobs can't use it.")
+                    .font(.system(size: 10))
+                    .foregroundColor(DS.Colors.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 4)
+            }
+
+            ForEach(MacToolGroup.allCases, id: \.self) { toolGroup in
+                groupRow(toolGroup)
+                if toolGroup == .files && macAppsConnectorSettings.enabledGroups.contains(.files) {
+                    consentFoldersRow
+                        .padding(.leading, SettingsRowLayout.hintLeadingInset)
+                }
+            }
+        }
+    }
+
+    private func groupRow(_ toolGroup: MacToolGroup) -> some View {
+        let accessLine = accessStatusLine(for: toolGroup)
+        return VStack(alignment: .leading, spacing: 0) {
+            SettingsToggleRow(
+                systemImageName: Self.systemImageName(for: toolGroup),
+                title: toolGroup.displayName,
+                isOn: Binding(
+                    get: { macAppsConnectorSettings.enabledGroups.contains(toolGroup) },
+                    set: { macAppsConnectorSettings.setGroup(toolGroup, enabled: $0) }
+                ),
+                hintText: accessLine ?? Self.whatJobsCanDo(with: toolGroup),
+                isHintAFailure: accessLine != nil && macAppsConnectorSettings.groupBeingAskedAbout != toolGroup
+            )
+            if let accessFixLink = accessFixLink(for: toolGroup) {
+                PanelLinkButton(title: accessFixLink.title, color: DS.Colors.blue400, action: accessFixLink.action)
+                    .padding(.leading, SettingsRowLayout.hintLeadingInset)
+                    .padding(.bottom, 4)
+            }
+        }
+    }
+
+    /// Calendar's says it adds events: its permission prompt only mentions
+    /// reading, and macOS doesn't ask again before a write (M5 S4 review).
+    private static func whatJobsCanDo(with toolGroup: MacToolGroup) -> String {
+        switch toolGroup {
+        case .calendar: return "Jobs can read your events and add new ones."
+        case .reminders: return "Jobs can list, add and complete reminders."
+        case .contacts: return "Jobs can look up names, emails and phone numbers."
+        case .files: return "Jobs can search with Spotlight and copy a file they found."
+        }
+    }
+
+    private static func systemImageName(for toolGroup: MacToolGroup) -> String {
+        switch toolGroup {
+        case .calendar: return "calendar"
+        case .reminders: return "checklist"
+        case .contacts: return "person.crop.circle"
+        case .files: return "doc.text.magnifyingglass"
+        }
+    }
+
+    /// Nil while the switch is off, the group needs no permission, or access
+    /// is granted.
+    private func accessStatusLine(for toolGroup: MacToolGroup) -> String? {
+        guard macAppsConnectorSettings.enabledGroups.contains(toolGroup),
+              let accessState = macAppsConnectorSettings.accessStatesByGroup[toolGroup] else { return nil }
+        switch accessState {
+        case .granted:
+            return nil
+        case .notAsked:
+            return macAppsConnectorSettings.groupBeingAskedAbout == toolGroup
+                ? "Waiting for your answer"
+                : "OpenClicky hasn't been allowed to use \(toolGroup.displayName) yet"
+        case .denied:
+            return "OpenClicky isn't allowed to use \(toolGroup.displayName)"
+        case .restricted:
+            return "\(toolGroup.displayName) access is restricted on this Mac"
+        }
+    }
+
+    /// Restricted access is set by a profile or Screen Time, so there's
+    /// nothing to link to.
+    private func accessFixLink(for toolGroup: MacToolGroup) -> (title: String, action: () -> Void)? {
+        guard macAppsConnectorSettings.enabledGroups.contains(toolGroup),
+              let accessState = macAppsConnectorSettings.accessStatesByGroup[toolGroup] else { return nil }
+        switch accessState {
+        case .notAsked where macAppsConnectorSettings.groupBeingAskedAbout == nil:
+            return ("Allow access", { macAppsConnectorSettings.requestAccessFromUserClick(to: toolGroup) })
+        case .denied:
+            return ("Open System Settings", { Self.openPrivacySettings(for: toolGroup) })
+        case .notAsked, .restricted, .granted:
+            return nil
+        }
+    }
+
+    /// Desktop, Documents and Downloads. Whether OpenClicky may read them
+    /// can't be checked without asking, so this switch asks once, when it's
+    /// turned on, and the hint says so.
+    private var consentFoldersRow: some View {
+        let notAllowedFolderNames = macAppsConnectorSettings.consentFolderNamesNotAllowed
+        let hintText: String
+        if macAppsConnectorSettings.isAskingAboutConsentFolders {
+            hintText = "Waiting for your answers"
+        } else if !notAllowedFolderNames.isEmpty {
+            hintText = "OpenClicky isn't allowed to read \(ListFormatter.localizedString(byJoining: notAllowedFolderNames)). Allow it in System Settings, then turn this off and on."
+        } else {
+            hintText = "Turning this on asks macOS for each folder. OpenClicky can't check again later without asking, so after a change in System Settings, turn this off and on."
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            SettingsToggleRow(
+                systemImageName: "folder",
+                title: "Desktop, Documents and Downloads",
+                isOn: Binding(
+                    get: { macAppsConnectorSettings.isConsentFolderReadingEnabled },
+                    set: { macAppsConnectorSettings.setConsentFolderReading(enabled: $0) }
+                ),
+                hintText: hintText,
+                isHintAFailure: !notAllowedFolderNames.isEmpty && !macAppsConnectorSettings.isAskingAboutConsentFolders
+            )
+            if !notAllowedFolderNames.isEmpty && !macAppsConnectorSettings.isAskingAboutConsentFolders {
+                PanelLinkButton(title: "Open System Settings", color: DS.Colors.blue400) {
+                    Self.openPrivacySettings(for: .files)
+                }
+                .padding(.leading, SettingsRowLayout.hintLeadingInset)
+                .padding(.bottom, 4)
+            }
+        }
+    }
+
+    private static func openPrivacySettings(for toolGroup: MacToolGroup) {
+        if let privacySettingsURL = MacAppsConnectorSettings.privacySettingsURL(for: toolGroup) {
+            NSWorkspace.shared.open(privacySettingsURL)
         }
     }
 }

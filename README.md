@@ -18,7 +18,7 @@ Its brain is the agent CLI you already have on your Mac, signed in with your own
 2. Move OpenClicky.app to your Applications folder.
 3. Open it. If the release says it isn't notarized, macOS blocks the first launch: right-click the app and choose **Open** (macOS 14), or open it once and then click **Open Anyway** in System Settings › Privacy & Security (macOS 15 and later).
 
-Updating a build that isn't notarized (signed ad hoc) loses its permissions, because macOS identifies it by its code hash, which changes with every build. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone, and Calendars if you use Calendar in chat, if asked). A Developer ID build avoids this. An ad hoc update also makes the Keychain ask again, once per saved connector secret, the first time a job uses it; click Always Allow.
+Updating a build that isn't notarized (signed ad hoc) loses its permissions, because macOS identifies it by its code hash, which changes with every build. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone, and Calendars, Reminders, Contacts and the Desktop, Documents and Downloads folders if you use Calendar in chat or Mac apps, if asked; for the folders, turn **Desktop, Documents and Downloads** off and on in Settings › Connectors). A Developer ID build avoids this. An ad hoc update also makes the Keychain ask again, once per saved connector secret, the first time a job uses it; click Always Allow.
 
 ## Build and run
 
@@ -97,6 +97,12 @@ With Claude Code as the agent, you can ask for bigger work to happen in the back
   - **A connector runs as you,** with your access to everything the program can reach. Other programs running as you can read its environment, secrets included, while it runs.
   - **Secrets** (turn on **Secret** for a variable) are kept in your login keychain, never shown again, and given only to that connector's program, each time a job's turn starts. A token a connector prints can land in Claude Code's log cache (`~/Library/Caches/claude-cli-nodejs`); OpenClicky deletes the job's connector logs after every turn and again at launch, and ends anything the job left running.
   - **No remote connectors yet:** only programs on your Mac, not connectors at a web address.
+  - **Mac apps** is built in, listed first in Settings › Connectors, and can't be edited or removed. It has a switch for each group, and like any connector it only goes to jobs set to **Ask me each time**, asking you before every call:
+    - **Calendar:** list events in a range and add an event. Turning it on asks for access to your calendars; jobs can add events, and macOS won't ask again before they do.
+    - **Reminders:** list reminders, add one and mark one completed. Turning it on asks for access to your reminders.
+    - **Contacts:** look someone up by name: only their name, organisation, emails and phone numbers. Turning it on asks for access to your contacts.
+    - **Files:** a Spotlight search of your home folder (up to 25 results), and copying a file that search found (up to 25 MB, not a link, nothing hidden, nothing in OpenClicky's own folders) into the job's `attachments/` folder. It never reads Desktop, Documents or Downloads unless you also turn on **Desktop, Documents and Downloads**, which asks macOS about each folder when you turn it on. OpenClicky can't check later whether you still allow them without asking again, so after changing that in System Settings, turn the switch off and on.
+    - Without access (never asked, denied or taken away in System Settings), a job's call fails with a message naming the switch; a job never asks macOS for access itself. Turning a group off removes its tools from the job's next turn.
   - **On a Mac managed by an organisation that installs Claude Code plugins,** jobs with connectors stop as soon as they start, because they can't run safely with those plugins loaded. Turn those connectors off in Settings › Connectors, then press Resume on the card: the job carries on without them.
   - A job asking to change `.mcp.json`, anything in a `.claude` folder or `.git/config` is marked on its card as changing tool configuration; deny it unless you expect it.
 
@@ -112,7 +118,8 @@ The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has 
 - **Speech** is recognised and spoken on your Mac.
 - **Calls**: to stay quiet during calls, OpenClicky asks macOS which apps are recording from a microphone and looks up their names, including the parent processes of a helper that records for an app, to find which app it belongs to. It only learns that an app is recording, never any audio. App identifiers are written only to the private part of the system log.
 - **Calendar** (only with Calendar in chat on): your next events are read on your Mac for each question and sent with it to the agent you chose. They aren't stored or logged.
-- **Permissions you give OpenClicky are given to everything it starts.** macOS lets the programs OpenClicky runs (the agent's CLI, background jobs and every connector program) use OpenClicky's permissions, Calendars included. Only allow a permission if you trust your connectors with it too.
+- **Permissions you give OpenClicky are given to everything it starts.** macOS lets the programs OpenClicky runs (the agent's CLI, background jobs and every connector program) use OpenClicky's permissions: Calendars, Reminders, Contacts, the folders you allowed, and Accessibility and Screen Recording too, so a connector program could control or record your screen. Only allow a permission if you trust your connectors with it too.
+- **Mac apps** (only the groups you turn on): what a job's call reads from Calendar, Reminders, Contacts or Spotlight goes to the job, and from there to Claude under your account; each call asks you first.
 - **Connector secrets** stay in your login keychain and go only to the connector they belong to, as it starts for a job's turn. They aren't written to job records or logs.
 - OpenClicky has **no server, no telemetry and no keys**. The app itself makes no network requests.
 

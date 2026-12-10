@@ -422,7 +422,7 @@ public actor ClaudeJobSession {
         var mcpConfigurationData: Data?
         if !turnConnectors.isEmpty {
             do throws(ClaudeJobMCPConfigurationError) {
-                mcpConfigurationData = try await ClaudeJobMCPConfiguration.configurationData(for: turnConnectors, secretReader: configuration.connectorSecretReader)
+                mcpConfigurationData = try await ClaudeJobMCPConfiguration.configurationData(for: turnConnectors, jobFolderPath: workspace.folderURL.path, secretReader: configuration.connectorSecretReader)
             } catch {
                 await finishTurn(with: .failed(reason: .couldNotStart(detail: error.description)))
                 return nil
@@ -581,7 +581,7 @@ public actor ClaudeJobSession {
     // run time: any approval request is denied unasked (`requestApproval`).
     private func checkLockdown(_ systemInitialization: ClaudeJobSystemInitialization) async {
         let expectedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: autonomyLevel).map(\.rawValue)
-        let connectorCheck = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, attachedConnectors: turnConnectors.map(\.attachment))
+        let connectorCheck = ClaudeJobConnectorInitializationCheck(systemInitialization: systemInitialization, turnConnectors: turnConnectors)
         // Connector tools are allowed by server name; the resource tools are reported by the
         // connector check, so they aren't listed twice.
         let unexpectedToolNames = systemInitialization.toolNames.filter { toolName in

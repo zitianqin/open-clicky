@@ -5,9 +5,13 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>OpenClicky reads your upcoming events to answer questions about your day, once you turn on Calendar in chat in Settings.</string>
+	<string>OpenClicky reads your upcoming events to answer questions about your day when you turn on Calendar in chat. Background jobs can also read and add events when you turn on Calendar for Mac apps, asking you before each one.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Background jobs can look up a contact's name, email and phone number when you turn on Contacts for Mac apps in Settings. They ask you before each lookup.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>OpenClicky uses your microphone so you can talk to it</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Background jobs can list, add and complete your reminders when you turn on Reminders for Mac apps in Settings. They ask you before each one.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>OpenClicky needs screen recording access to see your screen and help you.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

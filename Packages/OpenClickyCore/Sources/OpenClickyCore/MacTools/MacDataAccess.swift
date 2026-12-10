@@ -6,8 +6,8 @@ import Foundation
 // with `accessNotGranted` rather than asking: a tool call never shows a prompt (plan D5).
 
 // Calendar events are read through `CalendarAgendaReader` (MacData), the one agenda
-// reader chat uses too. Adding one goes through this writer, which the helper's EventKit
-// implementation (S6) provides.
+// reader chat uses too. Adding one goes through this writer: `EventKitCalendarEventWriter`
+// in the helper, a fake in tests.
 public protocol CalendarEventWriting: Sendable {
     func createEvent(_ creationRequest: CalendarEventCreationRequest) async throws(MacDataAccessError) -> CalendarEvent
 }
@@ -143,7 +143,7 @@ public enum MacDataAccessError: Error, Hashable, Sendable, CustomStringConvertib
     // The framework (or its daemon) didn't answer within the call's wait. For a change
     // (`isChange`: add, complete, copy) the work can't be stopped and may still land, so
     // the text says to check before trying again, or a retry would make a duplicate.
-    // S6's `CalendarEventWriting` throws it with `isChange: true` too.
+    // `EventKitCalendarEventWriter` throws it with `isChange: true` too.
     case didNotAnswerInTime(MacToolGroup, isChange: Bool)
     case failed(detail: String)
 
@@ -159,11 +159,21 @@ public enum MacDataAccessError: Error, Hashable, Sendable, CustomStringConvertib
             return "There's no reminder with id \(Self.quoted(identifier))."
         case .didNotAnswerInTime(let toolGroup, let isChange):
             if isChange {
-                return "\(toolGroup.displayName) didn't answer in time. The change may still be applied: list or check first, and only try again if it isn't there."
+                return "\(toolGroup.displayName) didn't answer in time. \(Self.changeMayStillLand(in: toolGroup)) List or check first, and only try again if it isn't there."
             }
             return "\(toolGroup.displayName) didn't answer in time; try again shortly."
         case .failed(let detail):
             return "It didn't work: \(detail)"
+        }
+    }
+
+    // What a change that timed out may still do, named for the group, so the job's model
+    // (and the user it relays to) knows what to look for before trying again.
+    private static func changeMayStillLand(in toolGroup: MacToolGroup) -> String {
+        switch toolGroup {
+        case .calendar: return "The event may still be created."
+        case .reminders: return "The reminder may still be added or completed."
+        case .contacts, .files: return "The change may still be applied."
         }
     }
 

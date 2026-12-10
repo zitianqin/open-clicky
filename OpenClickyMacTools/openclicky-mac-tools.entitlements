@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+	The two the app has. Under the hardened runtime a Calendars, Reminders or Contacts
+	request without its entitlement fails at once with no dialog (spike R5). The helper
+	never requests, and spike R1 measured its reads working without them, but writes
+	(adding an event or a reminder) weren't measured, so it carries the same ones.
+-->
+<dict>
+	<key>com.apple.security.personal-information.addressbook</key>
+	<true/>
+	<key>com.apple.security.personal-information.calendars</key>
+	<true/>
+</dict>
+</plist>

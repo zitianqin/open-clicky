@@ -24,7 +24,8 @@ public enum MacToolGroup: String, CaseIterable, Hashable, Sendable {
 }
 
 // Every tool the connector can offer. The one list of names: the server's `tools/list`,
-// its dispatch and (S6) the init check that a turn lists only its groups' tools.
+// its dispatch and the init check that a turn lists only its groups' tools
+// (`MacAppsHelperArguments.allowedToolNames`).
 public enum MacToolName: String, CaseIterable, Hashable, Sendable {
     case calendarListEvents = "calendar_list_events"
     case calendarCreateEvent = "calendar_create_event"

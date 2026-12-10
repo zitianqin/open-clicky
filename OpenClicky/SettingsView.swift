@@ -168,7 +168,7 @@ struct SettingsView: View {
         case .skills:
             SkillsSettingsTab(skillsSettings: skillsSettings)
         case .connectors:
-            ConnectorsSettingsTab(connectorsSettings: connectorsSettings, jobsModel: companionManager.jobsModel)
+            ConnectorsSettingsTab(connectorsSettings: connectorsSettings, macAppsConnectorSettings: companionManager.macAppsConnectorSettings, jobsModel: companionManager.jobsModel)
         }
     }
 

@@ -124,8 +124,7 @@ final class JobsModel: ObservableObject {
 
     /// The job records, in Application Support: outside every folder a job's
     /// CLI may write (`JobRecord`), so a job can't edit its own record.
-    private static let jobsStoreFolderURL = URL.applicationSupportDirectory
-        .appending(path: "OpenClicky/Jobs", directoryHint: .isDirectory)
+    private static let jobsStoreFolderURL = JobStore.defaultStoreFolderURL
 
     /// Sent back to the job's agent as the reason when the user presses Deny,
     /// so it can carry on another way.

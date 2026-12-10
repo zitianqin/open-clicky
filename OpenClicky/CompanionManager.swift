@@ -164,6 +164,9 @@ final class CompanionManager: ObservableObject {
     /// before each step get the enabled ones, and the chat agent learns
     /// their names.
     let connectorsSettings = ConnectorsSettings()
+    /// Settings › Connectors › Mac apps: which groups of the built-in
+    /// connector new jobs get, and their permissions.
+    let macAppsConnectorSettings = MacAppsConnectorSettings()
     /// Settings › Context › Calendar in chat: when it's on and access is
     /// granted, each chat turn carries the user's next calendar events.
     let calendarInChatSettings = CalendarInChatSettings()

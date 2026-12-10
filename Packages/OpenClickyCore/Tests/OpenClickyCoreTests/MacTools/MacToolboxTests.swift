@@ -107,8 +107,10 @@ struct MacToolboxTests {
         let listResult = try await result(toolbox, .remindersList)
         #expect(listResult.isError)
         #expect(listResult.text.hasSuffix(MacToolCatalog.dataNotice))
-        #expect(MacDataAccessError.didNotAnswerInTime(.reminders, isChange: true).description.contains("may still be applied"))
-        #expect(!MacDataAccessError.didNotAnswerInTime(.reminders, isChange: false).description.contains("may still be applied"))
+        #expect(MacDataAccessError.didNotAnswerInTime(.reminders, isChange: true).description.contains("The reminder may still be added or completed."))
+        #expect(!MacDataAccessError.didNotAnswerInTime(.reminders, isChange: false).description.contains("may still"))
+        // A calendar write that timed out may still create the event (follow-up from S4).
+        #expect(MacDataAccessError.didNotAnswerInTime(.calendar, isChange: true).description.contains("The event may still be created."))
     }
 
     @Test func searchesContactsForTheSmallestSet() async throws {

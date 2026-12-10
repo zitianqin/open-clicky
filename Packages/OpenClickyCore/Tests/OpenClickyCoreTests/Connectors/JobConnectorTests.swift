@@ -65,7 +65,7 @@ struct JobConnectorTests {
             .init(connectorID: notes.id, variableName: "CANARY_TOKEN"): "SECRET-NOTES",
             .init(connectorID: tracker.id, variableName: "TRACKER_TOKEN"): "SECRET-TRACKER",
         ])
-        let configurationData = try await ClaudeJobMCPConfiguration.configurationData(for: Self.turnConnectors([notes, tracker]), secretReader: secretReader)
+        let configurationData = try await ClaudeJobMCPConfiguration.configurationData(for: Self.turnConnectors([notes, tracker]), jobFolderPath: "/tmp/job", secretReader: secretReader)
         let configuration = try JSONDecoder().decode(JobJSONValue.self, from: configurationData)
         #expect(configuration == .object(["mcpServers": .object([
             notes.attachment.serverName: .object([
@@ -93,11 +93,11 @@ struct JobConnectorTests {
     @Test func secretThatCantBeReadOrUsedFailsTheConfiguration() async {
         let connector = Self.makeConnector()
         await #expect(throws: ClaudeJobMCPConfigurationError.secretUnreadable(displayName: "Canary Notes", variableName: "CANARY_TOKEN", readError: .notFound)) {
-            try await ClaudeJobMCPConfiguration.configurationData(for: Self.turnConnectors([connector]), secretReader: FakeConnectorSecretReader())
+            try await ClaudeJobMCPConfiguration.configurationData(for: Self.turnConnectors([connector]), jobFolderPath: "/tmp/job", secretReader: FakeConnectorSecretReader())
         }
         let expandingSecretReader = FakeConnectorSecretReader(secretValuesByKey: [.init(connectorID: connector.id, variableName: "CANARY_TOKEN"): "abc${PATH}"])
         await #expect(throws: ClaudeJobMCPConfigurationError.secretUnusable(displayName: "Canary Notes", variableName: "CANARY_TOKEN", problem: .containsVariableExpansion)) {
-            try await ClaudeJobMCPConfiguration.configurationData(for: Self.turnConnectors([connector]), secretReader: expandingSecretReader)
+            try await ClaudeJobMCPConfiguration.configurationData(for: Self.turnConnectors([connector]), jobFolderPath: "/tmp/job", secretReader: expandingSecretReader)
         }
     }
 

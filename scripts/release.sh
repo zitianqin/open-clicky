@@ -10,6 +10,10 @@ PROJECT_FILE="OpenClicky.xcodeproj/project.pbxproj"
 SCHEME="OpenClicky"
 APP_NAME="OpenClicky"
 CORE_PACKAGE_DIR="Packages/OpenClickyCore"
+# The Mac apps connector's helper, embedded in the app's Contents/MacOS, and the
+# entitlements it is signed with (Calendars and Contacts, see the file).
+MAC_TOOLS_HELPER_NAME="openclicky-mac-tools"
+MAC_TOOLS_HELPER_ENTITLEMENTS="OpenClickyMacTools/openclicky-mac-tools.entitlements"
 
 # The 1-minute load average must stay below this fraction of the core count
 # before the build starts, so a release never piles onto an already busy Mac.
@@ -163,6 +167,33 @@ xcodebuild archive -quiet \
 
 # --- Signing -----------------------------------------------------------------------
 
+# Signs the app inside-out: the helper first, with its own entitlements and the
+# hardened runtime, then the app over it, keeping the app's identifier,
+# entitlements, requirements and runtime flags. Xcode already signed both while
+# archiving or exporting; this makes the helper's entitlements explicit (a nested
+# binary signed without them would make its Calendars or Contacts writes fail
+# silently, spike R5) and reseals the app around it, as notarization requires.
+sign_helper_then_app() {
+  local signed_app_path="$1" signing_identity="$2" timestamp_option="$3"
+  local helper_path="$signed_app_path/Contents/MacOS/$MAC_TOOLS_HELPER_NAME"
+  [[ -f "$helper_path" ]] || die "the app has no Mac apps helper at $helper_path"
+  codesign --force --sign "$signing_identity" "$timestamp_option" --options runtime \
+    --entitlements "$MAC_TOOLS_HELPER_ENTITLEMENTS" --preserve-metadata=identifier "$helper_path"
+  codesign --force --sign "$signing_identity" "$timestamp_option" --options runtime \
+    --preserve-metadata=identifier,entitlements,requirements,flags,runtime "$signed_app_path"
+
+  # Check what was signed rather than trusting the commands.
+  codesign --verify --strict --verbose=2 "$helper_path"
+  local helper_entitlements
+  helper_entitlements=$(codesign -d --entitlements - --xml "$helper_path" 2>/dev/null)
+  local entitlement_key
+  for entitlement_key in com.apple.security.personal-information.calendars com.apple.security.personal-information.addressbook; do
+    grep -q "$entitlement_key" <<<"$helper_entitlements" || die "the helper isn't signed with $entitlement_key"
+  done
+  codesign -d --verbose=2 "$helper_path" 2>&1 | grep -q 'flags=.*runtime' \
+    || die "the helper isn't signed with the hardened runtime"
+}
+
 zip_name="$APP_NAME-$version.zip"
 zip_path="$output_dir/$zip_name"
 
@@ -177,6 +208,9 @@ if [[ "$signing_mode" == "developer-id" ]]; then
   xcodebuild -exportArchive -quiet -archivePath "$archive_path" \
     -exportOptionsPlist "$export_options" -exportPath "$build_scratch/export"
   app_path="$build_scratch/export/$APP_NAME.app"
+
+  step "Signing the Mac apps helper, then the app"
+  sign_helper_then_app "$app_path" "$developer_id_identity" --timestamp
 
   step "Notarizing"
   ditto -c -k --keepParent "$app_path" "$build_scratch/notarize.zip"
@@ -194,6 +228,8 @@ if [[ "$signing_mode" == "developer-id" ]]; then
   spctl --assess --type execute --verbose=2 "$app_path"
 else
   app_path="$archive_path/Products/Applications/$APP_NAME.app"
+  step "Signing the Mac apps helper, then the app (ad hoc)"
+  sign_helper_then_app "$app_path" - --timestamp=none
 fi
 
 [[ -d "$app_path" ]] || die "no app at $app_path"
