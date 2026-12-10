@@ -28,6 +28,12 @@ import OpenClickyCore
 /// and off when the last queued sentence has played, or at once when
 /// `stopSpeaking()` empties the queue, so observers (the cursor's speaking
 /// state, the transient overlay's hide) react to events instead of polling.
+///
+/// `pausePlayback()` holds speech while the user presses push to talk, so the
+/// microphone doesn't hear it; `resumePlayback()` carries on where it was if
+/// the press turns out to be another shortcut. While paused, speech counts as
+/// in progress: `isSpeaking` and `hasQueuedSpeech` keep their values, and
+/// sentences queued meanwhile render and wait.
 @MainActor
 final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// One installed voice the user can pick, grouped by quality in the panel.
@@ -108,6 +114,11 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
     /// reports `didFinish` after the next one was written; it no longer
     /// matches, so it's ignored.
     private var renderingUtteranceAndTicket: (utterance: AVSpeechUtterance, ticket: PlaybackQueue.UtteranceTicket)?
+
+    /// True between `pausePlayback()` and `resumePlayback()`. Only those two
+    /// change it, so stopping speech mid-pause (the speaker changed) doesn't
+    /// let the next sentence play while the user is still talking.
+    private var isPlaybackPaused = false
 
     /// The engine and player speech is playing through, bound to one speaker.
     /// Made when the first buffer needs playing and replaced when the speaker
@@ -203,6 +214,27 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
         speechSynthesizer.stopSpeaking(at: .immediate)
         speechAudioOutput?.playerNode.stop()
         perform(commandsAfterStopping)
+    }
+
+    /// Holds the player where it is. Buffers already scheduled, and any
+    /// rendered later, wait in the player until `resumePlayback()`.
+    func pausePlayback() {
+        guard !isPlaybackPaused else { return }
+        isPlaybackPaused = true
+        if let speechAudioOutput, speechAudioOutput.audioEngine.isRunning {
+            speechAudioOutput.playerNode.pause()
+        }
+    }
+
+    /// Plays on from where `pausePlayback()` held it. With nothing scheduled
+    /// (speech was stopped meanwhile, or none had started), the next sentence
+    /// starts the player as usual.
+    func resumePlayback() {
+        guard isPlaybackPaused else { return }
+        isPlaybackPaused = false
+        if let speechAudioOutput, speechAudioOutput.audioEngine.isRunning, !speechAudioOutput.playerNode.isPlaying {
+            speechAudioOutput.playerNode.play()
+        }
     }
 
     // MARK: - Playback
@@ -321,7 +353,8 @@ final class LocalSpeechSynthesizer: NSObject, ObservableObject {
         if !readySpeechAudioOutput.audioEngine.isRunning {
             try readySpeechAudioOutput.startEngine()
         }
-        if !readySpeechAudioOutput.playerNode.isPlaying {
+        // While paused the buffer is scheduled but waits for `resumePlayback()`.
+        if !isPlaybackPaused && !readySpeechAudioOutput.playerNode.isPlaying {
             readySpeechAudioOutput.playerNode.play()
         }
         return readySpeechAudioOutput

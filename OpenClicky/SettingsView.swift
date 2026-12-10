@@ -55,7 +55,7 @@ struct SettingsView: View {
     /// themselves.
     let speechRecognitionSettings: SpeechRecognitionSettings
     let buddyDictationManager: BuddyDictationManager
-    @ObservedObject var globalPushToTalkShortcutMonitor: GlobalPushToTalkShortcutMonitor
+    @ObservedObject var globalShortcutMonitor: GlobalShortcutMonitor
     /// Owned by SettingsWindowController, which cancels a recording when the
     /// window closes or stops being key.
     @ObservedObject var pushToTalkShortcutRecorder: PushToTalkShortcutRecorder
@@ -176,7 +176,7 @@ struct SettingsView: View {
             ) {
                 HStack(spacing: 8) {
                     PushToTalkShortcutField(
-                        pushToTalkShortcut: globalPushToTalkShortcutMonitor.pushToTalkShortcut,
+                        pushToTalkShortcut: globalShortcutMonitor.pushToTalkShortcut,
                         isRecording: pushToTalkShortcutRecorder.isRecording,
                         heldModifierKeysWhileRecording: pushToTalkShortcutRecorder.heldModifierKeysWhileRecording
                     )
@@ -195,7 +195,7 @@ struct SettingsView: View {
 
                     SettingsSecondaryButton(
                         title: "Default",
-                        isEnabled: globalPushToTalkShortcutMonitor.pushToTalkShortcut != .defaultShortcut
+                        isEnabled: globalShortcutMonitor.pushToTalkShortcut != .defaultShortcut
                     ) {
                         pushToTalkShortcutRecorder.resetToDefaultShortcut()
                     }
@@ -215,7 +215,7 @@ struct SettingsView: View {
             return "Press a key with modifiers, or hold modifiers and let go. Esc cancels."
         }
         return pushToTalkShortcutRecorder.lastRejectionExplanation
-            ?? globalPushToTalkShortcutMonitor.listeningFailureExplanation
+            ?? globalShortcutMonitor.pushToTalkListeningFailureExplanation
     }
 
     // MARK: - Voice

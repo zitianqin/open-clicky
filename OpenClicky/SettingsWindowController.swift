@@ -42,7 +42,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     init(companionManager: CompanionManager) {
         self.companionManager = companionManager
         self.pushToTalkShortcutRecorder = PushToTalkShortcutRecorder(
-            globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor
+            globalShortcutMonitor: companionManager.globalShortcutMonitor
         )
         super.init()
         bindMicrophoneLevelMeterToVoiceTabVisibility()
@@ -144,7 +144,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             audioDeviceCatalog: companionManager.audioDeviceCatalog,
             speechRecognitionSettings: companionManager.speechRecognitionSettings,
             buddyDictationManager: companionManager.buddyDictationManager,
-            globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor,
+            globalShortcutMonitor: companionManager.globalShortcutMonitor,
             pushToTalkShortcutRecorder: pushToTalkShortcutRecorder,
             replayOnboarding: { [weak self] in
                 self?.replayOnboardingAndCloseSettingsWindow()
