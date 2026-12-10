@@ -23,7 +23,7 @@ public final class EventKitRemindersAccess: MacRemindersAccess, @unchecked Senda
 
     public func reminders(matching listRequest: RemindersListRequest) async throws(MacDataAccessError) -> [MacReminder] {
         let timeZone = timeZone
-        return try await onEventKitQueue { eventStore throws(MacDataAccessError) in
+        return try await onEventKitQueue(isChange: false) { eventStore throws(MacDataAccessError) in
             let reminderLists = try Self.lists(named: listRequest.listName, in: eventStore)
             let predicate = listRequest.includesCompleted
                 ? eventStore.predicateForReminders(in: reminderLists)
@@ -59,7 +59,7 @@ public final class EventKitRemindersAccess: MacRemindersAccess, @unchecked Senda
 
     public func createReminder(_ creationRequest: ReminderCreationRequest) async throws(MacDataAccessError) -> MacReminder {
         let timeZone = timeZone
-        return try await onEventKitQueue { eventStore throws(MacDataAccessError) in
+        return try await onEventKitQueue(isChange: true) { eventStore throws(MacDataAccessError) in
             let reminder = EKReminder(eventStore: eventStore)
             reminder.title = creationRequest.title
             reminder.notes = creationRequest.notes
@@ -93,7 +93,7 @@ public final class EventKitRemindersAccess: MacRemindersAccess, @unchecked Senda
 
     public func completeReminder(identifier: String) async throws(MacDataAccessError) -> MacReminder {
         let timeZone = timeZone
-        return try await onEventKitQueue { eventStore throws(MacDataAccessError) in
+        return try await onEventKitQueue(isChange: true) { eventStore throws(MacDataAccessError) in
             guard let reminder = eventStore.calendarItem(withIdentifier: identifier) as? EKReminder else {
                 throw .reminderNotFound(identifier: identifier)
             }
@@ -108,7 +108,7 @@ public final class EventKitRemindersAccess: MacRemindersAccess, @unchecked Senda
     }
 
     // Full access only: write-only access can't list, and anything else was never granted.
-    private func onEventKitQueue<Value: Sendable>(_ work: @escaping @Sendable (EKEventStore) throws(MacDataAccessError) -> Value) async throws(MacDataAccessError) -> Value {
+    private func onEventKitQueue<Value: Sendable>(isChange: Bool, _ work: @escaping @Sendable (EKEventStore) throws(MacDataAccessError) -> Value) async throws(MacDataAccessError) -> Value {
         let callResult = await MacToolBlockingCall.value(on: eventKitQueue, waitingAtMost: MacToolBlockingCall.maximumFrameworkCallWait) { () -> Result<Value, MacDataAccessError> in
             guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
                 self.eventStore = nil
@@ -118,7 +118,7 @@ public final class EventKitRemindersAccess: MacRemindersAccess, @unchecked Senda
             self.eventStore = eventStore
             return Result { () throws(MacDataAccessError) in try work(eventStore) }
         }
-        guard let callResult else { throw .didNotAnswerInTime(.reminders) }
+        guard let callResult else { throw .didNotAnswerInTime(.reminders, isChange: isChange) }
         return try callResult.get()
     }
 

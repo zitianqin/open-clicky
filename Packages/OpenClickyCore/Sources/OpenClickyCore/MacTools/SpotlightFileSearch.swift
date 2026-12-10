@@ -16,7 +16,7 @@ public struct SpotlightFileSearch: MacFileSearch {
         let callResult = await MacToolBlockingCall.value(on: spotlightQueue, waitingAtMost: MacToolBlockingCall.maximumFrameworkCallWait) {
             Result { () throws(MacDataAccessError) in try Self.runQuery(spotlightQuery) }
         }
-        guard let callResult else { throw .didNotAnswerInTime(.files) }
+        guard let callResult else { throw .didNotAnswerInTime(.files, isChange: false) }
         return try callResult.get()
     }
 

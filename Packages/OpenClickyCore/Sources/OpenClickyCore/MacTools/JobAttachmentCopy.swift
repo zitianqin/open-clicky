@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import UniformTypeIdentifiers
 
 // Why a file wasn't copied into a job. Each description is one line, the tool's error
@@ -25,6 +26,8 @@ public enum JobAttachmentCopyError: Error, Hashable, Sendable, CustomStringConve
     case notDownloaded
     case missing
     case changedWhileCopying
+    // The tool call stopped waiting; nothing was put in place.
+    case abandoned
     case unreadable(detail: String)
     case couldNotWrite(detail: String)
 
@@ -56,6 +59,8 @@ public enum JobAttachmentCopyError: Error, Hashable, Sendable, CustomStringConve
             return "The file isn't downloaded to this Mac"
         case .missing:
             return "There's no file at that path"
+        case .abandoned:
+            return "The copy took too long and was stopped; nothing was copied"
         case .changedWhileCopying:
             return "The file changed while it was being copied; try again"
         case .unreadable(let detail):
@@ -108,6 +113,8 @@ public struct JobAttachmentCopy: Sendable {
     static let copyChunkByteCount = 1024 * 1024
     // "report 2.pdf" … "report 99.pdf": a job copying one name that often is looping.
     static let maximumCopyNameSuffix = 99
+    // The copy in progress: dot-named so it never reads as an attachment, removed on failure.
+    static let temporaryCopyNamePrefix = ".openclicky-copy-"
 
     let homeFolderURL: URL
     // OpenClicky's own folders, never copied from.
@@ -151,22 +158,16 @@ public struct JobAttachmentCopy: Sendable {
     // The rule every path the job is shown or may copy must pass: `MacToolbox` drops a
     // `spotlight_search` result that fails it (so a name or path from a folder the job
     // can't copy from never reaches it, and a content query can't confirm what such a
-    // file holds), and `checkSource` applies it before a copy. Nothing is opened: names,
-    // then metadata reads (`lstat`, and the link resolution `JobStore.isItem` does),
-    // which never wait on a consent prompt (spike R4).
+    // file holds), and the copy checks it again. It is `checkSource` itself, which opens
+    // nothing: names, then metadata reads (`lstat`, `statfs`, and the link resolution
+    // `JobStore.isItem` does), which never wait on a consent prompt (spike R4).
     public func isOfferable(path: String) -> Bool {
-        do {
-            let relativePathComponents = try relativePathComponentsPassingNameRules(path)
-            _ = try lastItemStatus(walking: relativePathComponents, requiringCopyableFile: false)
-            return true
-        } catch {
-            return false
-        }
+        (try? checkSource(atPath: path)) != nil
     }
 
     public func checkSource(atPath path: String) throws(JobAttachmentCopyError) -> CheckedAttachmentSource {
         let relativePathComponents = try relativePathComponentsPassingNameRules(path)
-        let fileStatus = try lastItemStatus(walking: relativePathComponents, requiringCopyableFile: true)
+        let fileStatus = try lastItemStatus(walking: relativePathComponents)
         var fileSystemStatus = statfs()
         guard statfs(itemPath(of: relativePathComponents), &fileSystemStatus) == 0 else { throw Self.statError(errno) }
         guard fileSystemStatus.f_flags & UInt32(MNT_LOCAL) != 0 else { throw .notLocal }
@@ -213,8 +214,8 @@ public struct JobAttachmentCopy: Sendable {
     }
 
     // `lstat` of each item below the home folder: no link and no hidden item anywhere, and
-    // folders on the way; when copying, a copyable file at the end. Returns the last status.
-    private func lastItemStatus(walking relativePathComponents: [String], requiringCopyableFile: Bool) throws(JobAttachmentCopyError) -> stat {
+    // folders on the way and a copyable file at the end. Returns the file's status.
+    private func lastItemStatus(walking relativePathComponents: [String]) throws(JobAttachmentCopyError) -> stat {
         var fileStatus = stat()
         for componentIndex in relativePathComponents.indices {
             let relativePath = relativePathComponents[...componentIndex].joined(separator: "/")
@@ -222,7 +223,7 @@ public struct JobAttachmentCopy: Sendable {
                 throw Self.statError(errno)
             }
             let isLastComponent = componentIndex == relativePathComponents.count - 1
-            try Self.checkItem(named: relativePathComponents[componentIndex], relativePath: relativePath, fileStatus: fileStatus, isFile: isLastComponent, requiringCopyableFile: requiringCopyableFile)
+            try Self.checkItem(named: relativePathComponents[componentIndex], relativePath: relativePath, fileStatus: fileStatus, isFile: isLastComponent)
         }
         return fileStatus
     }
@@ -233,13 +234,13 @@ public struct JobAttachmentCopy: Sendable {
 
     // The checks made on each item on the way, from `lstat` while checking and from the
     // opened descriptor's `fstat` while copying.
-    private static func checkItem(named itemName: String, relativePath: String, fileStatus: stat, isFile: Bool, requiringCopyableFile: Bool = true) throws(JobAttachmentCopyError) {
+    private static func checkItem(named itemName: String, relativePath: String, fileStatus: stat, isFile: Bool) throws(JobAttachmentCopyError) {
         let itemKind = fileStatus.st_mode & S_IFMT
         if itemKind == S_IFLNK { throw .link(relativePath: relativePath) }
         if fileStatus.st_flags & UInt32(UF_HIDDEN) != 0 { throw .hiddenPathComponent(name: itemName) }
         if !isFile {
             guard itemKind == S_IFDIR else { throw .missing }
-        } else if requiringCopyableFile {
+        } else {
             guard itemKind == S_IFREG else { throw .notARegularFile }
             // A hard link is the same file under another name, possibly in a folder the
             // job may not copy from; nothing on disk says which name is the original.
@@ -254,27 +255,38 @@ public struct JobAttachmentCopy: Sendable {
     // Copies the checked file into `<jobFolderURL>/attachments/`, made if missing, under its
     // own name or, when that is taken, "name 2.ext" and so on. A failure part-way removes
     // the partial copy.
-    public func copy(_ source: CheckedAttachmentSource, intoJobFolder jobFolderURL: URL) throws(JobAttachmentCopyError) -> CopiedJobAttachment {
+    //
+    // The bytes go into a dot-named temporary file, renamed into place only once complete
+    // and only if `copyAbandonment` wasn't abandoned (the tool call stopped waiting), so
+    // the job never finds a half-written copy and a retry after a timeout never finds a
+    // copy it wasn't told about.
+    public func copy(_ source: CheckedAttachmentSource, intoJobFolder jobFolderURL: URL, unless copyAbandonment: JobAttachmentCopyAbandonment = JobAttachmentCopyAbandonment()) throws(JobAttachmentCopyError) -> CopiedJobAttachment {
         // A file evicted to iCloud since the check is refused rather than downloaded.
         try DatalessFileReads.withoutDownloading(failure: { JobAttachmentCopyError.unreadable(detail: String(cString: strerror($0))) }) { () throws(JobAttachmentCopyError) in
-            try copyWithoutDownloading(source, intoJobFolder: jobFolderURL)
+            try copyWithoutDownloading(source, intoJobFolder: jobFolderURL, unless: copyAbandonment)
         }
     }
 
-    private func copyWithoutDownloading(_ source: CheckedAttachmentSource, intoJobFolder jobFolderURL: URL) throws(JobAttachmentCopyError) -> CopiedJobAttachment {
+    private func copyWithoutDownloading(_ source: CheckedAttachmentSource, intoJobFolder jobFolderURL: URL, unless copyAbandonment: JobAttachmentCopyAbandonment) throws(JobAttachmentCopyError) -> CopiedJobAttachment {
         let sourceDescriptor = try openCheckedSource(source)
         defer { close(sourceDescriptor) }
         let attachmentsFolderDescriptor = try openAttachmentsFolder(inJobFolder: jobFolderURL)
         defer { close(attachmentsFolderDescriptor) }
-        let (destinationDescriptor, destinationFileName) = try createDestinationFile(named: source.fileName, in: attachmentsFolderDescriptor)
+        let temporaryFileName = "\(Self.temporaryCopyNamePrefix)\(UUID().uuidString)"
+        // `O_EXCL | O_NOFOLLOW`: never writes into an existing file or through a link.
+        let temporaryDescriptor = openat(attachmentsFolderDescriptor, temporaryFileName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard temporaryDescriptor >= 0 else { throw .couldNotWrite(detail: String(cString: strerror(errno))) }
         do throws(JobAttachmentCopyError) {
-            defer { close(destinationDescriptor) }
-            try copyBytes(from: sourceDescriptor, to: destinationDescriptor, expectedByteCount: source.identity.byteCount)
+            defer { close(temporaryDescriptor) }
+            try copyBytes(from: sourceDescriptor, to: temporaryDescriptor, expectedByteCount: source.identity.byteCount, unless: copyAbandonment)
+            let destinationFileName = try copyAbandonment.unlessAbandoned { () throws(JobAttachmentCopyError) in
+                try moveIntoPlace(temporaryFileName, named: source.fileName, in: attachmentsFolderDescriptor)
+            }
+            return CopiedJobAttachment(fileName: destinationFileName, byteCount: source.identity.byteCount)
         } catch {
-            unlinkat(attachmentsFolderDescriptor, destinationFileName, 0)
+            unlinkat(attachmentsFolderDescriptor, temporaryFileName, 0)
             throw error
         }
-        return CopiedJobAttachment(fileName: destinationFileName, byteCount: source.identity.byteCount)
     }
 
     // The home folder is opened by its path (the system's setting, used as it is), then
@@ -339,8 +351,10 @@ public struct JobAttachmentCopy: Sendable {
         return attachmentsFolderDescriptor
     }
 
-    // `O_EXCL | O_NOFOLLOW`: never writes into an existing file or through a link.
-    private func createDestinationFile(named sourceFileName: String, in attachmentsFolderDescriptor: Int32) throws(JobAttachmentCopyError) -> (Int32, String) {
+    // Renames the finished copy to the source's own name or, when that is taken, "name
+    // 2.ext" and so on. `RENAME_EXCL` never replaces an existing item (or a link the job
+    // put there); renaming within one folder moves no bytes.
+    private func moveIntoPlace(_ temporaryFileName: String, named sourceFileName: String, in attachmentsFolderDescriptor: Int32) throws(JobAttachmentCopyError) -> String {
         let fileNameExtension = (sourceFileName as NSString).pathExtension
         let fileNameStem = (sourceFileName as NSString).deletingPathExtension
         for suffixNumber in 1...Self.maximumCopyNameSuffix {
@@ -352,18 +366,20 @@ public struct JobAttachmentCopy: Sendable {
             } else {
                 candidateFileName = "\(fileNameStem) \(suffixNumber).\(fileNameExtension)"
             }
-            let destinationDescriptor = openat(attachmentsFolderDescriptor, candidateFileName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
-            if destinationDescriptor >= 0 { return (destinationDescriptor, candidateFileName) }
+            if renameatx_np(attachmentsFolderDescriptor, temporaryFileName, attachmentsFolderDescriptor, candidateFileName, UInt32(RENAME_EXCL)) == 0 {
+                return candidateFileName
+            }
             guard errno == EEXIST else { throw .couldNotWrite(detail: String(cString: strerror(errno))) }
         }
         throw .couldNotWrite(detail: "\(JobWorkspace.attachmentsFolderName) already has \(Self.maximumCopyNameSuffix) copies named like \(sourceFileName)")
     }
 
     // Exactly the checked size: more or fewer bytes mean the file changed after `fstat`.
-    private func copyBytes(from sourceDescriptor: Int32, to destinationDescriptor: Int32, expectedByteCount: Int64) throws(JobAttachmentCopyError) {
+    private func copyBytes(from sourceDescriptor: Int32, to destinationDescriptor: Int32, expectedByteCount: Int64, unless copyAbandonment: JobAttachmentCopyAbandonment) throws(JobAttachmentCopyError) {
         var buffer = [UInt8](repeating: 0, count: Self.copyChunkByteCount)
         var copiedByteCount: Int64 = 0
         while true {
+            guard !copyAbandonment.isAbandoned else { throw .abandoned }
             let bytesRead = buffer.withUnsafeMutableBytes { bufferPointer in
                 read(sourceDescriptor, bufferPointer.baseAddress, bufferPointer.count)
             }
@@ -421,5 +437,31 @@ public struct JobAttachmentCopy: Sendable {
     // APFS folders ignore case by default, as `JobStore.isItem` does.
     private static func foldedForComparison(_ pathComponent: String) -> String {
         pathComponent.folding(options: [.caseInsensitive], locale: nil)
+    }
+}
+
+// Shared by a copy and the tool call waiting for it: once the call stops waiting it
+// abandons the copy, which then stops after its current piece and never renames the
+// result into place. The rename happens under the same lock, so abandoning either comes
+// first and nothing lands, or comes after the copy is in place.
+public final class JobAttachmentCopyAbandonment: Sendable {
+    private let abandonedState = OSAllocatedUnfairLock(initialState: false)
+
+    public init() {}
+
+    public func abandon() {
+        abandonedState.withLock { $0 = true }
+    }
+
+    var isAbandoned: Bool {
+        abandonedState.withLock { $0 }
+    }
+
+    func unlessAbandoned<Value: Sendable>(_ body: @Sendable () throws(JobAttachmentCopyError) -> Value) throws(JobAttachmentCopyError) -> Value {
+        let bodyResult = abandonedState.withLock { isAbandoned -> Result<Value, JobAttachmentCopyError> in
+            guard !isAbandoned else { return .failure(.abandoned) }
+            return Result { () throws(JobAttachmentCopyError) in try body() }
+        }
+        return try bodyResult.get()
     }
 }

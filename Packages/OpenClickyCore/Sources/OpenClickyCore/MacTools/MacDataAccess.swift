@@ -140,8 +140,11 @@ public enum MacDataAccessError: Error, Hashable, Sendable, CustomStringConvertib
     case calendarNotFound(name: String, availableNames: [String])
     case reminderListNotFound(name: String, availableNames: [String])
     case reminderNotFound(identifier: String)
-    // The framework (or its daemon) didn't answer within the call's wait.
-    case didNotAnswerInTime(MacToolGroup)
+    // The framework (or its daemon) didn't answer within the call's wait. For a change
+    // (`isChange`: add, complete, copy) the work can't be stopped and may still land, so
+    // the text says to check before trying again, or a retry would make a duplicate.
+    // S6's `CalendarEventWriting` throws it with `isChange: true` too.
+    case didNotAnswerInTime(MacToolGroup, isChange: Bool)
     case failed(detail: String)
 
     public var description: String {
@@ -154,7 +157,10 @@ public enum MacDataAccessError: Error, Hashable, Sendable, CustomStringConvertib
             return "There's no reminders list named \(Self.quoted(name)). Lists: \(availableNames.map(Self.quoted).joined(separator: ", "))."
         case .reminderNotFound(let identifier):
             return "There's no reminder with id \(Self.quoted(identifier))."
-        case .didNotAnswerInTime(let toolGroup):
+        case .didNotAnswerInTime(let toolGroup, let isChange):
+            if isChange {
+                return "\(toolGroup.displayName) didn't answer in time. The change may still be applied: list or check first, and only try again if it isn't there."
+            }
             return "\(toolGroup.displayName) didn't answer in time; try again shortly."
         case .failed(let detail):
             return "It didn't work: \(detail)"

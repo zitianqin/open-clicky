@@ -15,7 +15,7 @@ public struct ContactsFrameworkAccess: MacContactsAccess {
         let callResult = await MacToolBlockingCall.value(on: contactsQueue, waitingAtMost: MacToolBlockingCall.maximumFrameworkCallWait) {
             Result { () throws(MacDataAccessError) in try Self.fetchContacts(matchingName: name, maximumContactCount: maximumContactCount) }
         }
-        guard let callResult else { throw .didNotAnswerInTime(.contacts) }
+        guard let callResult else { throw .didNotAnswerInTime(.contacts, isChange: false) }
         return try callResult.get()
     }
 

@@ -179,6 +179,7 @@ struct JobAttachmentCopyTests {
         let sourceURL = try scratchHome.writeFile("Projects/a.txt")
         #expect(link(sourceURL.path, scratchHome.url("Projects/b.txt").path) == 0)
         #expect(copyRefusal(sourceURL.path) == .hardLinked)
+        #expect(!copier().isOfferable(path: sourceURL.path))
     }
 
     // Granting the home folder (or anything not a protected folder) can't switch the
@@ -200,5 +201,24 @@ struct JobAttachmentCopyTests {
         #expect(copyRefusal(documentURL.path, copier: subfolderGrantedCopier) == nil)
         #expect(subfolderGrantedCopier.isOfferable(path: documentURL.path))
         #expect(!homeGrantedCopier.isOfferable(path: documentURL.path))
+    }
+
+    // A copy whose tool call stopped waiting leaves nothing in attachments/: no copy and
+    // no temporary file, so a retry starts clean.
+    @Test func anAbandonedCopyLeavesNothingBehind() throws {
+        defer { scratchHome.remove() }
+        let sourceURL = try scratchHome.writeFile("Projects/large.bin", contents: String(repeating: "x", count: 3 * JobAttachmentCopy.copyChunkByteCount))
+        let attachmentCopy = copier()
+        let checkedSource = try attachmentCopy.checkSource(atPath: sourceURL.path)
+        let copyAbandonment = JobAttachmentCopyAbandonment()
+        copyAbandonment.abandon()
+        #expect(throws: JobAttachmentCopyError.abandoned) {
+            try attachmentCopy.copy(checkedSource, intoJobFolder: jobFolderURL, unless: copyAbandonment)
+        }
+        let attachmentsFolderPath = jobFolderURL.appending(path: JobWorkspace.attachmentsFolderName).path
+        #expect(try FileManager.default.contentsOfDirectory(atPath: attachmentsFolderPath).isEmpty)
+        // Not abandoned: the copy lands under its own name and the temporary file is gone.
+        let copiedAttachment = try attachmentCopy.copy(checkedSource, intoJobFolder: jobFolderURL)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: attachmentsFolderPath) == [copiedAttachment.fileName])
     }
 }

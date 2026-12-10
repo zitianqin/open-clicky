@@ -87,14 +87,21 @@ public actor MacToolbox: MCPToolProvider {
             resultFields["dataNotice"] = .string(MacToolCatalog.dataNotice)
             return .success(MCPStdioServer.encodedLine(.object(resultFields)))
         } catch let dataAccessError as MacDataAccessError {
-            return .failure(dataAccessError.description)
+            return Self.failureMarkedAsData(dataAccessError.description)
         } catch let attachmentCopyError as JobAttachmentCopyError {
-            return .failure(attachmentCopyError.description)
+            return Self.failureMarkedAsData(attachmentCopyError.description)
         } catch let toolboxRefusal as ToolboxRefusal {
-            return .failure(toolboxRefusal.description)
+            return Self.failureMarkedAsData(toolboxRefusal.description)
         } catch {
-            return .failure("It didn't work: \(error)")
+            return Self.failureMarkedAsData("It didn't work: \(error)")
         }
+    }
+
+    // Some failures quote the user's data (the calendar and list names a wrong name is
+    // checked against, a framework's message), so every failure after validation ends
+    // with the data notice, like every result (D12).
+    private static func failureMarkedAsData(_ failureText: String) -> MCPToolCallResult {
+        .failure("\(failureText) \(MacToolCatalog.dataNotice)")
     }
 
     private struct ToolboxRefusal: Error, CustomStringConvertible {
@@ -141,7 +148,7 @@ public actor MacToolbox: MCPToolProvider {
             guard let offerablePaths = await MacToolBlockingCall.value(on: fileQueue, waitingAtMost: MacToolBlockingCall.maximumFrameworkCallWait, {
                 Set(foundPaths.filter { attachmentCopy.isOfferable(path: $0) })
             }) else {
-                throw MacDataAccessError.didNotAnswerInTime(.files)
+                throw MacDataAccessError.didNotAnswerInTime(.files, isChange: false)
             }
             let offerableFiles = foundFiles.filter { offerablePaths.contains($0.path) }
             pathsFoundBySpotlight.formUnion(offerableFiles.map(\.path))
@@ -152,12 +159,16 @@ public actor MacToolbox: MCPToolProvider {
             }
             let attachmentCopy = try backend(backends.attachmentCopy, of: .files)
             let jobFolderURL = self.jobFolderURL
+            // Set when the wait ends first: the copy then puts nothing in place (it checks
+            // after each piece and right before its rename, under the same lock).
+            let copyAbandonment = JobAttachmentCopyAbandonment()
             guard let copyResult = await MacToolBlockingCall.value(on: fileQueue, waitingAtMost: MacToolBlockingCall.maximumFileCopyWait, {
                 Result { () throws(JobAttachmentCopyError) in
-                    try attachmentCopy.copy(try attachmentCopy.checkSource(atPath: path), intoJobFolder: jobFolderURL)
+                    try attachmentCopy.copy(try attachmentCopy.checkSource(atPath: path), intoJobFolder: jobFolderURL, unless: copyAbandonment)
                 }
             }) else {
-                throw MacDataAccessError.didNotAnswerInTime(.files)
+                copyAbandonment.abandon()
+                throw MacDataAccessError.didNotAnswerInTime(.files, isChange: true)
             }
             let copiedAttachment = try copyResult.get()
             return ["copied": .object([
@@ -187,7 +198,7 @@ public actor MacToolbox: MCPToolProvider {
         case .accessNotGranted:
             throw MacDataAccessError.accessNotGranted(.calendar)
         case .timedOut, .earlierReadStillRunning:
-            throw MacDataAccessError.didNotAnswerInTime(.calendar)
+            throw MacDataAccessError.didNotAnswerInTime(.calendar, isChange: false)
         }
     }
 
