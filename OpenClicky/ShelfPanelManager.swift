@@ -14,6 +14,7 @@
 import AppKit
 import Combine
 import OpenClickyCore
+import os
 import SwiftUI
 
 /// A non-activating panel that can still become key, so a click on the
@@ -86,6 +87,8 @@ final class ShelfPanelManager {
     /// menu panel (`.popUpMenu`) opens over it, and the cursor overlay
     /// (`.screenSaver`) flies over both.
     private static let shelfWindowLevel = NSWindow.Level.statusBar
+
+    private static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "ShelfPanelManager")
 
     private let companionManager: CompanionManager
     private let jobsModel: JobsModel
@@ -311,6 +314,13 @@ final class ShelfPanelManager {
         // user's typing to an invisible panel.
         guard shelfState.mode == .expanded, let panel else { return }
         panel.makeKey()
+        // Measured in a scratch app on macOS 27.2: `makeKey` on this kind of
+        // panel from a timer, a Carbon hot key and a click in another
+        // OpenClicky panel each made it key and it took typing. Should it
+        // ever not, the user's typing goes to the app in front, so say so.
+        if !panel.isKeyWindow {
+            Self.logger.fault("The shelf didn't become key for the composer; typing goes to the app in front")
+        }
         shelfComposerState.isFocusRequested = true
     }
 
