@@ -77,7 +77,15 @@ With Claude Code as the agent, you can ask for bigger work to happen in the back
 - **Files it reports** can only be shown in Finder, never opened from the card, and only when they're inside the job's folder.
 - **Web pages can steer Claude:** a job's result, which may repeat text from pages it read, is shown to Claude in later turns, so a page could talk it into adding to or cancelling another of your jobs. OpenClicky says the job's name out loud when it does, and the card shows what was added.
 - Jobs are off while Codex is the agent (existing jobs keep their cards), and while another copy of OpenClicky is running.
-- **Skills** (instructions a job can follow, such as turning meeting notes into action items) are off by default. Each one a job gets is copied into its folder, under `skills/`, when the job starts, and the job reads it like any file; a skill can't run anything or allow anything on its own. OpenClicky ships two skills from [Hermes Agent](https://github.com/NousResearch/hermes-agent) (MIT), unmodified; their licences are in `THIRD_PARTY_NOTICES.md` inside the app.
+- **Skills** (instructions a job can follow, such as turning meeting notes into action items) are off by default; turn them on in Settings › Skills. Every new job gets a copy of each skill that's on, under `skills/` in its folder, and reads it like any file; a skill can't run anything or allow anything on its own. Claude in the chat only learns the names of the skills that are on, so it knows when a job could use one. OpenClicky ships two skills from [Hermes Agent](https://github.com/NousResearch/hermes-agent) (MIT), unmodified; their licences are in `THIRD_PARTY_NOTICES.md` inside the app.
+- **Your own skills:** in Settings › Skills, click **Open** next to Your skills folder (`~/Library/Application Support/OpenClicky/Skills`), add a folder named like the skill, and put a `SKILL.md` in it that starts with:
+  ```
+  ---
+  name: my-skill
+  description: What it does and when a job should use it, on one line.
+  ---
+  ```
+  then the instructions. Come back to Settings and turn it on. A skill can't be used, and the tab says why, if: its `name` isn't lowercase letters, digits and dashes (up to 64) or doesn't match its folder; its description is missing, longer than 1024 characters, more than one line or has hidden characters; it declares `allowed-tools` or `hooks`; it contains a link (symlink) anywhere; or it's over 64 files, 2 MB, 4 folders deep, or a `SKILL.md` over 256 KB. Two skills with the same name (yours and a bundled one included) are both refused until one is renamed. Scripts in a skill never run: jobs have no shell.
 
 The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has its own tests (`swift test`).
 

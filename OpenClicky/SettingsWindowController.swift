@@ -116,11 +116,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     /// The user may have changed Login Items or Dictation languages in
     /// System Settings while this window stayed open in the background (for
-    /// example to approve OpenClicky or download a language), so both are
+    /// example to approve OpenClicky or download a language), or added a
+    /// skill folder in Finder after Open skills folder, so all three are
     /// re-read whenever they come back to it.
     func windowDidBecomeKey(_ notification: Notification) {
         launchAtLoginManager.refreshRegistrationStatus()
         companionManager.speechRecognitionSettings.refreshOnDeviceListeningLanguages()
+        companionManager.skillsSettings.refreshSkillLibrary()
     }
 
     /// A shortcut recording only captures keys while this window is key, so
@@ -146,6 +148,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             buddyDictationManager: companionManager.buddyDictationManager,
             globalShortcutMonitor: companionManager.globalShortcutMonitor,
             shortcutRecorder: shortcutRecorder,
+            skillsSettings: companionManager.skillsSettings,
             replayOnboarding: { [weak self] in
                 self?.replayOnboardingAndCloseSettingsWindow()
             }
