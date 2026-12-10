@@ -45,8 +45,17 @@ struct OpenClickyApp: App {
 final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarPanelManager: MenuBarPanelManager?
     private var shelfPanelManager: ShelfPanelManager?
-    private let companionManager = CompanionManager()
-    private lazy var settingsWindowController = SettingsWindowController(companionManager: companionManager)
+    private let companionManager: CompanionManager
+    /// Made with the delegate, not on first use: it opens Settings on a
+    /// routine the chat creates, even if Settings was never opened before.
+    private let settingsWindowController: SettingsWindowController
+
+    override init() {
+        let companionManager = CompanionManager()
+        self.companionManager = companionManager
+        settingsWindowController = SettingsWindowController(companionManager: companionManager)
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         print("🎯 OpenClicky: Starting...")

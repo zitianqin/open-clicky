@@ -227,7 +227,7 @@ final class JobsModel: ObservableObject {
     /// before launch recovery is over gets none rather than waiting for it
     /// (recovery ends leftover processes, which can take seconds after a
     /// crash). A block that can't be made is logged and the turn goes
-    /// without it. Without a block, continue and cancel are refused by the
+    /// without it. Without a block, continue, cancel and pause are refused by the
     /// parser, which is safe.
     func makeRecallBlock(forChatAgentKind chatAgentKind: AgentKind, newJobAutonomyLevel: JobAutonomyLevel) async -> JobRecallBlock? {
         guard chatAgentKind == .claudeCode, hasSeenAvailabilityAfterLaunchRecovery else { return nil }
@@ -239,36 +239,55 @@ final class JobsModel: ObservableObject {
         }
     }
 
+    /// What became of a chat reply's JOB directive, for `CompanionManager`:
+    /// the line to say afterwards (nil when the chat's own acknowledgement is
+    /// enough: a new job, whose card appears) and the routine it created, if
+    /// any, which Settings › Routines opens on for the user's review.
+    struct JobDirectiveHandling {
+        let lineToSay: String?
+        let createdRoutineID: RoutineID?
+    }
+
     /// Carries out a chat reply's JOB directive (a new job gets
-    /// `autonomyLevel`) and returns the line to say afterwards, or nil when the chat's own acknowledgement is enough (a
-    /// new job: its card appears). Continue and cancel name the job's title,
-    /// read from its record, so the user hears which job the chat agent
-    /// picked even if text it read steered it at another one.
+    /// `autonomyLevel`; a new routine keeps `userWords`, the turn's own text,
+    /// for review). Continue, cancel and pause name the job's or routine's
+    /// title, read from its record, so the user hears which one the chat
+    /// agent picked even if text it read steered it at another one.
     func handle(
         _ parsedJobDirective: Result<JobDirective, JobDirectiveRejection>,
         chatAgentKind: AgentKind,
         modelIdentifier: String,
-        autonomyLevel: JobAutonomyLevel
-    ) async -> String? {
+        autonomyLevel: JobAutonomyLevel,
+        userWords: String
+    ) async -> JobDirectiveHandling {
         // Only a start makes a new job, so only a start reads the skill folders
         // again (`SkillsSettings.enabledSkillsForNewJob`); a follow-up keeps the
-        // job's own copies.
+        // job's own copies, and a routine's runs read them when they start.
         let skillsForNewJob: [LibrarySkill]
         if case .success(.start) = parsedJobDirective {
             skillsForNewJob = await skillsSettings.enabledSkillsForNewJob()
         } else {
             skillsForNewJob = []
         }
-        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skillsForNewJob: skillsForNewJob)
+        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skillsForNewJob: skillsForNewJob, userWords: userWords)
         switch jobDirectiveOutcome {
         case .started:
-            return nil
+            return JobDirectiveHandling(lineToSay: nil, createdRoutineID: nil)
         case .followUpQueued(let jobID):
-            return "Sent that to \(spokenTitle(of: jobID))."
+            return JobDirectiveHandling(lineToSay: "Sent that to \(spokenTitle(of: jobID)).", createdRoutineID: nil)
         case .cancelRequested(let jobID):
-            return "Cancelling \(spokenTitle(of: jobID))."
+            return JobDirectiveHandling(lineToSay: "Cancelling \(spokenTitle(of: jobID)).", createdRoutineID: nil)
+        case .routineCreated(let createdRoutineRecord):
+            // Said even though the chat acknowledged it: the user must hear that
+            // nothing runs until they turn it on.
+            return JobDirectiveHandling(
+                lineToSay: "I've added “\(createdRoutineRecord.title)”. It won't run until you turn it on in Settings.",
+                createdRoutineID: createdRoutineRecord.id
+            )
+        case .routinePaused(let pausedRoutineRecord):
+            return JobDirectiveHandling(lineToSay: "Paused “\(pausedRoutineRecord.title)”.", createdRoutineID: nil)
         case .refused(let jobDirectiveRefusal):
-            return jobDirectiveRefusal.spokenLine
+            return JobDirectiveHandling(lineToSay: jobDirectiveRefusal.spokenLine, createdRoutineID: nil)
         }
     }
 

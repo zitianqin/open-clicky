@@ -82,6 +82,12 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
     // edit). Nil for routines the user wrote and, by the synthesised decoding of an
     // optional, for routines.json written before it existed.
     public let createdFromTemplate: RoutineTemplateID?
+    // What the user said or typed in the chat turn that asked for this routine, shown in
+    // Settings beside the brief while it awaits Turn on, so the user can check the brief
+    // the chat agent wrote against what they asked for. Set only by
+    // `RoutineChange.createFromChat`; nil for routines made in Settings and, by the
+    // synthesised decoding of an optional, for routines.json written before it existed.
+    public let userWords: String?
     public let createdAt: Date
     public var updatedAt: Date
     // Every occurrence up to and including this date is spent and never runs: set to
@@ -104,6 +110,7 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
         spendLimitPerTurnUSD: JobSpendLimit? = nil,
         activation: RoutineActivation,
         createdFromTemplate: RoutineTemplateID? = nil,
+        userWords: String? = nil,
         createdAt: Date
     ) {
         self.id = id
@@ -114,6 +121,7 @@ public struct RoutineRecord: Codable, Hashable, Sendable {
         self.spendLimitPerTurnUSD = spendLimitPerTurnUSD
         self.activation = activation
         self.createdFromTemplate = createdFromTemplate
+        self.userWords = userWords
         self.createdAt = createdAt
         updatedAt = createdAt
         consumedThrough = createdAt
@@ -189,9 +197,13 @@ public struct JobRoutineRun: Codable, Hashable, Sendable {
     }
 }
 
-// A change the user makes to the routines (Settings; S6 adds voice), carried out by
+// A change the user makes to the routines, from Settings or the chat, carried out by
 // `RoutineStore.apply(_:at:)` on `JobCenter.routineStore`.
 public enum RoutineChange: Hashable, Sendable {
+    // A routine the chat agent asked for (`JobDirective.createRoutine`). It takes no
+    // activation or level: `RoutineRecord.fromChat` fixes both, so no caller can make a
+    // chat routine that runs before the user has read it, or one that reaches the web.
+    case createFromChat(title: String, brief: String, schedule: RoutineSchedule, userWords: String)
     case create(title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, spendLimitPerTurnUSD: JobSpendLimit?, activation: RoutineActivation, createdFromTemplate: RoutineTemplateID? = nil)
     case edit(RoutineID, title: String, brief: String, schedule: RoutineSchedule, autonomyLevel: JobAutonomyLevel, spendLimitPerTurnUSD: JobSpendLimit?)
     // Turn on: a routine awaiting confirmation, or a paused one.
@@ -202,6 +214,51 @@ public enum RoutineChange: Hashable, Sendable {
 }
 
 extension RoutineRecord {
+    // A routine created from a chat reply waits for the user's Turn on: it reruns
+    // unattended, and a page the chat agent read could have asked for it, but a page can't
+    // click the button. Until then it never runs, Run now included.
+    public static let activationOfRoutinesFromChat = RoutineActivation.awaitingConfirmation
+    // No web (deny and carry on), whatever the chat's own autonomy setting: the brief was
+    // written by a model that may have read an injected page, so it starts with the
+    // fewest powers. The user can change it in Settings before turning it on.
+    public static let autonomyLevelOfRoutinesFromChat = JobAutonomyLevel.denyAndCarryOn
+
+    // The routine `RoutineChange.createFromChat` saves: awaiting Turn on, no web, no spend
+    // limit (it can't search, so it spends only on its own model turns), with the user's
+    // words kept for review.
+    static func fromChat(id: RoutineID, title: String, brief: String, schedule: RoutineSchedule, userWords: String, createdAt: Date) -> RoutineRecord {
+        RoutineRecord(
+            id: id,
+            title: title,
+            brief: brief,
+            schedule: schedule,
+            autonomyLevel: autonomyLevelOfRoutinesFromChat,
+            spendLimitPerTurnUSD: nil,
+            activation: activationOfRoutinesFromChat,
+            userWords: userWords,
+            createdAt: createdAt
+        )
+    }
+
+    // The one rule for pausing a routine from a chat reply, used by routing (on the
+    // routine as the turn read it) and by `JobCenter` (on the routine as it is when
+    // saved): only a routine that is on can be paused. One waiting for Turn on is refused
+    // so it keeps waiting for the user's review rather than become an ordinary paused
+    // routine a switch could start; one already paused, by the user or after failures,
+    // is left as it is.
+    func pausedFromChat() -> Result<RoutineRecord, JobDirectiveRefusal> {
+        switch activation {
+        case .enabled:
+            var pausedRoutineRecord = self
+            pausedRoutineRecord.activation = .paused(reason: .byUser)
+            return .success(pausedRoutineRecord)
+        case .awaitingConfirmation:
+            return .failure(.routineNotTurnedOnYet(id.shortID))
+        case .paused:
+            return .failure(.routineAlreadyPaused(id.shortID))
+        }
+    }
+
     // Editing and turning on spend every occurrence up to `changeDate`
     // (`consumedThrough`), as creating does (`init`), so none of them starts a surprise
     // catch-up run for a time the user wasn't expecting one. Turning on also restarts the

@@ -245,6 +245,10 @@ public actor RoutineStore {
     @discardableResult
     public func apply(_ routineChange: RoutineChange, at changeDate: Date) throws(RoutineStoreError) -> RoutineRecord? {
         switch routineChange {
+        case .createFromChat(let title, let brief, let schedule, let userWords):
+            let newRoutineRecord = RoutineRecord.fromChat(id: makeNewRoutineID(), title: title, brief: brief, schedule: schedule, userWords: userWords, createdAt: changeDate)
+            try create(newRoutineRecord)
+            return newRoutineRecord
         case .create(let title, let brief, let schedule, let autonomyLevel, let spendLimitPerTurnUSD, let activation, let createdFromTemplate):
             let newRoutineRecord = RoutineRecord(id: makeNewRoutineID(), title: title, brief: brief, schedule: schedule, autonomyLevel: autonomyLevel, spendLimitPerTurnUSD: spendLimitPerTurnUSD, activation: activation, createdFromTemplate: createdFromTemplate, createdAt: changeDate)
             try create(newRoutineRecord)

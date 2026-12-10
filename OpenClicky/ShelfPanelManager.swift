@@ -71,6 +71,9 @@ final class ShelfComposerState: ObservableObject {
     /// peek, the Message button, the Open Message shortcut); the composer
     /// takes the focus when it sees it, on appearing or at once, and clears it.
     @Published var isFocusRequested = false
+    /// Whether the message field has SwiftUI's focus, kept by the composer
+    /// (not published: only read, when a routine's Settings would open).
+    var isMessageFieldFocused = false
 }
 
 /// The open shelf's content size as SwiftUI laid it out, and the mode and
@@ -119,6 +122,13 @@ final class ShelfPanelManager {
     init(companionManager: CompanionManager, jobsModel: JobsModel) {
         self.companionManager = companionManager
         self.jobsModel = jobsModel
+        // The composer takes typing only while its field has the focus and
+        // the shelf is the key window (a click elsewhere leaves the field's
+        // focus set but sends keys to the other window).
+        companionManager.isShelfComposerTakingTyping = { [weak self] in
+            guard let self, let panel = self.panel else { return false }
+            return panel.isKeyWindow && self.shelfComposerState.isMessageFieldFocused
+        }
         createPanel()
         readShelfScreen()
 

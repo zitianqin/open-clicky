@@ -193,7 +193,8 @@ struct RoutineSettingsRowActions {
 
 /// One routine: its title, schedule and level, a state line when it needs
 /// the user (awaiting Turn on, paused after failed runs), the brief while it
-/// awaits Turn on, its last run (a click shows the run's card) and cost, and
+/// awaits Turn on (after the user's own words, for a routine from the chat),
+/// its last run (a click shows the run's card) and cost, and
 /// its controls. Titles and briefs can come from the chat agent (S6), so
 /// hidden characters are shown as \u{…}, as an approval card shows them.
 private struct RoutineSettingsRow: View {
@@ -237,6 +238,9 @@ private struct RoutineSettingsRow: View {
                 }
 
                 if routineRecord.activation == .awaitingConfirmation {
+                    if let userWords = routineRecord.userWords {
+                        userWordsForReview(userWords)
+                    }
                     briefForReview
                 }
 
@@ -326,6 +330,18 @@ private struct RoutineSettingsRow: View {
             activationText = attentionLine ?? ""
         }
         return "\(activationText). \(scheduleText). \(routineRecord.autonomyLevel.settingsDisplayName)."
+    }
+
+    /// What the user said or typed when they asked the chat for this routine,
+    /// above the brief the chat agent wrote from it, so the two can be
+    /// compared before Turn on. Shown as the brief is: hidden characters
+    /// visible, line breaks kept.
+    private func userWordsForReview(_ userWords: String) -> some View {
+        Text("You asked: “\(JobApprovalCardText.showingInvisibleScalars(in: userWords, keeping: ["\n"]))”")
+            .font(.system(size: 11))
+            .foregroundColor(DS.Colors.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
 
     /// The whole brief, for review before Turn on: the chat agent wrote it,

@@ -178,7 +178,7 @@ struct RoutineRunsJobCenterTests {
         #expect(run.routineRun?.spendLimit == spendLimit)
 
         let jobCountBeforeChatJob = await harness.jobCenter.store.recordsMostRecentFirst().count
-        let chatJobOutcome = await harness.jobCenter.handle(.success(.start(title: "Headlines", brief: "Find today's headlines.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .searchWithoutAsking, skillsForNewJob: [])
+        let chatJobOutcome = await harness.jobCenter.handle(.success(.start(title: "Headlines", brief: "Find today's headlines.")), chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .searchWithoutAsking, skillsForNewJob: [], userWords: "Find today's headlines.")
         #expect(chatJobOutcome == .refused(.autonomyLevelOnlyForRoutines(.searchWithoutAsking)))
         #expect(await harness.jobCenter.store.recordsMostRecentFirst().count == jobCountBeforeChatJob)
         #expect(JobAutonomyLevel.levelsForChatJobs == [.askEachTime, .denyAndCarryOn])

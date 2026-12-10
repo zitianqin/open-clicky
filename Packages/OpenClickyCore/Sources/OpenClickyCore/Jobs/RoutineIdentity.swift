@@ -1,8 +1,8 @@
 import Foundation
 
 // Identifies one routine for its whole life: its entry in routines.json, every run's
-// `JobRoutineRun.routineID`, and (from S6) the id the chat agent names in a
-// pause-routine tag. Encoded as the bare UUID string; the short id is always derived,
+// `JobRoutineRun.routineID`, and the id the chat agent names in a
+// `[JOB:pauseroutine:…]` tag. Encoded as the bare UUID string; the short id is always derived,
 // never stored, so the two can't disagree.
 public struct RoutineID: Hashable, Codable, Sendable, CustomStringConvertible {
     public let uuid: UUID
