@@ -3,9 +3,9 @@
 //  OpenClicky
 //
 //  Push-to-talk transcription with Apple's Speech framework, on-device only.
-//  Nothing the user says is sent to a server: if the user's language can't be
-//  recognized on this Mac, dictation refuses to start instead of falling back
-//  to Apple's server recognition.
+//  Nothing the user says is sent to a server: if the listening language can't
+//  be recognized on this Mac, dictation refuses to start instead of falling
+//  back to Apple's server recognition.
 //
 
 import AVFoundation
@@ -13,57 +13,84 @@ import Foundation
 import Speech
 
 enum AppleSpeechTranscriptionProviderError: LocalizedError {
-    /// The user's language has no on-device recognition model on this Mac,
+    /// The listening language has no on-device recognition model on this Mac,
     /// usually because Dictation is off or the language isn't downloaded.
-    case onDeviceRecognitionUnavailable
+    case onDeviceRecognitionUnavailable(localeIdentifier: String)
 
     var errorDescription: String? {
         switch self {
-        case .onDeviceRecognitionUnavailable:
-            return "On-device speech recognition isn't available for \(Locale.autoupdatingCurrent.identifier)"
+        case .onDeviceRecognitionUnavailable(let localeIdentifier):
+            return "On-device speech recognition isn't available for \(localeIdentifier)"
         }
     }
 }
 
-/// Creates on-device recognition sessions for the user's current locale.
-/// Stateless, so the availability check can be re-run whenever the panel
-/// opens (the user may have downloaded their language in the meantime).
+/// The languages this Mac can recognise without a server, read in one go.
+struct OnDeviceRecognitionLanguages: Sendable {
+    /// Identifiers from `SFSpeechRecognizer.supportedLocales()` whose
+    /// recognizer supports on-device recognition.
+    let localeIdentifiers: [String]
+    /// Whether the system locale itself can be recognised on-device.
+    let isSystemLanguageOnDevice: Bool
+    /// The locale the Speech framework recognises the system language as
+    /// (it maps `en_US_POSIX` or `en` onto a locale it lists, such as
+    /// `en-AU`), while that is on-device; nil otherwise.
+    let systemRecognitionLocaleIdentifier: String?
+}
+
+/// Creates on-device recognition sessions for the listening locale.
+/// Stateless, so the availability checks can be re-run whenever the panel
+/// opens (the user may have downloaded a language in the meantime).
 enum AppleSpeechTranscriptionProvider {
-    /// True when speech in the user's language can be recognized on this Mac
-    /// without a server.
-    static var isOnDeviceRecognitionAvailableForCurrentLocale: Bool {
-        makeOnDeviceSpeechRecognizer() != nil
+    /// Every supported locale whose recognizer runs on-device, plus the system
+    /// locale's answer and the locale the framework maps it to. Makes one
+    /// recognizer per supported locale (62 on macOS 27), about 140 ms the
+    /// first time, so callers run it off the main actor. Nothing is
+    /// hardcoded: the list is whatever this Mac has downloaded.
+    nonisolated static func readOnDeviceRecognitionLanguages() -> OnDeviceRecognitionLanguages {
+        let onDeviceLocaleIdentifiers = SFSpeechRecognizer.supportedLocales()
+            .filter { supportedLocale in
+                SFSpeechRecognizer(locale: supportedLocale)?.supportsOnDeviceRecognition == true
+            }
+            .map(\.identifier)
+        let systemOnDeviceSpeechRecognizer = makeOnDeviceSpeechRecognizer(for: .autoupdatingCurrent)
+        return OnDeviceRecognitionLanguages(
+            localeIdentifiers: onDeviceLocaleIdentifiers,
+            isSystemLanguageOnDevice: systemOnDeviceSpeechRecognizer != nil,
+            systemRecognitionLocaleIdentifier: systemOnDeviceSpeechRecognizer?.locale.identifier
+        )
     }
 
-    /// Starts recognizing audio passed to `appendAudioBuffer`. `keyterms` are
-    /// words the recognizer should favour (product names it would otherwise
-    /// mishear). Throws `onDeviceRecognitionUnavailable` rather than using
-    /// server recognition.
+    /// Starts recognizing audio passed to `appendAudioBuffer` in
+    /// `listeningLocale`. `contextualStrings` are words the recognizer should
+    /// favour (names it would otherwise mishear). Throws
+    /// `onDeviceRecognitionUnavailable` rather than using server recognition.
     static func startStreamingSession(
-        keyterms: [String],
+        listeningLocale: Locale,
+        contextualStrings: [String],
         onTranscriptUpdate: @escaping (String) -> Void,
         onFinalTranscriptReady: @escaping (String) -> Void,
         onError: @escaping (Error) -> Void
     ) throws -> AppleSpeechTranscriptionSession {
-        guard let onDeviceSpeechRecognizer = makeOnDeviceSpeechRecognizer() else {
-            throw AppleSpeechTranscriptionProviderError.onDeviceRecognitionUnavailable
+        guard let onDeviceSpeechRecognizer = makeOnDeviceSpeechRecognizer(for: listeningLocale) else {
+            throw AppleSpeechTranscriptionProviderError.onDeviceRecognitionUnavailable(localeIdentifier: listeningLocale.identifier)
         }
 
         return AppleSpeechTranscriptionSession(
             onDeviceSpeechRecognizer: onDeviceSpeechRecognizer,
-            keyterms: keyterms,
+            contextualStrings: contextualStrings,
             onTranscriptUpdate: onTranscriptUpdate,
             onFinalTranscriptReady: onFinalTranscriptReady,
             onError: onError
         )
     }
 
-    /// A recognizer for the user's own locale, or nil when that locale can't
-    /// be recognized on-device. There is deliberately no fallback locale: a
+    /// A recognizer for `listeningLocale`, or nil when that locale can't be
+    /// recognized on-device. There is deliberately no fallback locale: a
     /// recognizer for a language the user isn't speaking would only produce
     /// nonsense.
-    private static func makeOnDeviceSpeechRecognizer() -> SFSpeechRecognizer? {
-        guard let speechRecognizer = SFSpeechRecognizer(locale: Locale.autoupdatingCurrent),
+    private nonisolated static func makeOnDeviceSpeechRecognizer(for listeningLocale: Locale) -> SFSpeechRecognizer? {
+        guard let speechRecognizer = SFSpeechRecognizer(locale: listeningLocale),
               speechRecognizer.supportsOnDeviceRecognition else {
             return nil
         }
@@ -87,7 +114,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
 
     fileprivate init(
         onDeviceSpeechRecognizer: SFSpeechRecognizer,
-        keyterms: [String],
+        contextualStrings: [String],
         onTranscriptUpdate: @escaping (String) -> Void,
         onFinalTranscriptReady: @escaping (String) -> Void,
         onError: @escaping (Error) -> Void
@@ -102,7 +129,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
         recognitionRequest.shouldReportPartialResults = true
         recognitionRequest.taskHint = .dictation
         recognitionRequest.addsPunctuation = true
-        recognitionRequest.contextualStrings = keyterms
+        recognitionRequest.contextualStrings = contextualStrings
         // The recognizer was only created because it supports on-device
         // recognition; this makes sure audio never leaves the Mac.
         recognitionRequest.requiresOnDeviceRecognition = true

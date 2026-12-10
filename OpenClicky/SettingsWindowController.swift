@@ -82,6 +82,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let settingsWindow = settingsWindow ?? makeSettingsWindow()
         self.settingsWindow = settingsWindow
 
+        // The on-device languages aren't read here: the window becoming key
+        // reads them. From the panel's button the panel's opening has just
+        // read them too, in case activation is declined and the window only
+        // becomes key on the first click.
         if !settingsWindow.isVisible {
             launchAtLoginManager.refreshRegistrationStatusWhenSettingsWindowOpens()
         }
@@ -110,11 +114,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         settingsWindow?.performClose(nil)
     }
 
-    /// The user may have changed Login Items in System Settings while this
-    /// window stayed open in the background (for example to approve
-    /// OpenClicky), so the status is re-read whenever they come back to it.
+    /// The user may have changed Login Items or Dictation languages in
+    /// System Settings while this window stayed open in the background (for
+    /// example to approve OpenClicky or download a language), so both are
+    /// re-read whenever they come back to it.
     func windowDidBecomeKey(_ notification: Notification) {
         launchAtLoginManager.refreshRegistrationStatus()
+        companionManager.speechRecognitionSettings.refreshOnDeviceListeningLanguages()
     }
 
     /// A shortcut recording only captures keys while this window is key, so
@@ -136,6 +142,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             launchAtLoginManager: launchAtLoginManager,
             localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
             audioDeviceCatalog: companionManager.audioDeviceCatalog,
+            speechRecognitionSettings: companionManager.speechRecognitionSettings,
             buddyDictationManager: companionManager.buddyDictationManager,
             globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor,
             pushToTalkShortcutRecorder: pushToTalkShortcutRecorder,

@@ -70,28 +70,9 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     /// Microphone row.
     @Published private(set) var microphoneLevelMeterFailureExplanation: String?
 
-    /// Whether the user's language can be transcribed on this Mac. Refreshed
-    /// on every push-to-talk and whenever the panel opens, because the user
-    /// fixes it in System Settings (turning on Dictation, downloading the
-    /// language) and macOS posts no notification for it.
-    @Published private(set) var isOnDeviceSpeechRecognitionAvailable = AppleSpeechTranscriptionProvider.isOnDeviceRecognitionAvailableForCurrentLocale
-
     var isDictationInProgress: Bool {
         isPreparingToRecord || isRecordingFromKeyboardShortcut || isFinalizingTranscript
     }
-
-    /// Words the recognizer is biased towards (`contextualStrings`): names it
-    /// would otherwise mishear in questions about this app and its agent.
-    private static let transcriptionKeyterms = [
-        "OpenClicky",
-        "Claude",
-        "Claude Code",
-        "Codex",
-        "Anthropic",
-        "OpenAI",
-        "Xcode",
-        "SwiftUI",
-    ]
 
     /// The tap's buffer size in frames: about 20 ms at 48 kHz, small enough
     /// for a responsive waveform and meter.
@@ -110,6 +91,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private static let audioLevelDecayPerBuffer: CGFloat = 0.72
 
     private let audioDeviceCatalog: AudioDeviceCatalog
+    /// The listening language and the words the recognizer is biased towards.
+    private let speechRecognitionSettings: SpeechRecognitionSettings
 
     /// The engine push-to-talk records with, bound to the microphone in
     /// `dictationAudioEngineInputDevice`. Kept between recordings, and
@@ -142,8 +125,9 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private var pendingStartRequestIdentifier = UUID()
     private var activePermissionRequestTask: Task<Bool, Never>?
 
-    init(audioDeviceCatalog: AudioDeviceCatalog) {
+    init(audioDeviceCatalog: AudioDeviceCatalog, speechRecognitionSettings: SpeechRecognitionSettings) {
         self.audioDeviceCatalog = audioDeviceCatalog
+        self.speechRecognitionSettings = speechRecognitionSettings
         super.init()
         // The sink receives the new value before the catalog's property holds
         // it, so the value is passed along rather than read back (as the
@@ -154,13 +138,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             .sink { [weak self] newMicrophoneResolution in
                 self?.restartMicrophoneLevelMeter(on: newMicrophoneResolution.deviceToUse)
             }
-    }
-
-    func refreshOnDeviceSpeechRecognitionAvailability() {
-        let isAvailableNow = AppleSpeechTranscriptionProvider.isOnDeviceRecognitionAvailableForCurrentLocale
-        if isOnDeviceSpeechRecognitionAvailable != isAvailableNow {
-            isOnDeviceSpeechRecognitionAvailable = isAvailableNow
-        }
     }
 
     func startPushToTalkFromKeyboardShortcut(
@@ -289,10 +266,12 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             return
         }
 
-        refreshOnDeviceSpeechRecognitionAvailability()
+        // For the panel and the next press: this press uses the language
+        // resolved so far (see `startRecognitionSessionInListeningLanguage`).
+        speechRecognitionSettings.refreshOnDeviceListeningLanguages()
 
         do {
-            try startRecognitionSession()
+            try startRecognitionSessionInListeningLanguage()
             guard !Task.isCancelled else {
                 print("🎙️ BuddyDictationManager: start cancelled (shortcut released during session start)")
                 stopDictationAudioCapture()
@@ -302,8 +281,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             }
             isPreparingToRecord = false
             print("🎙️ BuddyDictationManager: recognition session started")
-        } catch AppleSpeechTranscriptionProviderError.onDeviceRecognitionUnavailable {
-            print("❌ BuddyDictationManager: on-device speech recognition is unavailable for this locale")
+        } catch let AppleSpeechTranscriptionProviderError.onDeviceRecognitionUnavailable(localeIdentifier) {
+            print("❌ BuddyDictationManager: on-device speech recognition is unavailable for \(localeIdentifier)")
             resetSessionState()
             reportDictationStartFailure(.onDeviceRecognitionUnavailable)
         } catch {
@@ -315,12 +294,32 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
     }
 
-    private func startRecognitionSession() throws {
+    /// Starts recording in the language resolved so far. If the user removed
+    /// their chosen language in System Settings since the last read, the
+    /// resolution still names it until the read this press started finishes,
+    /// and its recognizer refuses it. The read would then switch to the
+    /// system language, so this press listens in the system language straight
+    /// away instead of saying "Turn on Dictation" on a Mac where dictation
+    /// works; it fails only if the system language can't be recognised
+    /// either. The retry is one more recognizer made right here, without
+    /// waiting for the read, so the press is no slower.
+    private func startRecognitionSessionInListeningLanguage() throws {
+        do {
+            try startRecognitionSession(listeningLocale: speechRecognitionSettings.listeningLocale)
+        } catch let AppleSpeechTranscriptionProviderError.onDeviceRecognitionUnavailable(unavailableLocaleIdentifier)
+            where !speechRecognitionSettings.listeningLocaleResolution.isUsingSystemLanguage {
+            print("🎙️ BuddyDictationManager: \(unavailableLocaleIdentifier) isn't on-device any more, listening in the system language")
+            try startRecognitionSession(listeningLocale: .autoupdatingCurrent)
+        }
+    }
+
+    private func startRecognitionSession(listeningLocale: Locale) throws {
         activeTranscriptionSession?.cancel()
         activeTranscriptionSession = nil
 
         let activeTranscriptionSession = try AppleSpeechTranscriptionProvider.startStreamingSession(
-            keyterms: Self.transcriptionKeyterms,
+            listeningLocale: listeningLocale,
+            contextualStrings: speechRecognitionSettings.contextualStrings,
             onTranscriptUpdate: { [weak self] transcriptText in
                 Task { @MainActor in
                     self?.latestRecognizedText = transcriptText

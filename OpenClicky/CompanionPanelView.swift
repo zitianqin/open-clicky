@@ -42,7 +42,7 @@ struct CompanionPanelView: View {
 
             AgentSettingsSection(
                 agentSetupManager: companionManager.agentSetupManager,
-                buddyDictationManager: companionManager.buddyDictationManager
+                speechRecognitionSettings: companionManager.speechRecognitionSettings
             )
             .padding(.horizontal, 16)
 
