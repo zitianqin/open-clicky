@@ -4,9 +4,10 @@
 //
 //  The shelf's content: the pill hugging the notch, the latest answer
 //  peeking under it, and the expanded shelf with the conversation, the
-//  message composer and the job cards. It lays out what `ShelfPanelManager`
-//  decided (the package's `ShelfPresentation`) and reads no model of its own
-//  beyond what it's given (the composer's switcher reads `AgentSetupManager`).
+//  message composer, the meeting heads-up cards and the job cards. It lays
+//  out what `ShelfPanelManager` decided (the package's `ShelfPresentation`)
+//  and reads no model of its own beyond what it's given (the composer's
+//  switcher reads `AgentSetupManager`).
 //
 
 import AppKit
@@ -42,6 +43,7 @@ private enum ShelfText {
         case .thinking: return "Thinking"
         case .speaking: return "Speaking"
         case .jobAwaitingApproval: return "A job is waiting for you"
+        case .meetingStartingSoon: return "A meeting starts soon"
         case .jobsWorking(let workingJobCount): return workingJobCount == 1 ? "1 job working" : "\(workingJobCount) jobs working"
         case nil: return "Idle"
         }
@@ -60,6 +62,8 @@ struct ShelfActions {
     let readAloud: (ConversationEntry.ID) -> Void
     let stopAnswer: () -> Void
     let startNewChat: () -> Void
+    /// Dismiss (or Esc) on a meeting heads-up card.
+    let dismissMeetingHeadsUp: (MeetingHeadsUpGroup.ID) -> Void
     /// Esc in the composer: the shelf closes, keeping the draft.
     let dismiss: () -> Void
     /// The composer's field took the focus, so the shelf is now the user's
@@ -160,6 +164,7 @@ struct ShelfView: View {
                             .transition(isReduceMotionEnabled ? .opacity : .move(edge: .top).combined(with: .opacity))
                     }
                     if shelfState.mode == .expanded || !shelfState.isNotchAnchored {
+                        meetingHeadsUpCards
                         jobCards
                     }
                 }
@@ -331,6 +336,18 @@ struct ShelfView: View {
         }
     }
 
+    /// Soonest first, above the job cards: a meeting won't wait.
+    private var meetingHeadsUpCards: some View {
+        ForEach(shelfState.meetingHeadsUpCards) { meetingHeadsUpGroup in
+            MeetingHeadsUpCardView(
+                group: meetingHeadsUpGroup,
+                areDetailsHidden: shelfState.areMeetingDetailsHidden,
+                dismiss: { actions.dismissMeetingHeadsUp(meetingHeadsUpGroup.id) }
+            )
+            .transition(isReduceMotionEnabled ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+
     private var jobCards: some View {
         let (visibleCards, hiddenCardCount) = jobsModel.cardStack
         return JobCardStackView(
@@ -408,6 +425,8 @@ private struct ShelfPillButton: View {
                 Image(systemName: "speaker.wave.2.fill").foregroundColor(DS.Colors.overlayCursorBlue)
             case .jobAwaitingApproval:
                 Circle().fill(DS.Colors.warning).frame(width: 8, height: 8)
+            case .meetingStartingSoon:
+                Image(systemName: "calendar").foregroundColor(DS.Colors.textPrimary)
             case .jobsWorking(let workingJobCount):
                 Text("\(workingJobCount)")
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())

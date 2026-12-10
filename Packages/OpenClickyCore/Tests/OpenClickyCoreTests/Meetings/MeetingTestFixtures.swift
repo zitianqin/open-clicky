@@ -15,6 +15,7 @@ enum MeetingTestFixtures {
         isAllDay: Bool = false,
         location: String? = "Room 4, example.com HQ",
         hasOtherAttendees: Bool = true,
+        isUserTakingPart: Bool = true,
         isFree: Bool = false,
         isCancelled: Bool = false,
         isDeclinedByUser: Bool = false
@@ -27,6 +28,7 @@ enum MeetingTestFixtures {
             isAllDay: isAllDay,
             location: location,
             hasOtherAttendees: hasOtherAttendees,
+            isUserTakingPart: isUserTakingPart,
             isFree: isFree,
             isCancelled: isCancelled,
             isDeclinedByUser: isDeclinedByUser

@@ -5,7 +5,7 @@
 //  The shelf: one borderless, non-activating panel that hangs from the
 //  notch (or sits at the top right of a screen without one) and holds the
 //  latest answer with its suggestions, the conversation with its message
-//  composer, and the background-job cards. The
+//  composer, the meeting heads-up cards and the background-job cards. The
 //  package's `ShelfGeometry` places it and `ShelfPresentation` decides how
 //  much of it shows; this owns the window, the screen it's on, the outside
 //  click monitor and the events that move the shelf between its modes.
@@ -58,6 +58,13 @@ final class ShelfState: ObservableObject {
     /// A push-to-talk press or a dictation holds the microphone, so a typed
     /// message would be refused: Send is dimmed.
     @Published fileprivate(set) var isMicrophoneBusy = false
+    /// `MeetingHeadsUpScheduler.cards`, soonest first.
+    @Published fileprivate(set) var meetingHeadsUpCards: [MeetingHeadsUpGroup] = []
+    /// Another app is using the microphone (or OpenClicky can't tell) while
+    /// windows show in screen recordings: the user may be sharing their
+    /// screen, so meeting cards hide titles and locations (Revision 1 item
+    /// 7). Follows all three live.
+    @Published fileprivate(set) var areMeetingDetailsHidden = false
 }
 
 /// The composer's draft and focus, apart from `ShelfState` so typing
@@ -162,6 +169,26 @@ final class ShelfPanelManager {
                 self?.shelfState.isShowingSilentAnswer = isShowingSilentAnswer
             }
             .store(in: &cancellables)
+        companionManager.meetingHeadsUpScheduler.$cards
+            .removeDuplicates()
+            .sink { [weak self] meetingHeadsUpCards in
+                self?.meetingHeadsUpCardsDidChange(meetingHeadsUpCards)
+            }
+            .store(in: &cancellables)
+        // Fails closed: while the monitor can't tell (it then reports nobody
+        // else using the microphone, so speech isn't wrongly silenced), the
+        // user may still be in a call, so details stay hidden.
+        companionManager.microphoneUseMonitor.$microphoneUseState
+            .map(\.isAnotherProcessUsingMicrophone)
+            .combineLatest(companionManager.microphoneUseMonitor.isMonitoringFailingPublisher, companionManager.$isShownInScreenRecordings)
+            .map { isAnotherAppUsingMicrophone, isMicrophoneMonitoringFailing, isShownInScreenRecordings in
+                (isAnotherAppUsingMicrophone || isMicrophoneMonitoringFailing) && isShownInScreenRecordings
+            }
+            .removeDuplicates()
+            .sink { [weak self] areMeetingDetailsHidden in
+                self?.shelfState.areMeetingDetailsHidden = areMeetingDetailsHidden
+            }
+            .store(in: &cancellables)
         companionManager.isMicrophoneBusyForShelfInteractionsPublisher
             .sink { [weak self] isMicrophoneBusy in
                 self?.shelfState.isMicrophoneBusy = isMicrophoneBusy
@@ -230,6 +257,9 @@ final class ShelfPanelManager {
                 readAloud: { [weak self] conversationEntryID in self?.companionManager.readAloud(conversationEntryID) },
                 stopAnswer: { [weak self] in self?.companionManager.stopAnswer() },
                 startNewChat: { [weak self] in self?.companionManager.startNewChat() },
+                dismissMeetingHeadsUp: { [weak self] meetingHeadsUpCardID in
+                    self?.companionManager.meetingHeadsUpScheduler.dismissCard(withID: meetingHeadsUpCardID)
+                },
                 dismiss: { [weak self] in self?.dismissShelf() },
                 composerFocused: { [weak self] in self?.handle(.composerFocused) },
                 reportOpenContentMeasurement: { [weak self] openContentMeasurement in
@@ -304,6 +334,17 @@ final class ShelfPanelManager {
         updateShelf()
     }
 
+    /// A new card drops the shelf down, unless OpenClicky is keeping quiet
+    /// during a call: then only the pill's glyph shows it.
+    private func meetingHeadsUpCardsDidChange(_ newMeetingHeadsUpCards: [MeetingHeadsUpGroup]) {
+        shelfState.meetingHeadsUpCards = newMeetingHeadsUpCards
+        shelfPresentation.handle(.meetingHeadsUpCardsChanged(
+            cardIDs: Set(newMeetingHeadsUpCards.map(\.id)),
+            isKeepingQuiet: companionManager.answerSpeechRouter.isKeepingQuiet
+        ))
+        updateShelf()
+    }
+
     private func openContentMeasurementDidChange(_ newOpenContentMeasurement: ShelfOpenContentMeasurement) {
         openContentMeasurement = newOpenContentMeasurement
         guard !isLayingOutNewMode else { return }
@@ -369,7 +410,11 @@ final class ShelfPanelManager {
             return
         }
         let mode = shelfPresentation.mode(anchor: ShelfGeometry.anchor(for: shelfScreenMetrics))
-        let statusGlyph = ShelfPresentation.statusGlyph(voiceActivity: shelfState.voiceActivity, stackedJobCards: stackedJobCards)
+        let statusGlyph = ShelfPresentation.statusGlyph(
+            voiceActivity: shelfState.voiceActivity,
+            stackedJobCards: stackedJobCards,
+            isMeetingStartingSoon: !shelfState.meetingHeadsUpCards.isEmpty
+        )
         if shelfState.statusGlyph != statusGlyph { shelfState.statusGlyph = statusGlyph }
         let notchWidth = shelfScreenMetrics.notchRect?.width ?? 0
         if shelfState.notchWidth != notchWidth { shelfState.notchWidth = notchWidth }

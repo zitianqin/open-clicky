@@ -138,16 +138,7 @@ struct JobCardView: View {
 
             buttonRow
         }
-        .padding(12)
-        .frame(width: JobCardStackView.cardWidth, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: DS.CornerRadius.extraLarge, style: .continuous)
-                .fill(DS.Colors.background)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.CornerRadius.extraLarge, style: .continuous)
-                .stroke(isNeedingUser ? DS.Colors.warning : DS.Colors.borderSubtle, lineWidth: 1)
-        )
+        .shelfCardChrome(borderColor: isNeedingUser ? DS.Colors.warning : DS.Colors.borderSubtle)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(presentation.title), \(presentation.stateLine)")
         // Escape on a focused card dismisses it (every state offers Dismiss).
@@ -571,6 +562,23 @@ private struct JobApprovalRequestView: View {
                     .textSelection(.enabled)
             }
         }
+    }
+}
+
+extension View {
+    /// A shelf card's padding, width, background and border: the job cards
+    /// and the meeting heads-up cards look alike.
+    func shelfCardChrome(borderColor: Color = DS.Colors.borderSubtle) -> some View {
+        padding(12)
+            .frame(width: JobCardStackView.cardWidth, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: DS.CornerRadius.extraLarge, style: .continuous)
+                    .fill(DS.Colors.background)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.CornerRadius.extraLarge, style: .continuous)
+                    .stroke(borderColor, lineWidth: 1)
+            )
     }
 }
 

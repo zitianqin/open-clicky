@@ -12,9 +12,9 @@ public enum ShelfVoiceActivity: Hashable, Sendable {
 // How much of the shelf is on screen.
 // - hidden: nothing (a screen without a notch, with nothing to show)
 // - collapsed: on a notch screen, the pill hugging the notch; at the screen edge, the
-//   job cards alone (there's no notch for a pill to hug)
+//   meeting and job cards alone (there's no notch for a pill to hug)
 // - peek: the latest answer and its suggestions, dropped down after a voice answer
-// - expanded: the conversation with its message composer, and the job cards
+// - expanded: the conversation with its message composer, and the meeting and job cards
 public enum ShelfMode: Hashable, Sendable {
     case hidden
     case collapsed
@@ -29,6 +29,8 @@ public enum ShelfStatusGlyph: Hashable, Sendable {
     case thinking
     case speaking
     case jobAwaitingApproval
+    // A meeting heads-up card is showing: a meeting starts within the lead time.
+    case meetingStartingSoon
     case jobsWorking(count: Int)
 }
 
@@ -63,6 +65,11 @@ public enum ShelfEvent: Hashable, Sendable {
     case conversationCleared
     // The stacked job cards changed (`JobCardPresentation.stackedCards`).
     case jobCardsChanged([JobCardPresentation])
+    // The meeting heads-up cards changed: the ids of the groups shown
+    // (`MeetingHeadsUpGroup.id`). `isKeepingQuiet`: OpenClicky is keeping quiet during a
+    // call (`AnswerSpeechRouter.isKeepingQuiet`), so a new card doesn't drop the shelf
+    // down over the call; the pill's glyph shows it instead.
+    case meetingHeadsUpCardsChanged(cardIDs: Set<MeetingHeadsUpGroup.ID>, isKeepingQuiet: Bool)
 }
 
 // The shelf's state machine. It remembers what was opened and whether the user opened
@@ -72,9 +79,10 @@ public enum ShelfEvent: Hashable, Sendable {
 //   expand it. Those are the only ways it is opened with the keyboard focus (the app
 //   makes it key for them and nowhere else).
 // - A job's card asked for from the Jobs list expands it, without the focus.
-// - A job entering `awaitingApproval` expands it on its own. Such a shelf closes once it has
-//   nothing to show (no conversation, no card), as long as the user hasn't focused its
-//   composer: the user didn't ask for it, so it goes when the cards it opened for do.
+// - A job entering `awaitingApproval`, or a new meeting heads-up card while OpenClicky
+//   isn't keeping quiet, expands it on its own. Such a shelf closes once it has nothing to
+//   show (no conversation, no card), as long as the user hasn't focused its composer: the
+//   user didn't ask for it, so it goes when the cards it opened for do.
 // - An expanded shelf the user opened (or whose composer they focused) always holds
 //   the composer, so it stays open through New chat, an agent switch or the last card
 //   going: the user may be about to type.
@@ -103,6 +111,12 @@ public struct ShelfPresentation: Hashable, Sendable {
     private var hasConversation = false
     // Whether any job card is stacked, from the last `jobCardsChanged`.
     private var hasJobCards = false
+    // The meeting cards shown at the last `meetingHeadsUpCardsChanged`, so only a new one
+    // expands the shelf. Kept during a call too: a card that arrived then doesn't drop the
+    // shelf down when the call ends.
+    private var meetingHeadsUpCardIDs: Set<MeetingHeadsUpGroup.ID> = []
+
+    private var hasCards: Bool { hasJobCards || !meetingHeadsUpCardIDs.isEmpty }
 
     public init() {}
 
@@ -148,19 +162,25 @@ public struct ShelfPresentation: Hashable, Sendable {
                 openness = .expanded(isOpenedByUser: false)
             }
             jobIDsNeedingYou = newJobIDsNeedingYou
+        case .meetingHeadsUpCardsChanged(let newMeetingHeadsUpCardIDs, let isKeepingQuiet):
+            let hasNewCard = !newMeetingHeadsUpCardIDs.subtracting(meetingHeadsUpCardIDs).isEmpty
+            if hasNewCard && !isKeepingQuiet && openness != .expanded(isOpenedByUser: true) {
+                openness = .expanded(isOpenedByUser: false)
+            }
+            meetingHeadsUpCardIDs = newMeetingHeadsUpCardIDs
         }
         closeIfNothingToShow()
     }
 
     // A peek with no answer to show closes, rather than waiting, invisible, to come
-    // back when something unrelated arrives; so does an expanded shelf a job opened on
-    // its own once it has neither a conversation nor a card. The expanded shelf the user
-    // opened always has its composer to show.
+    // back when something unrelated arrives; so does an expanded shelf a job or a
+    // meeting opened on its own once it has neither a conversation nor a card. The
+    // expanded shelf the user opened always has its composer to show.
     private mutating func closeIfNothingToShow() {
         switch openness {
         case .peeking where !hasConversation:
             openness = .closed
-        case .expanded(isOpenedByUser: false) where !hasConversation && !hasJobCards:
+        case .expanded(isOpenedByUser: false) where !hasConversation && !hasCards:
             openness = .closed
         case .closed, .peeking, .expanded:
             break
@@ -178,14 +198,15 @@ public struct ShelfPresentation: Hashable, Sendable {
             case .notch:
                 return .collapsed
             case .screenEdge:
-                return hasJobCards ? .collapsed : .hidden
+                return hasCards ? .collapsed : .hidden
             }
         }
     }
 
     // The pill's status: what the companion is doing while it is doing anything, else
-    // a job needing the user, else how many jobs are working, else none.
-    public static func statusGlyph(voiceActivity: ShelfVoiceActivity, stackedJobCards: [JobCardPresentation]) -> ShelfStatusGlyph? {
+    // a job needing the user, else a meeting heads-up card showing, else how many jobs are
+    // working, else none.
+    public static func statusGlyph(voiceActivity: ShelfVoiceActivity, stackedJobCards: [JobCardPresentation], isMeetingStartingSoon: Bool) -> ShelfStatusGlyph? {
         switch voiceActivity {
         case .listening: return .listening
         case .thinking: return .thinking
@@ -194,6 +215,9 @@ public struct ShelfPresentation: Hashable, Sendable {
         }
         if stackedJobCards.contains(where: \.isNeedingYou) {
             return .jobAwaitingApproval
+        }
+        if isMeetingStartingSoon {
+            return .meetingStartingSoon
         }
         let workingJobCount = stackedJobCards.filter { $0.status == .working }.count
         return workingJobCount > 0 ? .jobsWorking(count: workingJobCount) : nil

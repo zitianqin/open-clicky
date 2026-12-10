@@ -156,7 +156,11 @@ struct SettingsView: View {
         case .cursor:
             cursorSettingsTab
         case .context:
-            ContextSettingsTab(calendarInChatSettings: companionManager.calendarInChatSettings)
+            ContextSettingsTab(
+                calendarAccessState: companionManager.calendarAccessState,
+                calendarInChatSettings: companionManager.calendarInChatSettings,
+                meetingHeadsUpSettings: companionManager.meetingHeadsUpSettings
+            )
         case .jobs:
             jobsSettingsTab
         case .routines:
@@ -1380,14 +1384,26 @@ struct SettingsRow<Control: View>: View {
             }
 
             if let hintText {
-                Text(hintText)
-                    .font(.system(size: 10))
-                    .foregroundColor(isHintAFailure ? DS.Colors.warning : DS.Colors.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, SettingsRowLayout.hintLeadingInset)
+                SettingsHintText(text: hintText, isFailure: isHintAFailure)
             }
         }
         .padding(.vertical, 6)
+    }
+}
+
+/// The one-line hint under a settings row, in the warning colour when it
+/// reports a failure. Used by `SettingsRow` and by lines that sit under
+/// several rows at once.
+struct SettingsHintText: View {
+    let text: String
+    let isFailure: Bool
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10))
+            .foregroundColor(isFailure ? DS.Colors.warning : DS.Colors.textTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, SettingsRowLayout.hintLeadingInset)
     }
 }
 

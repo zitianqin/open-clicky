@@ -20,6 +20,7 @@ struct MeetingEligibilityTests {
         EligibilityCase(name: "declined by the user", meeting: Fixtures.meeting(isDeclinedByUser: true), qualifies: false),
         EligibilityCase(name: "marked free", meeting: Fixtures.meeting(isFree: true), qualifies: false),
         EligibilityCase(name: "no other attendee", meeting: Fixtures.meeting("Gym", hasOtherAttendees: false), qualifies: false),
+        EligibilityCase(name: "a colleague's meeting on a shared calendar", meeting: Fixtures.meeting(isUserTakingPart: false), qualifies: false),
         EligibilityCase(name: "no title", meeting: Fixtures.meeting(nil), qualifies: true),
     ]
 

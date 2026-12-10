@@ -2,10 +2,11 @@
 //  ContextSettingsTab.swift
 //  OpenClicky
 //
-//  Settings › Context: what OpenClicky adds to a chat turn besides the
-//  screenshots. For now the Calendar in chat switch, its access status, and
-//  the line saying that whatever OpenClicky may read, the processes it starts
-//  may read too.
+//  Settings › Context: what OpenClicky reads from the user's Mac besides the
+//  screenshots. The Calendar in chat and Meeting heads-up switches, the lead
+//  time, the calendar access status once under them while either is on, and
+//  the line saying that whatever OpenClicky may read, the processes it
+//  starts may read too.
 //
 
 import AppKit
@@ -13,11 +14,35 @@ import OpenClickyCore
 import SwiftUI
 
 struct ContextSettingsTab: View {
+    @ObservedObject var calendarAccessState: CalendarAccessState
     @ObservedObject var calendarInChatSettings: CalendarInChatSettings
+    @ObservedObject var meetingHeadsUpSettings: MeetingHeadsUpSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            calendarInChatRow
+            SettingsToggleRow(
+                systemImageName: "calendar",
+                title: "Calendar in chat",
+                isOn: Binding(
+                    get: { calendarInChatSettings.isCalendarInChatEnabled },
+                    set: { calendarInChatSettings.setCalendarInChatEnabled($0) }
+                )
+            )
+
+            SettingsToggleRow(
+                systemImageName: "bell",
+                title: "Meeting heads-up",
+                isOn: Binding(
+                    get: { meetingHeadsUpSettings.isMeetingHeadsUpEnabled },
+                    set: { meetingHeadsUpSettings.setMeetingHeadsUpEnabled($0) }
+                )
+            )
+
+            if meetingHeadsUpSettings.isMeetingHeadsUpEnabled {
+                leadTimeRow
+            }
+
+            calendarAccessRows
 
             // Measured (spike R1): every process OpenClicky starts (the chat
             // CLI, background jobs and every connector program) is given
@@ -31,38 +56,54 @@ struct ContextSettingsTab: View {
         }
     }
 
-    /// The switch, then, while it's on without full access, one line saying
-    /// why the agenda is left out and, where the user can fix it from here,
-    /// the one link that does.
-    private var calendarInChatRow: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SettingsToggleRow(
-                systemImageName: "calendar",
-                title: "Calendar in chat",
-                isOn: Binding(
-                    get: { calendarInChatSettings.isCalendarInChatEnabled },
-                    set: { calendarInChatSettings.setCalendarInChatEnabled($0) }
-                ),
-                hintText: accessStatusLine,
-                isHintAFailure: accessStatusLine != nil && !calendarInChatSettings.isRequestingCalendarAccess
-            )
-
-            if let accessFixLink {
-                PanelLinkButton(title: accessFixLink.title, color: DS.Colors.blue400, action: accessFixLink.action)
-                    .padding(.leading, SettingsRowLayout.hintLeadingInset)
-                    .padding(.bottom, 4)
+    /// How long before a meeting its heads-up comes, from the fixed menu.
+    private var leadTimeRow: some View {
+        let selectedLeadTime = meetingHeadsUpSettings.leadTime
+        return SettingsRow(systemImageName: "clock", title: "Lead time") {
+            PanelMenu(selectedOptionDisplayName: selectedLeadTime.displayText) {
+                Picker("Lead time", selection: Binding(
+                    get: { meetingHeadsUpSettings.leadTime },
+                    set: { meetingHeadsUpSettings.setLeadTime($0) }
+                )) {
+                    ForEach(MeetingHeadsUpLeadTime.allCases, id: \.self) { leadTime in
+                        Text(leadTime.displayText).tag(leadTime)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
+            .accessibilityLabel("Lead time")
+            .accessibilityValue(selectedLeadTime.displayText)
         }
     }
 
-    /// Nil while the switch is off or access is full.
+    /// Both switches need the one calendar access, so while either is on
+    /// without it, one line under them says why the calendars can't be read
+    /// and, where the user can fix it from here, the one link that does.
+    @ViewBuilder
+    private var calendarAccessRows: some View {
+        if let accessStatusLine {
+            SettingsHintText(text: accessStatusLine, isFailure: !calendarAccessState.isRequestingCalendarAccess)
+        }
+        if let accessFixLink {
+            PanelLinkButton(title: accessFixLink.title, color: DS.Colors.blue400, action: accessFixLink.action)
+                .padding(.leading, SettingsRowLayout.hintLeadingInset)
+                .padding(.bottom, 4)
+        }
+    }
+
+    private var isAnyCalendarSwitchOn: Bool {
+        calendarInChatSettings.isCalendarInChatEnabled || meetingHeadsUpSettings.isMeetingHeadsUpEnabled
+    }
+
+    /// Nil while both switches are off or access is full.
     private var accessStatusLine: String? {
-        guard calendarInChatSettings.isCalendarInChatEnabled else { return nil }
-        switch calendarInChatSettings.calendarAccessStatus {
+        guard isAnyCalendarSwitchOn else { return nil }
+        switch calendarAccessState.calendarAccessStatus {
         case .fullAccess:
             return nil
         case .notDetermined:
-            return calendarInChatSettings.isRequestingCalendarAccess
+            return calendarAccessState.isRequestingCalendarAccess
                 ? "Waiting for your answer"
                 : "OpenClicky hasn't been allowed to read your calendars yet"
         case .denied, .writeOnly:
@@ -75,13 +116,13 @@ struct ContextSettingsTab: View {
     /// Restricted access is set by a profile or Screen Time, so there's
     /// nothing to link to.
     private var accessFixLink: (title: String, action: () -> Void)? {
-        guard calendarInChatSettings.isCalendarInChatEnabled else { return nil }
-        switch calendarInChatSettings.calendarAccessStatus {
-        case .notDetermined where !calendarInChatSettings.isRequestingCalendarAccess:
-            return ("Allow access", { calendarInChatSettings.requestCalendarAccessFromUserClick() })
+        guard isAnyCalendarSwitchOn else { return nil }
+        switch calendarAccessState.calendarAccessStatus {
+        case .notDetermined where !calendarAccessState.isRequestingCalendarAccess:
+            return ("Allow access", { calendarAccessState.requestCalendarAccessFromUserClick() })
         case .denied, .writeOnly:
             return ("Open System Settings", {
-                if let calendarsPrivacySettingsURL = CalendarInChatSettings.calendarsPrivacySettingsURL {
+                if let calendarsPrivacySettingsURL = CalendarAccessState.calendarsPrivacySettingsURL {
                     NSWorkspace.shared.open(calendarsPrivacySettingsURL)
                 }
             })
