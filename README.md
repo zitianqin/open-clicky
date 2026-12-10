@@ -36,7 +36,7 @@ Click the agent's name in the Agent section to switch between Claude Code and Co
 
 ## How it works
 
-1. A system-wide shortcut monitor notices your push-to-talk shortcut being held and starts recording. A modifier-only shortcut is watched without blocking those keys; a shortcut with a key is a system hot key, so that key doesn't also reach the app you're in.
+1. A system-wide shortcut monitor notices your push-to-talk shortcut being held and starts recording, pausing anything OpenClicky is saying. A modifier-only shortcut is watched without blocking those keys; a shortcut with a key is a system hot key, so that key doesn't also reach the app you're in. If you press another key while holding a modifier-only shortcut (Control + Option + an arrow is another app's shortcut), the recording is thrown away and the paused answer carries on (unless macOS dropped its speech meanwhile, as AirPods do when the microphone starts; then it ends). In password fields macOS hides key presses, so there that combination still starts listening.
 2. Apple's Speech framework transcribes what you say on your Mac, in the language picked in Settings. If that language can't be recognised on-device, OpenClicky tells you to turn on Dictation and download your language, rather than falling back to a server.
 3. When you let go, OpenClicky takes a screenshot of each screen and sends it with your words to a long-running session of the agent you picked. Either way the agent can look and talk; it can't act on your computer.
    - **Claude Code** runs with no tools and none of your own hooks, plugins, skills, MCP servers or CLAUDE.md files (admin-managed policy and plugins still apply), and no session saved to disk.
@@ -51,6 +51,7 @@ The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has 
 - **Screenshots** are only taken when you use the hotkey, plus one screenshot of the screen your cursor is on during the onboarding demo, after you press Start.
 - Screenshots and your words go **only to the agent you chose**, through its CLI, under your own account. That vendor's own policies apply, including any analytics their CLI collects.
 - **Codex reads your global `~/.codex/AGENTS.md`** into every OpenClicky session, and Codex has no setting to leave it out. Instructions there can change how it answers.
+- **Key presses**: to tell push to talk apart from other shortcuts, OpenClicky notices that a key was pressed anywhere, never which key or what it typed.
 - **Speech** is recognised and spoken on your Mac.
 - OpenClicky has **no server, no telemetry and no keys**. The app itself makes no network requests.
 

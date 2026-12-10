@@ -94,7 +94,7 @@ final class CompanionManager: ObservableObject {
         audioDeviceCatalog: audioDeviceCatalog,
         speechRecognitionSettings: speechRecognitionSettings
     )
-    let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
+    let globalShortcutMonitor = GlobalShortcutMonitor()
     /// Lazy so it can subscribe to `isShownInScreenRecordings`, which isn't
     /// available to a stored property's initial value.
     private(set) lazy var overlayWindowManager = OverlayWindowManager(
@@ -117,12 +117,22 @@ final class CompanionManager: ObservableObject {
     /// of the question to the first spoken audio.
     private var currentResponseStartInstant: ContinuousClock.Instant?
 
-    private var shortcutTransitionCancellable: AnyCancellable?
+    private var shortcutGestureCancellable: AnyCancellable?
     private var voiceStateCancellable: AnyCancellable?
     private var audioPowerCancellable: AnyCancellable?
     private var speechSynthesizerSpeakingCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
     private var pendingKeyboardShortcutStartTask: Task<Void, Never>?
+    /// True from a push-to-talk press that started listening until that
+    /// press ends (held, tapped or cancelled). A press ignored because a
+    /// recording was still finishing leaves it false, so its end is ignored
+    /// too and can't cancel that recording.
+    private var isPushToTalkPressInProgress = false
+    /// Why listening failed (or stopped) during the push-to-talk press in
+    /// progress. Kept until the press ends, because only its end says
+    /// whether it was push to talk: held or tapped speaks it, cancelled
+    /// (⌃⌥ plus an arrow) drops it without a word.
+    private var pushToTalkListeningFailureAwaitingPressEnd: DictationStartFailure?
     /// Scheduled hide for transient cursor mode — cancelled if the user
     /// speaks again before the delay elapses.
     private var transientHideTask: Task<Void, Never>?
@@ -226,7 +236,7 @@ final class CompanionManager: ObservableObject {
         startPermissionPolling()
         bindVoiceStateObservation()
         bindAudioPowerLevel()
-        bindShortcutTransitions()
+        bindShortcutGestures()
         bindSpeechSynthesizerSpeakingState()
         // Checks the agent CLI and starts its session now, so the first
         // question (or the onboarding demo) doesn't wait for it.
@@ -338,7 +348,7 @@ final class CompanionManager: ObservableObject {
     }
 
     func stop() {
-        globalPushToTalkShortcutMonitor.stop()
+        globalShortcutMonitor.stop()
         buddyDictationManager.cancelCurrentDictation()
         cancelOnboardingSequence()
         overlayWindowManager.hideOverlay()
@@ -347,7 +357,7 @@ final class CompanionManager: ObservableObject {
         currentResponseTask?.cancel()
         currentResponseTask = nil
         localSpeechSynthesizer.stopSpeaking()
-        shortcutTransitionCancellable?.cancel()
+        shortcutGestureCancellable?.cancel()
         voiceStateCancellable?.cancel()
         audioPowerCancellable?.cancel()
         speechSynthesizerSpeakingCancellable?.cancel()
@@ -369,9 +379,9 @@ final class CompanionManager: ObservableObject {
         }
 
         if currentlyHasAccessibility {
-            globalPushToTalkShortcutMonitor.start()
+            globalShortcutMonitor.start()
         } else {
-            globalPushToTalkShortcutMonitor.stop()
+            globalShortcutMonitor.stop()
         }
 
         let currentlyHasScreenRecording = WindowPositionManager.hasScreenRecordingPermission()
@@ -476,18 +486,25 @@ final class CompanionManager: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] isRecording, isFinalizing, isPreparing in
                 guard let self else { return }
-                // Don't override .responding — the AI response pipeline
-                // manages that state directly until streaming finishes.
+                // Recording shows over everything, including an answer that
+                // a push-to-talk press paused: the user is talking now. A
+                // press whose listening failed keeps showing it too, until
+                // the press ends and says whether to speak the failure.
+                if isRecording || self.pushToTalkListeningFailureAwaitingPressEnd != nil {
+                    self.voiceState = .listening
+                    return
+                }
+                // Otherwise don't override .responding — the AI response
+                // pipeline manages that state directly until streaming
+                // finishes.
                 guard self.voiceState != .responding else { return }
 
-                if isFinalizing {
-                    self.voiceState = .processing
-                } else if isRecording {
-                    self.voiceState = .listening
-                } else if isPreparing {
+                if isFinalizing || isPreparing {
                     self.voiceState = .processing
                 } else {
-                    self.voiceState = .idle
+                    // A cancelled press lets a paused answer play on, so the
+                    // cursor goes back to what that answer is doing.
+                    self.voiceState = self.voiceStateOfAnswerInFlight
                     // If the user pressed and released the hotkey without
                     // saying anything, no response task runs — schedule the
                     // transient hide here so the overlay doesn't get stuck.
@@ -497,6 +514,19 @@ final class CompanionManager: ObservableObject {
                     self.scheduleTransientHideIfNeeded()
                 }
             }
+    }
+
+    /// What the cursor shows for the answer when no one is talking: speaking
+    /// while speech plays (or is paused), the spinner while the agent is
+    /// still working or a sentence is queued, otherwise idle.
+    private var voiceStateOfAnswerInFlight: CompanionVoiceState {
+        if localSpeechSynthesizer.isSpeaking {
+            return .responding
+        }
+        if currentResponseTask != nil || localSpeechSynthesizer.hasQueuedSpeech {
+            return .processing
+        }
+        return .idle
     }
 
     /// Follows the synthesizer's delegate-driven speaking state: the spinner
@@ -536,68 +566,147 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    private func bindShortcutTransitions() {
-        shortcutTransitionCancellable = globalPushToTalkShortcutMonitor
-            .shortcutTransitionPublisher
+    private func bindShortcutGestures() {
+        shortcutGestureCancellable = globalShortcutMonitor
+            .shortcutGesturePublisher
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] transition in
-                self?.handleShortcutTransition(transition)
+            .sink { [weak self] shortcutGestureEvent in
+                // Dictation's shortcut is unbound until it can be recorded,
+                // so it reports nothing yet.
+                guard shortcutGestureEvent.shortcutPurpose == .pushToTalk else { return }
+                self?.handlePushToTalkGesture(shortcutGestureEvent.shortcutGesture)
             }
     }
 
-    private func handleShortcutTransition(_ transition: PushToTalkShortcutTransition) {
-        switch transition {
-        case .pressed:
-            guard !buddyDictationManager.isDictationInProgress else { return }
-
-            // Cancel any pending transient hide so the overlay stays visible
-            transientHideTask?.cancel()
-            transientHideTask = nil
-
-            // If the cursor is hidden, bring it back transiently for this interaction
-            if !isCursorOverlayEnabled && !isOverlayVisible {
-                showCursorOverlay(playWelcomeAnimation: false)
-            }
-
-            // Dismiss the menu bar panel so it doesn't cover the screen
-            NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
-
-            // Cancel any in-progress agent response and speech from a previous question
-            endInFlightVoiceInteraction()
-            // The user is already talking, so the rest of onboarding (demo
-            // request, pointing follow-up and "press <shortcut>" prompt) is
-            // no longer needed.
-            cancelOnboardingSequence()
-
-            pendingKeyboardShortcutStartTask?.cancel()
-            // Captures self weakly like the callbacks inside it, so a
-            // recording that outlives the manager doesn't keep it alive.
-            pendingKeyboardShortcutStartTask = Task { [weak self, buddyDictationManager] in
-                await buddyDictationManager.startPushToTalkFromKeyboardShortcut(
-                    currentDraftText: "",
-                    updateDraftText: { _ in
-                        // Partial transcripts are hidden (waveform-only UI)
-                    },
-                    submitDraftText: { [weak self] finalTranscript in
-                        print("🗣️ Companion received transcript: \(finalTranscript)")
-                        self?.sendTranscriptToAgentWithScreenshot(transcript: finalTranscript)
-                    },
-                    reportDictationStartFailure: { [weak self] dictationStartFailure in
-                        self?.speakDictationStartFailure(dictationStartFailure)
-                    }
-                )
-            }
-        case .released:
-            // Cancel the pending start task in case the user released the shortcut
-            // before the async startPushToTalk had a chance to begin recording.
-            // Without this, a quick press-and-release drops the release event and
-            // leaves the waveform overlay stuck on screen indefinitely.
-            pendingKeyboardShortcutStartTask?.cancel()
-            pendingKeyboardShortcutStartTask = nil
-            buddyDictationManager.stopPushToTalkFromKeyboardShortcut()
-        case .none:
-            break
+    /// A push-to-talk press is only known to be one when it ends: holding
+    /// the shortcut and then pressing another key (⌃⌥ plus an arrow) means
+    /// the user was typing another app's shortcut, and the monitor reports
+    /// the press as cancelled. So the press starts listening straight away
+    /// (no delay before a hold is heard) and pauses speech so the microphone
+    /// doesn't hear it, but only its end decides: held or tapped ends the
+    /// answer in flight and sends what was heard; cancelled throws the
+    /// recording away and lets the answer carry on. Push to talk has no
+    /// double-tap behaviour, so a double tap is just a press.
+    private func handlePushToTalkGesture(_ shortcutGesture: ShortcutGesture) {
+        switch shortcutGesture {
+        case .pressBegan, .doubleTapped:
+            beginPushToTalkPress()
+        case .tapped, .holdConfirmed:
+            finishPushToTalkPress()
+        case .cancelled:
+            cancelPushToTalkPress()
         }
+    }
+
+    private func beginPushToTalkPress() {
+        guard !buddyDictationManager.isDictationInProgress else { return }
+        isPushToTalkPressInProgress = true
+        pushToTalkListeningFailureAwaitingPressEnd = nil
+
+        // Cancel any pending transient hide so the overlay stays visible
+        transientHideTask?.cancel()
+        transientHideTask = nil
+
+        // If the cursor is hidden, bring it back transiently for this interaction
+        if !isCursorOverlayEnabled && !isOverlayVisible {
+            showCursorOverlay(playWelcomeAnimation: false)
+        }
+
+        localSpeechSynthesizer.pausePlayback()
+
+        pendingKeyboardShortcutStartTask?.cancel()
+        // Captures self weakly like the callbacks inside it, so a
+        // recording that outlives the manager doesn't keep it alive.
+        pendingKeyboardShortcutStartTask = Task { [weak self, buddyDictationManager] in
+            await buddyDictationManager.startPushToTalkFromKeyboardShortcut(
+                currentDraftText: "",
+                updateDraftText: { _ in
+                    // Partial transcripts are hidden (waveform-only UI)
+                },
+                submitDraftText: { [weak self] finalTranscript in
+                    print("🗣️ Companion received transcript: \(finalTranscript)")
+                    self?.sendTranscriptToAgentWithScreenshot(transcript: finalTranscript)
+                },
+                reportDictationStartFailure: { [weak self] dictationStartFailure in
+                    self?.pushToTalkListeningFailed(dictationStartFailure)
+                }
+            )
+        }
+    }
+
+    /// The press was really push to talk: whatever OpenClicky was saying or
+    /// working on is replaced by the new question.
+    private func finishPushToTalkPress() {
+        guard isPushToTalkPressInProgress else { return }
+        let listeningFailureDuringPress = pushToTalkListeningFailureAwaitingPressEnd
+        pushToTalkListeningFailureAwaitingPressEnd = nil
+        endPushToTalkPressByReplacingTheAnswerInFlight()
+
+        // Cancel the pending start task in case the user released the shortcut
+        // before the async startPushToTalk had a chance to begin recording.
+        // Without this, a quick press-and-release drops the release event and
+        // leaves the waveform overlay stuck on screen indefinitely.
+        pendingKeyboardShortcutStartTask?.cancel()
+        pendingKeyboardShortcutStartTask = nil
+        buddyDictationManager.stopPushToTalkFromKeyboardShortcut()
+
+        if let listeningFailureDuringPress {
+            speakDictationStartFailure(listeningFailureDuringPress)
+        }
+    }
+
+    /// Listening couldn't start, or stopped, so nothing will be heard. During
+    /// a press the failure waits for the press to end (see
+    /// `pushToTalkListeningFailureAwaitingPressEnd`); the first one is kept.
+    /// Otherwise (the press already ended) it's spoken straight away.
+    private func pushToTalkListeningFailed(_ dictationStartFailure: DictationStartFailure) {
+        guard isPushToTalkPressInProgress else {
+            speakDictationStartFailure(dictationStartFailure)
+            return
+        }
+        if pushToTalkListeningFailureAwaitingPressEnd == nil {
+            pushToTalkListeningFailureAwaitingPressEnd = dictationStartFailure
+        }
+    }
+
+    private func endPushToTalkPressByReplacingTheAnswerInFlight() {
+        isPushToTalkPressInProgress = false
+
+        // Dismiss the menu bar panel so it doesn't cover the screen
+        NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
+
+        // Cancel any in-progress agent response and speech from a previous question
+        endInFlightVoiceInteraction()
+        // Nothing is left to resume; this only lets the next answer play.
+        localSpeechSynthesizer.resumePlayback()
+        // The user is already talking, so the rest of onboarding (demo
+        // request, pointing follow-up and "press <shortcut>" prompt) is
+        // no longer needed.
+        cancelOnboardingSequence()
+    }
+
+    /// The press was part of another shortcut: nothing heard is sent, a
+    /// listening failure during it isn't spoken, and the answer that was
+    /// playing carries on from where it paused. If some of that answer's
+    /// speech was thrown away during the pause, carrying on would skip its
+    /// middle, so the answer ends instead.
+    private func cancelPushToTalkPress() {
+        guard isPushToTalkPressInProgress else { return }
+        isPushToTalkPressInProgress = false
+        pushToTalkListeningFailureAwaitingPressEnd = nil
+
+        pendingKeyboardShortcutStartTask?.cancel()
+        pendingKeyboardShortcutStartTask = nil
+        buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
+        if localSpeechSynthesizer.wasQueuedSpeechDroppedWhilePaused {
+            endInFlightVoiceInteraction()
+        }
+        localSpeechSynthesizer.resumePlayback()
+
+        // When listening had already failed no recording ends here, so
+        // nothing else moves the cursor off listening.
+        voiceState = voiceStateOfAnswerInFlight
+        scheduleTransientHideIfNeeded()
     }
 
     // MARK: - Companion Prompt
@@ -808,7 +917,9 @@ final class CompanionManager: ObservableObject {
     /// with nothing queued, that is now.
     private func finishCurrentResponse() {
         currentResponseTask = nil
-        if !localSpeechSynthesizer.hasQueuedSpeech {
+        // An answer can finish while a push-to-talk press has paused it; the
+        // cursor keeps listening until that press ends.
+        if !localSpeechSynthesizer.hasQueuedSpeech && !buddyDictationManager.isDictationInProgress {
             voiceState = .idle
         }
         scheduleTransientHideIfNeeded()
@@ -857,7 +968,11 @@ final class CompanionManager: ObservableObject {
     /// Speaks a problem with the same voice as answers, so a failed request
     /// is never silent.
     private func speakErrorMessage(_ spokenErrorMessage: String) {
-        voiceState = .processing
+        // While a push-to-talk press is recording, the message waits with the
+        // paused speech and the cursor keeps listening.
+        if !buddyDictationManager.isDictationInProgress {
+            voiceState = .processing
+        }
         localSpeechSynthesizer.speak(spokenErrorMessage)
     }
 
@@ -870,6 +985,8 @@ final class CompanionManager: ObservableObject {
             spokenErrorMessage = "Turn on Dictation and download your language in System Settings, then try again."
         case .audioCaptureFailed:
             spokenErrorMessage = "I couldn't start the microphone. Try again in a moment."
+        case .speechRecognitionFailed:
+            spokenErrorMessage = "Speech recognition stopped while you were talking. Try again in a moment."
         }
         speakErrorMessage(spokenErrorMessage)
         finishCurrentResponse()
@@ -967,7 +1084,7 @@ final class CompanionManager: ObservableObject {
         onboardingPromptAutoDismissTask = nil
 
         onboardingPromptText = ""
-        let spokenPushToTalkShortcut = globalPushToTalkShortcutMonitor.pushToTalkShortcut.spokenTextForCurrentKeyboardLayout
+        let spokenPushToTalkShortcut = globalShortcutMonitor.pushToTalkShortcut.spokenTextForCurrentKeyboardLayout
         onboardingPromptFullMessage = "press \(spokenPushToTalkShortcut) and introduce yourself"
         showOnboardingPrompt = true
         onboardingPromptOpacity = 0.0

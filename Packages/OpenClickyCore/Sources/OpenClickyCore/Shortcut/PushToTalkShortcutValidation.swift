@@ -32,7 +32,7 @@ public struct SystemKeyboardShortcut: Equatable, Sendable {
     }
 }
 
-// Why a shortcut can't be push-to-talk. The previous shortcut stays in place.
+// Why a shortcut can't be used for its purpose. The previous shortcut stays in place.
 public enum PushToTalkShortcutRejection: Error, Equatable, Sendable {
     // A bare key, Shift plus a key, or Option (with or without Shift) plus a key: that's
     // typing. Option plus a key types a character on a Mac (⌥Space is a non-breaking space,
@@ -50,6 +50,11 @@ public enum PushToTalkShortcutRejection: Error, Equatable, Sendable {
     case usedByAnotherApp
     // `RegisterEventHotKey` failed for another reason.
     case hotKeyRegistrationFailed(status: Int32)
+    // Another purpose (push to talk, dictation) already has exactly this shortcut.
+    case sameAsShortcut(for: ShortcutPurpose)
+    // Pressing one of the two shortcuts would also press the other, so both would start:
+    // see `conflictRejection(withShortcut:usedFor:)`.
+    case overlapsShortcut(for: ShortcutPurpose)
 
     // One line for the settings window, saying what's wrong and, where it helps, what to do.
     public var explanation: String {
@@ -66,6 +71,10 @@ public enum PushToTalkShortcutRejection: Error, Equatable, Sendable {
             return "Another app already uses this shortcut."
         case .hotKeyRegistrationFailed(let status):
             return "macOS refused this shortcut (error \(status))."
+        case .sameAsShortcut(let otherPurpose):
+            return "Already used for \(otherPurpose.displayName)."
+        case .overlapsShortcut(let otherPurpose):
+            return "Holding it would also start \(otherPurpose.displayName). Use other modifiers."
         }
     }
 }
@@ -93,6 +102,32 @@ extension PushToTalkShortcut {
         }
         if modifierKeys == [.command] {
             return .commandWithOnlyOneKeyIsAnAppShortcut
+        }
+        return nil
+    }
+
+    // Whether this shortcut can sit next to `otherShortcut`, which `otherPurpose` uses.
+    // Returns nil if both can be pressed without one starting the other.
+    //
+    // A modifier-only shortcut is pressed the moment exactly its modifiers are held, and
+    // stays pressed while more are added. So it overlaps any other shortcut whose
+    // modifiers include all of its own: ⌃⌥ starts on the way to ⌃⌥⇧ or to ⌃⌥K, depending
+    // only on which key the fingers reach first. Two shortcuts with keys overlap only
+    // when they are the same, because Carbon matches the key and modifiers exactly.
+    //
+    // Holding ⌃⌥ then pressing K does cancel ⌃⌥ (another key went down), but only where
+    // key presses can be seen (not under secure input, not without the permission), and
+    // the two listeners' events don't arrive in a promised order. So overlaps are refused
+    // rather than left to that.
+    public func conflictRejection(withShortcut otherShortcut: PushToTalkShortcut, usedFor otherPurpose: ShortcutPurpose) -> PushToTalkShortcutRejection? {
+        if self == otherShortcut {
+            return .sameAsShortcut(for: otherPurpose)
+        }
+        if isModifierOnly && otherShortcut.modifierKeys.isSuperset(of: modifierKeys) {
+            return .overlapsShortcut(for: otherPurpose)
+        }
+        if otherShortcut.isModifierOnly && modifierKeys.isSuperset(of: otherShortcut.modifierKeys) {
+            return .overlapsShortcut(for: otherPurpose)
         }
         return nil
     }

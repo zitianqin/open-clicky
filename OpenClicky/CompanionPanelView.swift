@@ -115,7 +115,7 @@ struct CompanionPanelView: View {
     @ViewBuilder
     private var permissionsCopySection: some View {
         if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-            PushToTalkShortcutHint(globalPushToTalkShortcutMonitor: companionManager.globalPushToTalkShortcutMonitor)
+            PushToTalkShortcutHint(globalShortcutMonitor: companionManager.globalShortcutMonitor)
         } else if companionManager.allPermissionsGranted {
             Text("You're all set. Hit Start to meet OpenClicky.")
                 .font(.system(size: 12, weight: .medium))
@@ -500,18 +500,29 @@ private struct PanelFooterButton: View {
     }
 }
 
-/// "Hold ⌃⌥ to talk.", naming the user's current shortcut. Its own view so
-/// it re-renders when the shortcut changes in Settings (the panel observes
-/// CompanionManager, which doesn't republish the monitor's changes).
+/// "Hold ⌃⌥ to talk.", naming the user's current shortcut, and below it why
+/// holding the shortcut with another key still starts it, when the monitor
+/// can't see key presses. Its own view so it re-renders when the monitor
+/// changes (the panel observes CompanionManager, which doesn't republish the
+/// monitor's changes).
 private struct PushToTalkShortcutHint: View {
-    @ObservedObject var globalPushToTalkShortcutMonitor: GlobalPushToTalkShortcutMonitor
+    @ObservedObject var globalShortcutMonitor: GlobalShortcutMonitor
 
     var body: some View {
-        let pushToTalkShortcut = globalPushToTalkShortcutMonitor.pushToTalkShortcut
-        Text("Hold \(pushToTalkShortcut.displayTextForCurrentKeyboardLayout) to talk.")
-            .font(.system(size: 12, weight: .medium))
-            .foregroundColor(DS.Colors.textSecondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("Hold \(pushToTalkShortcut.spokenTextForCurrentKeyboardLayout) to talk.")
+        let pushToTalkShortcut = globalShortcutMonitor.pushToTalkShortcut
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Hold \(pushToTalkShortcut.displayTextForCurrentKeyboardLayout) to talk.")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(DS.Colors.textSecondary)
+                .accessibilityLabel("Hold \(pushToTalkShortcut.spokenTextForCurrentKeyboardLayout) to talk.")
+
+            if let keyPressObservationUnavailableExplanation = globalShortcutMonitor.keyPressObservationUnavailableExplanation {
+                Text(keyPressObservationUnavailableExplanation)
+                    .font(.system(size: 11))
+                    .foregroundColor(DS.Colors.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

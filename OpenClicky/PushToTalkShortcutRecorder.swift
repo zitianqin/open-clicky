@@ -92,14 +92,14 @@ final class PushToTalkShortcutRecorder: ObservableObject {
     /// recording or reset.
     @Published private(set) var lastRejectionExplanation: String?
 
-    private let globalPushToTalkShortcutMonitor: GlobalPushToTalkShortcutMonitor
+    private let globalShortcutMonitor: GlobalShortcutMonitor
     private var shortcutRecording = PushToTalkShortcutRecording()
     private var localKeyEventMonitor: Any?
     private var symbolicHotKeyModeToken: UnsafeMutableRawPointer?
     private var applicationResignActiveCancellable: AnyCancellable?
 
-    init(globalPushToTalkShortcutMonitor: GlobalPushToTalkShortcutMonitor) {
-        self.globalPushToTalkShortcutMonitor = globalPushToTalkShortcutMonitor
+    init(globalShortcutMonitor: GlobalShortcutMonitor) {
+        self.globalShortcutMonitor = globalShortcutMonitor
     }
 
     func startRecording() {
@@ -117,7 +117,7 @@ final class PushToTalkShortcutRecorder: ObservableObject {
         lastRejectionExplanation = nil
         shortcutRecording = PushToTalkShortcutRecording()
 
-        globalPushToTalkShortcutMonitor.suspendForShortcutRecording()
+        globalShortcutMonitor.suspendForShortcutRecording()
         // OpenClicky is active here (checked above), which is what lets macOS undo this
         // mode by itself if the app stops being frontmost before recording ends.
         symbolicHotKeyModeToken = PushSymbolicHotKeyMode(OptionBits(kHIHotKeyModeAllDisabled))
@@ -145,8 +145,8 @@ final class PushToTalkShortcutRecorder: ObservableObject {
 
     func resetToDefaultShortcut() {
         cancelRecording()
-        lastRejectionExplanation = globalPushToTalkShortcutMonitor
-            .changePushToTalkShortcut(to: .defaultShortcut)?
+        lastRejectionExplanation = globalShortcutMonitor
+            .changeShortcut(for: .pushToTalk, to: .defaultShortcut)?
             .explanation
     }
 
@@ -173,7 +173,7 @@ final class PushToTalkShortcutRecorder: ObservableObject {
             // before they're read for the check, and a refused shortcut leaves
             // the old one listening again.
             endRecording()
-            if let rejection = globalPushToTalkShortcutMonitor.changePushToTalkShortcut(to: recordedShortcut) {
+            if let rejection = globalShortcutMonitor.changeShortcut(for: .pushToTalk, to: recordedShortcut) {
                 lastRejectionExplanation = "\(recordedShortcut.displayTextForCurrentKeyboardLayout): \(rejection.explanation)"
             }
         }
@@ -191,6 +191,6 @@ final class PushToTalkShortcutRecorder: ObservableObject {
         applicationResignActiveCancellable = nil
         isRecording = false
         heldModifierKeysWhileRecording = []
-        globalPushToTalkShortcutMonitor.resumeAfterShortcutRecording()
+        globalShortcutMonitor.resumeAfterShortcutRecording()
     }
 }

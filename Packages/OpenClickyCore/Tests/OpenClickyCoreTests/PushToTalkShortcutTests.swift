@@ -108,6 +108,41 @@ struct PushToTalkShortcutValidationTests {
         #expect(rejection([], nil) == .modifierOnlyNeedsTwoModifiers)
     }
 
+    private func conflict(
+        _ modifierKeys: Set<PushToTalkModifierKey>, _ keyCode: Int?,
+        with otherModifierKeys: Set<PushToTalkModifierKey>, _ otherKeyCode: Int?
+    ) -> PushToTalkShortcutRejection? {
+        PushToTalkShortcut(modifierKeys: modifierKeys, keyCode: keyCode.map { UInt16($0) })
+            .conflictRejection(
+                withShortcut: PushToTalkShortcut(modifierKeys: otherModifierKeys, keyCode: otherKeyCode.map { UInt16($0) }),
+                usedFor: .pushToTalk
+            )
+    }
+
+    @Test func refusesTheSameShortcutAsAnotherPurpose() {
+        #expect(conflict([.control, .option], nil, with: [.control, .option], nil) == .sameAsShortcut(for: .pushToTalk))
+        #expect(conflict([.command, .shift], kVK_Space, with: [.shift, .command], kVK_Space) == .sameAsShortcut(for: .pushToTalk))
+        #expect(PushToTalkShortcutRejection.sameAsShortcut(for: .pushToTalk).explanation == "Already used for push to talk.")
+    }
+
+    // ⌃⌥ is pressed on the way to ⌃⌥⇧ and to ⌃⌥K, whichever is the new shortcut.
+    @Test func refusesShortcutsThatPassThroughAModifierOnlyOne() {
+        #expect(conflict([.control, .option, .shift], nil, with: [.control, .option], nil) == .overlapsShortcut(for: .pushToTalk))
+        #expect(conflict([.control, .option], nil, with: [.control, .option, .shift], nil) == .overlapsShortcut(for: .pushToTalk))
+        #expect(conflict([.control, .option], kVK_ANSI_K, with: [.control, .option], nil) == .overlapsShortcut(for: .pushToTalk))
+        #expect(conflict([.control, .option, .command], kVK_ANSI_K, with: [.control, .option], nil) == .overlapsShortcut(for: .pushToTalk))
+        #expect(conflict([.control, .option], nil, with: [.control, .option, .command], kVK_ANSI_K) == .overlapsShortcut(for: .pushToTalk))
+    }
+
+    @Test func acceptsShortcutsThatCanBePressedApart() {
+        // Neither set of modifiers contains the other.
+        #expect(conflict([.control, .shift], nil, with: [.control, .option], nil) == nil)
+        #expect(conflict([.control, .command], kVK_ANSI_K, with: [.control, .option], nil) == nil)
+        // Keys are matched exactly by Carbon, so only the same key and modifiers clash.
+        #expect(conflict([.control, .option], kVK_ANSI_K, with: [.control, .option], kVK_ANSI_J) == nil)
+        #expect(conflict([.control, .option, .shift], kVK_ANSI_K, with: [.control, .option], kVK_ANSI_K) == nil)
+    }
+
     @Test func refusesShortcutsMacOSUses() {
         #expect(rejection([.command], kVK_Space) == .usedByMacOS)
         #expect(rejection([.option, .command], kVK_Escape) == .usedByMacOS)
