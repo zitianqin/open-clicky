@@ -130,10 +130,11 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(schema["additionalProperties"] == .bool(false))
     }
 
-    // The two autonomy levels differ only in how requests are answered: the same mode,
-    // tools, lockdown and prompt otherwise, so neither starts with more allowed than the
-    // other, and neither ever bypasses permissions.
-    @Test func autonomyLevelsDifferOnlyInWhoAnswersRequests() {
+    // The two autonomy levels differ only in how requests are answered and in the web
+    // tools, which deny and carry on leaves out: the same mode, lockdown and prompt
+    // otherwise, so neither starts with more allowed than the other, and neither ever
+    // bypasses permissions.
+    @Test func autonomyLevelsDifferOnlyInWhoAnswersRequestsAndTheWebTools() {
         let denyingJobRecord = JobRecord(id: jobRecord.id, title: jobRecord.title, brief: jobRecord.brief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .denyAndCarryOn, createdAt: jobRecord.createdAt)
         let askingArguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"))
         let denyingArguments = ClaudeJobLaunchArguments.arguments(for: denyingJobRecord, sessionChoice: .startNewSession(sessionID: "s"))
@@ -143,8 +144,12 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(value(of: "--permission-prompts", in: denyingArguments) == "none")
         #expect(!denyingArguments.contains("--permission-prompt-tool"))
 
-        let askingArgumentsWithoutPromptFlags = askingArguments.filter { !["--permission-prompt-tool", "stdio"].contains($0) }
-        let denyingArgumentsWithoutPromptFlags = denyingArguments.filter { !["--permission-prompts", "none"].contains($0) }
+        #expect(value(of: "--tools", in: denyingArguments) == "Read,Write,Edit,Glob,Grep,TaskCreate,TaskUpdate,TaskList")
+
+        let askingToolList = value(of: "--tools", in: askingArguments)
+        let askingArgumentsWithoutPromptFlags = askingArguments.filter { !["--permission-prompt-tool", "stdio", askingToolList].contains($0) }
+        let denyingToolList = value(of: "--tools", in: denyingArguments)
+        let denyingArgumentsWithoutPromptFlags = denyingArguments.filter { !["--permission-prompts", "none", denyingToolList].contains($0) }
         #expect(askingArgumentsWithoutPromptFlags == denyingArgumentsWithoutPromptFlags)
         for arguments in [askingArguments, denyingArguments] {
             #expect(value(of: "--permission-mode", in: arguments) == "acceptEdits")
@@ -152,14 +157,21 @@ struct ClaudeJobLaunchArgumentsTests {
         }
     }
 
-    // The deny-and-carry-on command line is the one recorded against the real CLI
-    // (FINDINGS §13), apart from the executable's path.
-    @Test func denyAndCarryOnArgumentsAreTheRecordedOnes() throws {
+    // The deny-and-carry-on fixture (FINDINGS §13) was recorded with the web tools still
+    // named, to measure what `--permission-prompts none` does with them. Today's command
+    // line is that one, apart from the executable's path and the web tools left out of
+    // `--tools`.
+    @Test func denyAndCarryOnArgumentsAreTheRecordedOnesWithoutTheWebTools() throws {
         let recordedArgumentsData = try Data(contentsOf: FixtureTranscript.fixtureURL("Jobs/claude-job-deny-and-carry-on.argv.json"))
         let recordedArguments = try JSONDecoder().decode([String].self, from: recordedArgumentsData)
         let recordedSessionID = try #require(value(of: "--session-id", in: recordedArguments))
+        let recordedToolList = try #require(value(of: "--tools", in: recordedArguments))
+        let recordedToolListWithoutWebTools = recordedToolList.split(separator: ",")
+            .filter { !["WebFetch", "WebSearch"].contains($0) }
+            .joined(separator: ",")
+        let expectedArguments = recordedArguments.dropFirst().map { $0 == recordedToolList ? recordedToolListWithoutWebTools : $0 }
         let denyingJobRecord = JobRecord(id: jobRecord.id, title: jobRecord.title, brief: jobRecord.brief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .denyAndCarryOn, createdAt: jobRecord.createdAt)
         let arguments = ClaudeJobLaunchArguments.arguments(for: denyingJobRecord, sessionChoice: .startNewSession(sessionID: recordedSessionID))
-        #expect(Array(recordedArguments.dropFirst()) == arguments)
+        #expect(arguments == expectedArguments)
     }
 }

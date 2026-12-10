@@ -240,9 +240,15 @@ Fixture: `claude-job-deny-and-carry-on` (one turn: WebFetch, WebSearch, then a W
 - **`result.permission_denials`** lists both denials with their full `tool_input`; the turn ended `success` with its
   structured final message (which said what was blocked).
 
-**Design:** `denyAndCarryOn` swaps only the approval flag. The lockdown check stays the same for both levels; since
-init can't show the approval surface, a `can_use_tool` that arrives anyway is denied unasked. The card's refusals come
-from `permission_denials`, read through the same target parsing as approvals.
+**Design:** `denyAndCarryOn` swaps the approval flag and, since review round 1, also leaves WebFetch and WebSearch
+out of `--tools`. Under `--restricted` plus `acceptEdits` those are the only tools that ever ask (§10, and this
+recording: the in-folder Write ran unasked), so without them a deny job can't reach the web even if a later CLI stopped
+honouring `--permission-prompts none`; the flag stays as a second wall for any tool that asks. The init check expects
+each level's own tool set (`ClaudeJobToolName.requestedTools(for:)`), so a deny session reporting a web tool fails
+closed. Since init can't show the approval surface, a `can_use_tool` that arrives anyway is denied unasked. The card's
+refusals come from `permission_denials`, read through the same target parsing as approvals. The fixture was not
+re-recorded: it stays the record of what `--permission-prompts none` does with web tools present, and
+`ClaudeJobLaunchArgumentsTests` checks today's argv against it with only the web tools removed from `--tools`.
 
 ## Safety notes from running the probes
 - **Codex `notify` recursion.** Each app-server turn ran the user's own `notify` hook from `~/.codex/config.toml`,

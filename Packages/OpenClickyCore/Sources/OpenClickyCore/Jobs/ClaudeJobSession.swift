@@ -480,11 +480,12 @@ public actor ClaudeJobSession {
     // Fails closed when the session isn't the one asked for: a weaker permission mode or a
     // tool nobody vetted (managed settings can change both), another session, or another
     // folder. Missing tools are only reported, since the job can still work without them.
-    // Both autonomy levels expect the same mode and tools, so neither may start weaker.
-    // Init doesn't report how approvals are answered, so `denyAndCarryOn` is held at run
-    // time instead: any approval request is denied unasked (`requestApproval`).
+    // Both autonomy levels expect the same mode, and each its own tool set, so neither
+    // may start weaker: a `denyAndCarryOn` session that reports a web tool fails here.
+    // Init doesn't report how approvals are answered, so `denyAndCarryOn` is also held at
+    // run time: any approval request is denied unasked (`requestApproval`).
     private func checkLockdown(_ systemInitialization: ClaudeJobSystemInitialization) {
-        let expectedToolNames = ClaudeJobToolName.allCases.map(\.rawValue)
+        let expectedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: autonomyLevel).map(\.rawValue)
         let unexpectedToolNames = systemInitialization.toolNames.filter { !expectedToolNames.contains($0) }
         let missingToolNames = expectedToolNames.filter { !systemInitialization.toolNames.contains($0) }
         if !missingToolNames.isEmpty {

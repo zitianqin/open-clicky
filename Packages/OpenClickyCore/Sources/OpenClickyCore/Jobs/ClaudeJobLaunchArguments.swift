@@ -26,6 +26,7 @@ enum ClaudeJobToolName: String, CaseIterable, Sendable {
     case grep = "Grep"
     // Research. Every call asks the user first (FINDINGS §10). WebFetch would be an
     // exfiltration path next to a shell, which is why there is no Bash (plan revision 6).
+    // Left out under `denyAndCarryOn` (see `requestedTools(for:)`).
     case webFetch = "WebFetch"
     case webSearch = "WebSearch"
     // The plan the card shows.
@@ -35,8 +36,32 @@ enum ClaudeJobToolName: String, CaseIterable, Sendable {
     // Not requested: the CLI adds it for `--json-schema`, and the model answers through it.
     case structuredOutput = "StructuredOutput"
 
-    // The tools named in `--tools`.
-    static let requestedTools = allCases.filter { $0 != .structuredOutput }
+    // The tools that ask the user on every call. Under `--restricted` plus `acceptEdits`
+    // they are the only ones that ever ask: in-folder file work runs without asking and
+    // anything outside the folder is refused outright (FINDINGS §10, §13).
+    static let toolsThatAskOnEveryCall: [ClaudeJobToolName] = [.webFetch, .webSearch]
+
+    // The tools named in `--tools` for a job at `autonomyLevel`. The one source of the
+    // tool set per level: the launch arguments and the lockdown check both read it.
+    // - askEachTime: every tool; web calls wait for the user's answer.
+    // - denyAndCarryOn: without the tools that ask, so the job can't reach the web even
+    //   if the CLI stopped honouring `--permission-prompts none` (which would otherwise
+    //   be the only thing between a web call and the network).
+    static func requestedTools(for autonomyLevel: JobAutonomyLevel) -> [ClaudeJobToolName] {
+        let requestableTools = allCases.filter { $0 != .structuredOutput }
+        switch autonomyLevel {
+        case .askEachTime:
+            return requestableTools
+        case .denyAndCarryOn:
+            return requestableTools.filter { !toolsThatAskOnEveryCall.contains($0) }
+        }
+    }
+
+    // What `system/init` must list for a job at `autonomyLevel`: the requested tools plus
+    // StructuredOutput, which the CLI adds for `--json-schema`.
+    static func toolsExpectedAtInitialization(for autonomyLevel: JobAutonomyLevel) -> [ClaudeJobToolName] {
+        requestedTools(for: autonomyLevel) + [.structuredOutput]
+    }
 }
 
 // The Claude Code session one turn's process runs in.
@@ -89,14 +114,17 @@ enum ClaudeJobLaunchArguments {
     // `system/init` must report it (`ClaudeJobSession`'s lockdown check).
     static let permissionMode = "acceptEdits"
 
-    // How the requests `permissionMode` leaves are answered, per autonomy level. Only
-    // these flags differ between levels.
+    // How the requests `permissionMode` leaves are answered, per autonomy level. These
+    // flags and the tool list (`ClaudeJobToolName.requestedTools(for:)`) are all that
+    // differ between levels.
     // - askEachTime: the hidden flag that routes them to the host as `can_use_tool`
     //   control requests, which the card asks the user about; `--permission-prompts host`
     //   alone sends nothing (FINDINGS §3).
     // - denyAndCarryOn: no approval surface, so the CLI denies each request at once, tells
     //   the model to carry on without it, and lists it in `result.permission_denials`
-    //   (FINDINGS §3, §13). No stdio permission tool, so nothing reaches the host.
+    //   (FINDINGS §3, §13). No stdio permission tool, so nothing reaches the host. Kept
+    //   although the tools that ask are left out too: a second wall if a future CLI adds
+    //   a tool that asks.
     static func permissionPromptArguments(for autonomyLevel: JobAutonomyLevel) -> [String] {
         switch autonomyLevel {
         case .askEachTime:
@@ -124,7 +152,7 @@ enum ClaudeJobLaunchArguments {
         // An empty model leaves the choice to the CLI's own default.
         let modelArguments = jobRecord.modelIdentifier.isEmpty ? [] : ["--model", jobRecord.modelIdentifier]
         return ClaudeLockdownArguments.arguments + [
-            "--tools", ClaudeJobToolName.requestedTools.map(\.rawValue).joined(separator: ","),
+            "--tools", ClaudeJobToolName.requestedTools(for: jobRecord.autonomyLevel).map(\.rawValue).joined(separator: ","),
             "--permission-mode", permissionMode,
         ] + permissionPromptArguments(for: jobRecord.autonomyLevel) + [
             // Passed again on every turn: it holds every turn and after a resume (FINDINGS §5).

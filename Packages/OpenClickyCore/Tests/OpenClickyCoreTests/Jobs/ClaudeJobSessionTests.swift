@@ -28,8 +28,9 @@ struct ClaudeJobSessionTests {
             workspace.folderURL.resolvingSymlinksInPath().path
         }
 
-        // The `system/init` line of the session asked for.
-        func initialization(toolNames: [String] = FakeClaudeJobCLI.allExpectedToolNames, permissionMode: String = "acceptEdits") -> String {
+        // The `system/init` line of the session asked for; `toolNames` nil reports the
+        // tools the session named in `--tools`.
+        func initialization(toolNames: [String]? = nil, permissionMode: String = "acceptEdits") -> String {
             FakeClaudeJobCLI.initialization(workingDirectoryPath: reportedWorkingDirectoryPath, sessionID: FakeClaudeJobCLI.sessionIDPlaceholder, toolNames: toolNames, permissionMode: permissionMode)
         }
 
@@ -347,6 +348,31 @@ struct ClaudeJobSessionTests {
         }
         #expect(detail.contains("bypassPermissions"))
         #expect(detail.contains("Bash"))
+    }
+
+    // Fail closed: a deny-and-carry-on job is launched without the web tools, so a
+    // session that has them anyway (the CLI ignored `--tools`) is stopped before it acts.
+    @Test(.timeLimit(.minutes(1)))
+    func webToolsInADenyAndCarryOnSessionStopTheJob() async throws {
+        let harness = try await Harness.make(autonomyLevel: .denyAndCarryOn)
+        defer { harness.remove() }
+        let fakeCLI = try harness.makeFakeCLI(scriptBody: [
+            FakeClaudeJobCLI.emit(harness.initialization(toolNames: FakeClaudeJobCLI.allExpectedToolNames)),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"))
+        let session = harness.makeSession(for: fakeCLI)
+
+        let (_, collection, run) = await startRunning(session)
+        try await run.value
+        await collection.value
+
+        #expect(try fakeCLI.loggedArgument(after: "--tools")?.contains("Web") == false)
+        guard case .couldNotStart(let detail)? = try await harness.finalRecord().failureReason else {
+            Issue.record("Expected the job to fail its lockdown check")
+            return
+        }
+        #expect(detail.contains("WebFetch"))
+        #expect(detail.contains("WebSearch"))
     }
 
     // The jobs store must never be inside a folder the CLI can write (`JobStore`).

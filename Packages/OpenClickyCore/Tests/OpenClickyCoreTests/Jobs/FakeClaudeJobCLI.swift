@@ -8,7 +8,9 @@ import Foundation
 // Every printed line has `sessionIDPlaceholder` replaced by the session id the script
 // was given (`--session-id` or `--resume`), since a new session's id is made per spawn,
 // and `workingDirectoryPlaceholder` by the folder it runs in (the job's), so one script
-// serves several jobs. Each launch appends its folder to `invocationsLogURL`.
+// serves several jobs. `requestedToolsPlaceholder` becomes the tools named in `--tools`
+// plus StructuredOutput, as the real CLI reports them in `system/init`, so the same
+// script serves either autonomy level. Each launch appends its folder to `invocationsLogURL`.
 struct FakeClaudeJobCLI {
     let scratchFolderURL: URL
     let executableURL: URL
@@ -29,11 +31,16 @@ struct FakeClaudeJobCLI {
             /usr/bin/env > '\(scratchFolderURL.appending(path: "environment.log").path)'
             log_line() { printf '%s\\n' "$1" >> '\(scratchFolderURL.appending(path: "stdin.log").path)'; }
             session_id=''
+            requested_tools=''
             previous_argument=''
             for argument in "$@"; do
-                case "$previous_argument" in --session-id|--resume) session_id="$argument" ;; esac
+                case "$previous_argument" in
+                    --session-id|--resume) session_id="$argument" ;;
+                    --tools) requested_tools="$argument" ;;
+                esac
                 previous_argument="$argument"
             done
+            reported_tools="\\"$(printf '%s' "$requested_tools" | sed 's/,/","/g')\\",\\"\(ClaudeJobToolName.structuredOutput.rawValue)\\""
             read -r turn_line; log_line "$turn_line"
             \(scriptBody)
             """
@@ -48,11 +55,12 @@ struct FakeClaudeJobCLI {
 
     static let sessionIDPlaceholder = "SESSION_ID_FROM_ARGUMENTS"
     static let workingDirectoryPlaceholder = "WORKING_DIRECTORY_OF_THE_PROCESS"
+    static let requestedToolsPlaceholder = "TOOLS_REQUESTED_IN_THE_ARGUMENTS"
 
     // A shell line printing `jsonLine` on stdout, with the session id and working folder
     // filled in.
     static func emit(_ jsonLine: String) -> String {
-        "printf '%s\\n' '\(jsonLine.replacingOccurrences(of: "'", with: "'\\''"))' | sed \"s/\(sessionIDPlaceholder)/$session_id/g; s|\(workingDirectoryPlaceholder)|$working_directory|g\""
+        "printf '%s\\n' '\(jsonLine.replacingOccurrences(of: "'", with: "'\\''"))' | sed \"s/\(sessionIDPlaceholder)/$session_id/g; s|\(workingDirectoryPlaceholder)|$working_directory|g; s|\(requestedToolsPlaceholder)|$reported_tools|g\""
     }
 
     // The value after `flag` in the logged arguments.
@@ -65,12 +73,13 @@ struct FakeClaudeJobCLI {
     // Logs every further stdin line until the session closes stdin.
     static let logStandardInputUntilClosed = #"while read -r line; do log_line "$line"; done"#
 
-    static func initialization(workingDirectoryPath: String, sessionID: String, toolNames: [String] = allExpectedToolNames, permissionMode: String = "acceptEdits") -> String {
-        let quotedToolNames = toolNames.map { "\"\($0)\"" }.joined(separator: ",")
+    // `toolNames` nil reports the tools the session asked for (`requestedToolsPlaceholder`).
+    static func initialization(workingDirectoryPath: String, sessionID: String, toolNames: [String]? = nil, permissionMode: String = "acceptEdits") -> String {
+        let quotedToolNames = toolNames.map { toolNames in toolNames.map { "\"\($0)\"" }.joined(separator: ",") } ?? requestedToolsPlaceholder
         return #"{"type":"system","subtype":"init","cwd":"\#(workingDirectoryPath)","session_id":"\#(sessionID)","tools":[\#(quotedToolNames)],"permissionMode":"\#(permissionMode)","model":"claude-haiku-5-5"}"#
     }
 
-    static let allExpectedToolNames = ClaudeJobToolName.allCases.map(\.rawValue)
+    static let allExpectedToolNames = ClaudeJobToolName.toolsExpectedAtInitialization(for: .askEachTime).map(\.rawValue)
 
     static let assistantText = #"{"type":"assistant","message":{"content":[{"type":"text","text":"On it."}]}}"#
 
