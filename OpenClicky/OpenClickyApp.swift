@@ -64,6 +64,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             companionManager: companionManager,
             jobsModel: companionManager.jobsModel
         )
+        settingsWindowController.startOpeningRoutinesCreatedFromChat()
         // Also starts the background jobs: launch recovery, then the jobs
         // still waiting.
         companionManager.start()

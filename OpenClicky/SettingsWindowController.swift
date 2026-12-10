@@ -43,6 +43,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let settingsWindowState = SettingsWindowState()
     private var settingsWindow: NSWindow?
     private var microphoneLevelMeterVisibilityCancellable: AnyCancellable?
+    private var routineReviewRequestCancellable: AnyCancellable?
 
     init(companionManager: CompanionManager) {
         self.companionManager = companionManager
@@ -51,6 +52,27 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         )
         super.init()
         bindMicrophoneLevelMeterToVoiceTabVisibility()
+    }
+
+    /// Called once at launch (the controller is otherwise made on first use),
+    /// so a routine the chat creates opens Settings even if it was never
+    /// opened before.
+    func startOpeningRoutinesCreatedFromChat() {
+        routineReviewRequestCancellable = companionManager.routineReviewRequested
+            .sink { [weak self] createdRoutineID in
+                self?.showRoutineForReview(createdRoutineID)
+            }
+    }
+
+    /// A routine the chat just created waits for the user's Turn on, so the
+    /// window opens on Routines with its row highlighted: the user asked for
+    /// it a moment ago, so taking focus is expected, and the brief is read
+    /// before it can ever run. The highlight is set before the tab and the
+    /// window, so the tab scrolls to the row as it appears.
+    func showRoutineForReview(_ createdRoutineID: RoutineID) {
+        settingsWindowState.highlightedRoutineID = createdRoutineID
+        settingsWindowState.selectedSettingsTab = .routines
+        showSettingsWindow()
     }
 
     /// The Microphone row's level meter listens only while the Voice tab is on

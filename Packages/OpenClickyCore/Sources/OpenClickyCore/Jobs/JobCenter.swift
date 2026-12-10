@@ -26,6 +26,9 @@ public enum JobDirectiveOutcome: Hashable, Sendable {
     case started(JobID)
     case followUpQueued(JobID)
     case cancelRequested(JobID)
+    // As saved: awaiting the user's Turn on, with no web (`RoutineChange.createFromChat`).
+    case routineCreated(RoutineRecord)
+    case routinePaused(RoutineRecord)
     case refused(JobDirectiveRefusal)
 }
 
@@ -315,32 +318,44 @@ public actor JobCenter {
 
     // The fenced "your jobs" block for the next chat turn's context, with what a job
     // started now may do (`newJobAutonomyLevel`, the level the turn's directive will
-    // pass). Empty while jobs are unavailable. Throws only if a job can't be encoded as JSON.
+    // pass), and the routines. Empty while jobs are unavailable. Routines are left out
+    // while they are off (the store has logged why), so none can be named for a pause.
+    // Throws only if a job or routine can't be encoded as JSON.
     public func makeRecallBlock(newJobAutonomyLevel: JobAutonomyLevel) async throws -> JobRecallBlock {
         guard await availabilityAfterLaunchRecovery() == .available else {
             return .empty
         }
-        return try JobRecallBlock(jobRecordsMostRecentFirst: await store.recordsMostRecentFirst(), newJobAutonomyLevel: newJobAutonomyLevel)
+        let recalledRoutineRecords: [RoutineRecord]
+        switch await routinesForDirectives() {
+        case .success(let storedRoutineRecords):
+            recalledRoutineRecords = storedRoutineRecords
+        case .failure:
+            recalledRoutineRecords = []
+        }
+        return try JobRecallBlock(jobRecordsMostRecentFirst: await store.recordsMostRecentFirst(), newJobAutonomyLevel: newJobAutonomyLevel, routineRecords: recalledRoutineRecords)
     }
 
     // Carries out a chat reply's JOB directive. `chatAgentKind` is the agent the chat
     // turn ran on, `modelIdentifier` the model a new job uses (the chat's saved choice
     // for Claude Code, empty for the CLI's default), `autonomyLevel` the setting a new
     // job is created with and `skillsForNewJob` the enabled skills a new job gets a copy
-    // of; a follow-up keeps the job's own. A refusal is logged; the caller speaks its
-    // `spokenLine`.
+    // of; a follow-up keeps the job's own. `userWords` is what the user said or typed in
+    // the turn, kept on a routine the directive creates for review in Settings. A refusal
+    // is logged; the caller speaks its `spokenLine`.
     public func handle(
         _ parsedDirective: Result<JobDirective, JobDirectiveRejection>,
         chatAgentKind: AgentKind,
         modelIdentifier: String,
         autonomyLevel: JobAutonomyLevel,
-        skillsForNewJob: [LibrarySkill]
+        skillsForNewJob: [LibrarySkill],
+        userWords: String
     ) async -> JobDirectiveOutcome {
         let route = JobDirectiveRouting.route(
             parsedDirective,
             chatAgentKind: chatAgentKind,
             jobsAvailability: await availabilityAfterLaunchRecovery(),
-            jobRecords: await store.recordsMostRecentFirst()
+            jobRecords: await store.recordsMostRecentFirst(),
+            routineRecords: await routinesForDirectives()
         )
         let outcome: JobDirectiveOutcome
         switch route {
@@ -355,6 +370,10 @@ public actor JobCenter {
             } catch {
                 outcome = .refused(.couldNotChangeJob(jobID.shortID, detail: error.description))
             }
+        case .createRoutine(let title, let schedule, let brief):
+            outcome = await createRoutineFromChat(title: title, schedule: schedule, brief: brief, userWords: userWords)
+        case .pauseRoutine(let routineID):
+            outcome = await pauseRoutineFromChat(routineID)
         case .refuse(let refusal):
             outcome = .refused(refusal)
         }
@@ -397,6 +416,57 @@ public actor JobCenter {
         }
         enqueue(jobID)
         return .started(jobID)
+    }
+
+    // The stored routines for routing a directive, or why routines are off.
+    private func routinesForDirectives() async -> Result<[RoutineRecord], RoutineStoreError> {
+        do {
+            return .success(try await routineStore.routinesToPlan())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    // Saves the chat's routine awaiting Turn on, with no web (`RoutineChange.createFromChat`
+    // fixes both). Starts no run: nothing runs until the user turns it on in Settings.
+    private func createRoutineFromChat(title: String, schedule: RoutineSchedule, brief: String, userWords: String) async -> JobDirectiveOutcome {
+        do {
+            guard let createdRoutineRecord = try await routineStore.apply(.createFromChat(title: title, brief: brief, schedule: schedule, userWords: userWords), at: .now) else {
+                return .refused(.couldNotCreateRoutine(detail: "The routine store returned no routine"))
+            }
+            return .routineCreated(createdRoutineRecord)
+        } catch {
+            return .refused(error.isFailureOfTheRoutinesFile ? .routinesOff(error) : .couldNotCreateRoutine(detail: error.description))
+        }
+    }
+
+    // Pauses the routine only if it is still on when saved: routing read it a moment ago,
+    // and a routine the user hasn't turned on yet must keep waiting for their review
+    // rather than become an ordinary paused one.
+    private func pauseRoutineFromChat(_ routineID: RoutineID) async -> JobDirectiveOutcome {
+        let savedRoutineRecord: RoutineRecord
+        do {
+            savedRoutineRecord = try await routineStore.update(routineID, at: .now) { routineRecord in
+                if routineRecord.activation == .enabled {
+                    routineRecord.activation = .paused(reason: .byUser)
+                }
+            }
+        } catch .unknownRoutine {
+            return .refused(.unknownRoutine(routineID.shortID))
+        } catch {
+            return .refused(error.isFailureOfTheRoutinesFile ? .routinesOff(error) : .couldNotPauseRoutine(routineID.shortID, detail: error.description))
+        }
+        switch savedRoutineRecord.activation {
+        case .paused(reason: .byUser):
+            return .routinePaused(savedRoutineRecord)
+        case .awaitingConfirmation:
+            return .refused(.routineNotTurnedOnYet(routineID.shortID))
+        case .paused(reason: .afterConsecutiveFailedRuns):
+            return .refused(.routineAlreadyPaused(routineID.shortID))
+        case .enabled:
+            // The change above pauses every routine that is on; this would be a bug.
+            return .refused(.couldNotPauseRoutine(routineID.shortID, detail: "The routine was still on after pausing it"))
+        }
     }
 
     // A job that was never created doesn't exist, so neither should its folder.

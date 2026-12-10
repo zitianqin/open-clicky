@@ -19,6 +19,12 @@ public enum JobDirective: Hashable, Sendable {
     case continueJob(JobShortID, followUpText: String)
     // `[JOB:cancel:<shortID>]`.
     case cancel(JobShortID)
+    // `[JOB:routine:<schedule>|<title>]` then the brief each run starts with, to the end
+    // of the reply. The schedule is already read (`RoutineSchedule(directiveText:)`); the
+    // routine is saved awaiting the user's Turn on (`RoutineChange.createFromChat`).
+    case createRoutine(title: String, schedule: RoutineSchedule, brief: String)
+    // `[JOB:pauseroutine:<routineShortID>]`.
+    case pauseRoutine(RoutineShortID)
 }
 
 // Why a `[JOB:` tag in a reply was not acted on. The app logs it; nothing from the tag
@@ -36,6 +42,28 @@ public enum JobDirectiveRejection: Error, Hashable, Sendable {
     // page in a brief, a job's own details) can't steer it at some other job.
     case jobNotInRecallBlock(JobShortID)
     case missingFollowUpText
+    // A routine tag without both its schedule and title fields, or not closed on its line.
+    case malformedRoutineTag
+    case missingRoutineTitle
+    case missingRoutineBrief
+    // The schedule isn't one of `RoutineSchedule`'s directive forms (`daily HH:MM`,
+    // `weekdays HH:MM`, `every Nh`). Never guessed at: nothing is created.
+    case invalidRoutineSchedule(String)
+    case invalidRoutineID(String)
+    // As `jobNotInRecallBlock`, for routines: only a routine this turn's recall block
+    // listed can be paused.
+    case routineNotInRecallBlock(RoutineShortID)
+
+    // Whether the tag was about routines, so a refusal can say "routine" rather than
+    // "job", and routines being off can be said first.
+    public var isAboutRoutines: Bool {
+        switch self {
+        case .malformedRoutineTag, .missingRoutineTitle, .missingRoutineBrief, .invalidRoutineSchedule, .invalidRoutineID, .routineNotInRecallBlock:
+            return true
+        case .malformedTag, .unknownAction, .missingTitle, .missingBrief, .invalidJobID, .jobNotInRecallBlock, .missingFollowUpText:
+            return false
+        }
+    }
 }
 
 // What one streamed delta adds: the sentences that can be spoken now, and the text
@@ -93,8 +121,18 @@ public struct AgentReplyEnding: Hashable, Sendable {
 //   must close on its own line. The brief is the rest of the reply, trimmed.
 // - `[JOB:continue:<shortID>]` followed by the follow-up text.
 // - `[JOB:cancel:<shortID>]`; any text after it is ignored.
+// - `[JOB:routine:<schedule>|<title>]` followed by the brief each run starts with. The
+//   schedule comes first in `RoutineSchedule`'s directive text (`daily 08:00`,
+//   `weekdays 07:30`, `every 3h`), then "|", then the title, escaped as a start title is
+//   (so a "|" in it is written "\|"). "|" rather than ":" separates them because
+//   the schedule's own time holds a ":"; it is the separator NEXT items already use, read
+//   by the same escaped reader. Kept inside the JOB tag rather than a tag of its own, so
+//   the rules every `[JOB:` already has hold for it unchanged: never spoken or shown
+//   (the display filter holds back any `[J…`), the brief never remembered.
+// - `[JOB:pauseroutine:<routineShortID>]`; any text after it is ignored. One word, like
+//   the other actions, which end at the first ":".
 // The action and the id are case-insensitive. Continue and cancel only accept ids in
-// `jobShortIDsInRecallBlock`.
+// `jobShortIDsInRecallBlock`, and pause only ids in `routineShortIDsInRecallBlock`.
 public struct AgentReplyStreamParser: Sendable {
     static let jobTagOpening = "[JOB:"
     static let nextTagOpening = "[NEXT:"
@@ -102,13 +140,19 @@ public struct AgentReplyStreamParser: Sendable {
     static let tagClosing: Character = "]"
     static let tagFieldSeparator: Character = ":"
     static let titleEscapeCharacter: Character = "\\"
+    // Between a routine tag's schedule and its title (see the grammar above).
+    static let routineFieldSeparator: Character = "|"
 
     private let jobShortIDsInRecallBlock: Set<JobShortID>
+    private let routineShortIDsInRecallBlock: Set<RoutineShortID>
     private var spokenSentenceChunker = SpokenSentenceChunker()
     private var displayableReplyTextFilter = DisplayableReplyTextFilter()
 
-    public init(jobShortIDsInRecallBlock: Set<JobShortID>) {
+    // With no routine ids (the default) no routine can be paused, which is safe: a turn
+    // without a recall block offers none.
+    public init(jobShortIDsInRecallBlock: Set<JobShortID>, routineShortIDsInRecallBlock: Set<RoutineShortID> = []) {
         self.jobShortIDsInRecallBlock = jobShortIDsInRecallBlock
+        self.routineShortIDsInRecallBlock = routineShortIDsInRecallBlock
     }
 
     // Adds the next streamed delta and returns the sentences that can be spoken now and
@@ -212,6 +256,10 @@ public struct AgentReplyStreamParser: Sendable {
         case "cancel":
             let (jobShortID, _) = try splitJobShortID(from: textAfterAction)
             return .cancel(jobShortID)
+        case "routine":
+            return try Self.parseRoutineCreation(textAfterAction)
+        case "pauseroutine":
+            return .pauseRoutine(try readRoutineShortID(from: textAfterAction))
         default:
             throw .unknownAction(action)
         }
@@ -228,8 +276,45 @@ public struct AgentReplyStreamParser: Sendable {
         return (title.trimmingCharacters(in: .whitespaces), textAfterTag.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    // `textAfterAction` is everything after "[JOB:routine:": `<schedule>|<title>]` then
+    // the brief. There must be exactly two fields, and the schedule must be one of
+    // `RoutineSchedule`'s directive forms.
+    private static func parseRoutineCreation(_ textAfterAction: Substring) throws(JobDirectiveRejection) -> JobDirective {
+        guard let escapedTagBody = readEscapedTagBody(from: textAfterAction, fieldSeparator: routineFieldSeparator),
+              escapedTagBody.fields.count == 2 else {
+            throw .malformedRoutineTag
+        }
+        let writtenSchedule = escapedTagBody.fields[0].trimmingCharacters(in: .whitespaces)
+        let title = escapedTagBody.fields[1].trimmingCharacters(in: .whitespaces)
+        guard let schedule = RoutineSchedule(directiveText: writtenSchedule) else {
+            throw .invalidRoutineSchedule(writtenSchedule)
+        }
+        guard !title.isEmpty else { throw .missingRoutineTitle }
+        let brief = textAfterAction[textAfterAction.index(after: escapedTagBody.tagClosingIndex)...]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !brief.isEmpty else { throw .missingRoutineBrief }
+        return .createRoutine(title: title, schedule: schedule, brief: brief)
+    }
+
+    // Reads a routine's short id up to the closing "]" and checks it was offered in the
+    // recall block.
+    private func readRoutineShortID(from textAfterAction: Substring) throws(JobDirectiveRejection) -> RoutineShortID {
+        guard let tagClosingIndex = textAfterAction.firstIndex(where: { $0 == Self.tagClosing || $0.isNewline }),
+              textAfterAction[tagClosingIndex] == Self.tagClosing else {
+            throw .malformedRoutineTag
+        }
+        let writtenRoutineShortID = textAfterAction[..<tagClosingIndex].trimmingCharacters(in: .whitespaces)
+        guard let routineShortID = RoutineShortID(parsing: writtenRoutineShortID) else {
+            throw .invalidRoutineID(writtenRoutineShortID)
+        }
+        guard routineShortIDsInRecallBlock.contains(routineShortID) else {
+            throw .routineNotInRecallBlock(routineShortID)
+        }
+        return routineShortID
+    }
+
     // Reads a tag body in which "\" makes the next character literal, up to its first
-    // unescaped "]", for JOB titles and NEXT items alike. With a `fieldSeparator`, the
+    // unescaped "]", for JOB titles, routine tags and NEXT items alike. With a `fieldSeparator`, the
     // body is split at each unescaped one. Returns the fields as written (untrimmed)
     // and where the "]" is, or nil when the line or the text ends first.
     static func readEscapedTagBody(from textAfterTagOpening: Substring, fieldSeparator: Character?) -> (fields: [String], tagClosingIndex: Substring.Index)? {
