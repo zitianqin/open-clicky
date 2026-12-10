@@ -79,7 +79,8 @@ public struct AgentReplyEnding: Hashable, Sendable {
 //
 // Showing uses `DisplayableReplyTextFilter`, which holds back only text that could
 // still become a directive tag, so a typed answer streams on screen as it arrives.
-// Both read the same tags the same way, so what is shown never holds a tag or a brief.
+// Both remove the same tags the same way (a test holds the shown text equal to
+// `answerText(ofReplyText:)`), so what is shown never holds a tag or a brief.
 //
 // Grammar of the NEXT tag (`SuggestedNextSteps`): `[NEXT:<item>|<item>|<item>]`, items
 // separated by "|", escaped like a JOB title ("\|", "\]", "\\"). It must close on its
@@ -131,14 +132,13 @@ public struct AgentReplyStreamParser: Sendable {
                 jobDirective: nil
             )
         }
-        let jobTagRange = heldBackText.range(of: Self.jobTagOpening, options: .caseInsensitive)
-        let textBeforeJobTag = jobTagRange.map { heldBackText[..<$0.lowerBound] } ?? heldBackText[...]
-        // NEXT comes out first, so a POINT tag written before it still ends the text.
-        let (textWithoutNextTags, writtenSuggestedNextSteps) = SuggestedNextSteps.removingNextTags(from: textBeforeJobTag)
+        let (textBeforeJobTag, jobTagRange) = Self.splittingAtJobTag(heldBackText[...])
+        // Without its NEXT tags, so a POINT tag written before one still ends the text.
+        let (textWithoutNextTags, writtenSuggestedNextSteps) = Self.removingTags([.next], from: textBeforeJobTag)
 
         // Only the text before the JOB tag is spoken: whatever follows it may be a brief.
         var remainingTextChunker = SpokenSentenceChunker()
-        let spokenRemainder = SpokenSentenceChunker.removingPointTags(from: textWithoutNextTags)
+        let spokenRemainder = Self.answerText(ofReplyText: heldBackText[...])
         let remainingSentences = remainingTextChunker.appendStreamedText(spokenRemainder) + remainingTextChunker.finishStream()
 
         return AgentReplyEnding(
@@ -152,6 +152,22 @@ public struct AgentReplyStreamParser: Sendable {
                 }
             }
         )
+    }
+
+    // The answer as the end-of-reply reading defines it: `replyText` up to its first
+    // `[JOB:` tag, without its NEXT and POINT tags. What is spoken at the end is read
+    // from it, and a test holds the text `DisplayableReplyTextFilter` shows while the
+    // reply streams equal to it for the whole reply.
+    static func answerText(ofReplyText replyText: Substring) -> String {
+        removingTags([.next, .point], from: splittingAtJobTag(replyText).textBeforeJobTag).textWithoutTags
+    }
+
+    // `text` up to its first `[JOB:` (any case), and where that tag opening is. Nothing
+    // from it onward is spoken or shown, even when the tag is malformed or sits inside
+    // another tag: whatever follows it may be a brief.
+    static func splittingAtJobTag(_ text: Substring) -> (textBeforeJobTag: Substring, jobTagRange: Range<Substring.Index>?) {
+        let jobTagRange = text.range(of: jobTagOpening, options: .caseInsensitive)
+        return (jobTagRange.map { text[..<$0.lowerBound] } ?? text, jobTagRange)
     }
 
     // The `[POINT:…]` tag that ends `text` (trailing whitespace allowed), as the app has
@@ -260,5 +276,119 @@ public struct AgentReplyStreamParser: Sendable {
         }
         let textAfterTag = textAfterAction[textAfterAction.index(after: tagClosingIndex)...]
         return (jobShortID, textAfterTag.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+// Which tags `AgentReplyStreamParser.removingTags(_:from:)` takes out of reply text.
+struct RemovedReplyTagKinds: OptionSet, Sendable {
+    let rawValue: Int
+
+    static let next = RemovedReplyTagKinds(rawValue: 1 << 0)
+    static let point = RemovedReplyTagKinds(rawValue: 1 << 1)
+}
+
+// Removing NEXT and POINT tags from finished reply text, for the end-of-reply reading
+// and for speech. `DisplayableReplyTextFilter` hides them the same way while the reply
+// streams; a test holds the two equal.
+extension AgentReplyStreamParser {
+    // Takes the place of a removed NEXT or POINT tag when the text before it doesn't end
+    // in whitespace. Without it the text on the tag's two sides could join into a new
+    // tag: taking the NEXT tag out of "[PO[NEXT:x]INT:3,4]" would leave a live
+    // "[POINT:3,4]", and "[JO[NEXT:x]B:start:…]" a JOB tag that is spoken and shown.
+    // Every tag opening starts with "[" and holds no whitespace, so a space can't be
+    // part of one.
+    static let separatorReplacingRemovedTag = " "
+
+    // What replaces a NEXT or POINT tag removed right after `characterBeforeTag` (nil at
+    // the start of the text): `separatorReplacingRemovedTag`, unless that character is
+    // whitespace or there is none, since then nothing can join. The one rule for every
+    // place that removes these tags from a reply.
+    static func textReplacingRemovedTag(after characterBeforeTag: Character?) -> String {
+        guard let characterBeforeTag, !characterBeforeTag.isWhitespace else {
+            return ""
+        }
+        return separatorReplacingRemovedTag
+    }
+
+    // Removes the `removedTagKinds` tags from `text` in one pass from the left, each
+    // replaced as `textReplacingRemovedTag(after:)` says. Also returns the items of the
+    // first NEXT tag that closes on its own line (nil if none does, or NEXT tags aren't
+    // removed).
+    // - `[NEXT:…]` (any case) runs to its first unescaped "]" ("\" escapes the next
+    //   character); one cut off by the end of its line or of `text` is removed up to
+    //   there, so it is never spoken or shown, and gives no suggestions. The line break
+    //   stays: it is outside the tag.
+    // - `[POINT:…]` (any case) runs to its first "]", or to the end of `text`. When NEXT
+    //   tags are removed too, a NEXT tag inside it is read as a NEXT tag first, so that
+    //   tag's "]" doesn't end the POINT tag.
+    static func removingTags(_ removedTagKinds: RemovedReplyTagKinds, from text: Substring) -> (textWithoutTags: String, firstNextTagItems: [String]?) {
+        var textWithoutTags = ""
+        var firstNextTagItems: [String]?
+        var remainingText = text
+        while let (tagKind, tagOpeningRange) = firstTagOpening(of: removedTagKinds, in: remainingText) {
+            textWithoutTags += remainingText[..<tagOpeningRange.lowerBound]
+            textWithoutTags += textReplacingRemovedTag(after: textWithoutTags.last)
+            let textAfterTagOpening = remainingText[tagOpeningRange.upperBound...]
+            if tagKind == .next {
+                let (textAfterTag, nextTagItems) = skippingNextTagBody(textAfterTagOpening)
+                firstNextTagItems = firstNextTagItems ?? nextTagItems
+                remainingText = textAfterTag
+            } else {
+                remainingText = skippingPointTagBody(
+                    textAfterTagOpening,
+                    readingNextTagsInside: removedTagKinds.contains(.next),
+                    firstNextTagItems: &firstNextTagItems
+                )
+            }
+        }
+        textWithoutTags += remainingText
+        return (textWithoutTags, firstNextTagItems)
+    }
+
+    // The earliest NEXT or POINT tag opening in `text`, of the kinds asked for.
+    private static func firstTagOpening(of tagKinds: RemovedReplyTagKinds, in text: Substring) -> (RemovedReplyTagKinds, Range<Substring.Index>)? {
+        var tagOpeningsFound: [(RemovedReplyTagKinds, Range<Substring.Index>)] = []
+        if tagKinds.contains(.next), let nextTagRange = text.range(of: nextTagOpening, options: .caseInsensitive) {
+            tagOpeningsFound.append((.next, nextTagRange))
+        }
+        if tagKinds.contains(.point), let pointTagRange = text.range(of: pointTagOpening, options: .caseInsensitive) {
+            tagOpeningsFound.append((.point, pointTagRange))
+        }
+        return tagOpeningsFound.min { $0.1.lowerBound < $1.1.lowerBound }
+    }
+
+    // `textAfterTagOpening` is everything after "[NEXT:". Returns the text after the tag
+    // (from the line break when the tag is cut off there) and its items when it closes.
+    private static func skippingNextTagBody(_ textAfterTagOpening: Substring) -> (textAfterTag: Substring, nextTagItems: [String]?) {
+        if let escapedTagBody = readEscapedTagBody(from: textAfterTagOpening, fieldSeparator: SuggestedNextSteps.itemSeparator) {
+            return (textAfterTagOpening[textAfterTagOpening.index(after: escapedTagBody.tagClosingIndex)...], escapedTagBody.fields)
+        }
+        let lineEndIndex = textAfterTagOpening.firstIndex(where: \.isNewline) ?? textAfterTagOpening.endIndex
+        return (textAfterTagOpening[lineEndIndex...], nil)
+    }
+
+    // `textAfterTagOpening` is everything after "[POINT:". Returns the text after the tag.
+    private static func skippingPointTagBody(
+        _ textAfterTagOpening: Substring,
+        readingNextTagsInside: Bool,
+        firstNextTagItems: inout [String]?
+    ) -> Substring {
+        var remainingTagText = textAfterTagOpening
+        while true {
+            let tagClosingIndex = remainingTagText.firstIndex(of: tagClosing)
+            if readingNextTagsInside,
+               let nextTagRange = remainingTagText.range(of: nextTagOpening, options: .caseInsensitive),
+               tagClosingIndex.map({ nextTagRange.lowerBound < $0 }) ?? true {
+                // A NEXT tag cut off by its line leaves the line break, still inside this tag.
+                let (textAfterNextTag, nextTagItems) = skippingNextTagBody(remainingTagText[nextTagRange.upperBound...])
+                firstNextTagItems = firstNextTagItems ?? nextTagItems
+                remainingTagText = textAfterNextTag
+                continue
+            }
+            guard let tagClosingIndex else {
+                return remainingTagText[remainingTagText.endIndex...]
+            }
+            return remainingTagText[remainingTagText.index(after: tagClosingIndex)...]
+        }
     }
 }

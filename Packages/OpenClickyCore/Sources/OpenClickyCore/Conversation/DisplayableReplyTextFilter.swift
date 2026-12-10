@@ -8,17 +8,23 @@ import Foundation
 // `[NEXT:`, `[POINT:` or `[JOB:` (any case). Once the text can no longer be one, it is
 // shown, so "[Cmd] + S" streams like any other text. Line breaks are kept.
 //
-// It removes tags the same way the parser's end-of-reply reading does, so what is shown
-// never holds a tag or a brief:
+// It hides tags the way the end-of-reply reading removes them
+// (`AgentReplyStreamParser.answerText(ofReplyText:)`, held equal by a test), so what is
+// shown never holds a tag or a brief:
 // - `[JOB:` hides everything from it to the end of the reply, wherever it appears,
 //   even inside another tag (the parser cuts the reply at the first one);
 // - `[NEXT:…]` is hidden up to its first unescaped "]", or up to the end of its line
 //   when it is cut off there ("\" escapes the next character, as in the grammar);
-// - `[POINT:…]` is hidden up to its first "]", or to the end of the reply.
+// - `[POINT:…]` is hidden up to its first "]" that doesn't close a NEXT tag inside it,
+//   or to the end of the reply;
+// - a hidden NEXT or POINT tag is replaced as `textReplacingRemovedTag(after:)` says,
+//   so the text on its two sides can't join into a new tag.
 struct DisplayableReplyTextFilter: Sendable {
-    private enum DirectiveTagKind: Sendable {
+    private enum HiddenTagKind: Sendable {
         case next
         case point
+        // A NEXT tag inside a POINT tag: when it ends, the POINT tag goes on.
+        case nextInsidePoint
     }
 
     private enum FilterState: Sendable {
@@ -27,8 +33,9 @@ struct DisplayableReplyTextFilter: Sendable {
         // Holding back a "[" and what followed it, while it is still a prefix of a tag opening.
         case holdingPossibleTagOpening(String)
         // Inside a NEXT or POINT tag, which is hidden. `lastCharactersSeen` is the end of
-        // the tag's text so far, just long enough to notice a `[JOB:` inside it.
-        case insideTag(DirectiveTagKind, lastCharactersSeen: String, isEscapingNextCharacter: Bool)
+        // the tag's text so far, just long enough to notice a `[JOB:` inside it, or a
+        // `[NEXT:` inside a POINT tag.
+        case insideTag(HiddenTagKind, lastCharactersSeen: String, isEscapingNextCharacter: Bool)
         // At or after a `[JOB:` tag: nothing more is shown.
         case insideJobDirective
     }
@@ -39,8 +46,12 @@ struct DisplayableReplyTextFilter: Sendable {
         AgentReplyStreamParser.nextTagOpening,
         AgentReplyStreamParser.pointTagOpening,
     ]
+    // Enough of a tag's text to recognise any tag opening that ends at its last character.
+    private static let lastCharactersSeenLength = tagOpenings.map(\.count).max() ?? 0
 
     private var filterState = FilterState.showingText
+    // The last character shown, across deltas, to decide what replaces a hidden tag.
+    private var lastShownCharacter: Character?
 
     // Returns the part of `textDelta` (plus anything held back before it) that can be
     // shown now.
@@ -53,7 +64,7 @@ struct DisplayableReplyTextFilter: Sendable {
                 if character == Self.tagOpeningStart {
                     filterState = .holdingPossibleTagOpening(String(character))
                 } else {
-                    displayableText.append(character)
+                    show(String(character), appendingTo: &displayableText)
                 }
 
             case .holdingPossibleTagOpening(let heldBackText):
@@ -62,41 +73,51 @@ struct DisplayableReplyTextFilter: Sendable {
                 if uppercasedPossibleTagOpening == AgentReplyStreamParser.jobTagOpening {
                     filterState = .insideJobDirective
                 } else if uppercasedPossibleTagOpening == AgentReplyStreamParser.nextTagOpening {
-                    filterState = .insideTag(.next, lastCharactersSeen: "", isEscapingNextCharacter: false)
+                    startHidingTag(.next, appendingTo: &displayableText)
                 } else if uppercasedPossibleTagOpening == AgentReplyStreamParser.pointTagOpening {
-                    filterState = .insideTag(.point, lastCharactersSeen: "", isEscapingNextCharacter: false)
+                    startHidingTag(.point, appendingTo: &displayableText)
                 } else if Self.tagOpenings.contains(where: { $0.hasPrefix(uppercasedPossibleTagOpening) }) {
                     filterState = .holdingPossibleTagOpening(possibleTagOpening)
                 } else {
                     // Not a tag after all: show the "[" and read what followed it again,
                     // since that may itself start a tag ("[[POINT:…").
-                    displayableText.append(Self.tagOpeningStart)
+                    show(String(Self.tagOpeningStart), appendingTo: &displayableText)
                     filterState = .showingText
                     charactersToRead = Array(possibleTagOpening.dropFirst())[...] + charactersToRead
                 }
 
-            case .insideTag(let directiveTagKind, let lastCharactersSeen, let isEscapingNextCharacter):
-                let updatedLastCharactersSeen = String((lastCharactersSeen + String(character)).suffix(AgentReplyStreamParser.jobTagOpening.count))
-                if updatedLastCharactersSeen.uppercased() == AgentReplyStreamParser.jobTagOpening {
+            case .insideTag(let hiddenTagKind, let lastCharactersSeen, let isEscapingNextCharacter):
+                let updatedLastCharactersSeen = String((lastCharactersSeen + String(character)).suffix(Self.lastCharactersSeenLength))
+                let uppercasedLastCharactersSeen = updatedLastCharactersSeen.uppercased()
+                if uppercasedLastCharactersSeen.hasSuffix(AgentReplyStreamParser.jobTagOpening) {
                     filterState = .insideJobDirective
                     continue
                 }
-                switch directiveTagKind {
+                switch hiddenTagKind {
                 case .next where character.isNewline:
                     // A NEXT tag must close on its own line, even after a "\"; the line
                     // break is outside it.
                     filterState = .showingText
-                    displayableText.append(character)
-                case .next where isEscapingNextCharacter:
-                    filterState = .insideTag(.next, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: false)
-                case .next where character == AgentReplyStreamParser.titleEscapeCharacter:
-                    filterState = .insideTag(.next, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: true)
-                case .next, .point:
-                    if character == AgentReplyStreamParser.tagClosing {
-                        filterState = .showingText
-                    } else {
-                        filterState = .insideTag(directiveTagKind, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: false)
-                    }
+                    show(String(character), appendingTo: &displayableText)
+                case .nextInsidePoint where character.isNewline:
+                    // The line break ends the NEXT tag but is still inside the POINT tag.
+                    filterState = .insideTag(.point, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: false)
+                case .next where isEscapingNextCharacter, .nextInsidePoint where isEscapingNextCharacter:
+                    filterState = .insideTag(hiddenTagKind, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: false)
+                case .next where character == AgentReplyStreamParser.titleEscapeCharacter,
+                     .nextInsidePoint where character == AgentReplyStreamParser.titleEscapeCharacter:
+                    filterState = .insideTag(hiddenTagKind, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: true)
+                case .next where character == AgentReplyStreamParser.tagClosing:
+                    filterState = .showingText
+                case .nextInsidePoint where character == AgentReplyStreamParser.tagClosing:
+                    filterState = .insideTag(.point, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: false)
+                case .point where character == AgentReplyStreamParser.tagClosing:
+                    filterState = .showingText
+                case .point where uppercasedLastCharactersSeen.hasSuffix(AgentReplyStreamParser.nextTagOpening):
+                    // Its "]" doesn't end the POINT tag, as at the end of the reply.
+                    filterState = .insideTag(.nextInsidePoint, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: false)
+                case .next, .nextInsidePoint, .point:
+                    filterState = .insideTag(hiddenTagKind, lastCharactersSeen: updatedLastCharactersSeen, isEscapingNextCharacter: false)
                 }
 
             case .insideJobDirective:
@@ -114,5 +135,15 @@ struct DisplayableReplyTextFilter: Sendable {
             return heldBackText
         }
         return ""
+    }
+
+    private mutating func startHidingTag(_ hiddenTagKind: HiddenTagKind, appendingTo displayableText: inout String) {
+        show(AgentReplyStreamParser.textReplacingRemovedTag(after: lastShownCharacter), appendingTo: &displayableText)
+        filterState = .insideTag(hiddenTagKind, lastCharactersSeen: "", isEscapingNextCharacter: false)
+    }
+
+    private mutating func show(_ shownText: String, appendingTo displayableText: inout String) {
+        displayableText += shownText
+        lastShownCharacter = shownText.last ?? lastShownCharacter
     }
 }

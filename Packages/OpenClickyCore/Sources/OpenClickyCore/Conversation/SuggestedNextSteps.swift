@@ -23,32 +23,6 @@ public enum SuggestedNextSteps {
     // the text it sends.
     private static let formatCharactersKeptInSuggestions: Set<Unicode.Scalar> = ["\u{200C}", "\u{200D}"]
 
-    // Removes every `[NEXT:…]` tag from `text` and returns what is left, plus the items
-    // of the first tag that closes on its own line (nil if none does). A tag that the
-    // end of its line or of `text` cuts off is removed up to there, so it is never spoken
-    // or shown, and gives no suggestions.
-    static func removingNextTags(from text: Substring) -> (textWithoutNextTags: String, writtenItems: [String]?) {
-        var textWithoutNextTags = ""
-        var writtenItems: [String]?
-        var remainingText = text
-        while let nextTagRange = remainingText.range(of: AgentReplyStreamParser.nextTagOpening, options: .caseInsensitive) {
-            textWithoutNextTags += remainingText[..<nextTagRange.lowerBound]
-            let textAfterTagOpening = remainingText[nextTagRange.upperBound...]
-            if let escapedTagBody = AgentReplyStreamParser.readEscapedTagBody(from: textAfterTagOpening, fieldSeparator: itemSeparator) {
-                if writtenItems == nil {
-                    writtenItems = escapedTagBody.fields
-                }
-                remainingText = textAfterTagOpening[textAfterTagOpening.index(after: escapedTagBody.tagClosingIndex)...]
-            } else {
-                // Cut off: drop it up to the line break, which stays (it is outside the tag).
-                let lineEndIndex = textAfterTagOpening.firstIndex(where: \.isNewline) ?? textAfterTagOpening.endIndex
-                remainingText = textAfterTagOpening[lineEndIndex...]
-            }
-        }
-        textWithoutNextTags += remainingText
-        return (textWithoutNextTags, writtenItems)
-    }
-
     // The items as they are shown and sent: directive tags removed; line breaks, control
     // characters and runs of whitespace turned into single spaces; format characters
     // removed (see `formatCharactersKeptInSuggestions`); trimmed. Empty items, items

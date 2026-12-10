@@ -22,11 +22,16 @@ struct AgentReplySuggestionsAndDisplayTests {
             displayedText += streamUpdate.displayableTextDelta
         }
         let ending = replyParser.finishStream()
-        return ParsedReply(
+        let parsedReply = ParsedReply(
             spokenSentences: spokenSentences + ending.remainingSentences,
             displayedText: displayedText + ending.displayableRemainder,
             ending: ending
         )
+        // The streaming display filter and the end-of-reply reading keep separate copies
+        // of the tag grammar (the filter must work a character at a time), so every
+        // reply and split checks they agree on the answer.
+        #expect(parsedReply.displayedText == AgentReplyStreamParser.answerText(ofReplyText: deltas.joined()[...]), "\(deltas)")
+        return parsedReply
     }
 
     // The reply cut into deltas of every size from 1 to 7 characters, so tags arrive
@@ -151,8 +156,9 @@ struct AgentReplySuggestionsAndDisplayTests {
         #expect(displayedBeforeTheEnd == "first line\nsecond [Cmd] line\n")
         #expect(replyParser.finishStream().displayableRemainder == "")
 
-        // "[[POINT:" shows the first "[" and still hides the tag.
-        #expect(parse(["look [[POINT:1,2:x] here"]).displayedText == "look [ here")
+        // "[[POINT:" shows the first "[" and still hides the tag, which a space replaces
+        // because "[" comes before it.
+        #expect(parse(["look [[POINT:1,2:x] here"]).displayedText == "look [  here")
 
         // An opening cut off by the end of the reply is plain text, shown and spoken.
         let cutOffOpening = parse(["see [P"])
@@ -160,7 +166,43 @@ struct AgentReplySuggestionsAndDisplayTests {
         #expect(cutOffOpening.spokenSentences == ["see", "[P"])
     }
 
-    // Remembered answers go through the one stripper, so old suggestions never reach a
+    // Taking a tag out must never join the text on its two sides into a live tag: a
+    // space takes its place when the character before it isn't whitespace.
+    @Test func removingATagNeverJoinsItsNeighboursIntoATag() {
+        // The tag taken out is real, so a NEXT tag still gives its suggestions.
+        let replies: [(reply: String, expectedDisplayedText: String, expectedSuggestions: [String])] = [
+            ("Hi. [PO[NEXT:x]INT:3,4]", "Hi. [PO INT:3,4]", ["x"]),
+            ("Hi. [JO[NEXT:x]B:start:T] brief", "Hi. [JO B:start:T] brief", ["x"]),
+            ("Hi. [NE[POINT:1,2]XT:a|b]", "Hi. [NE XT:a|b]", []),
+        ]
+        for (reply, expectedDisplayedText, expectedSuggestions) in replies {
+            for deltas in everyChunking(of: reply) {
+                let parsedReply = parse(deltas)
+                let spokenText = parsedReply.spokenSentences.joined(separator: " ")
+                for tagOpening in [AgentReplyStreamParser.jobTagOpening, AgentReplyStreamParser.nextTagOpening, AgentReplyStreamParser.pointTagOpening] {
+                    #expect(spokenText.range(of: tagOpening, options: .caseInsensitive) == nil, "\(deltas)")
+                    #expect(parsedReply.displayedText.range(of: tagOpening, options: .caseInsensitive) == nil, "\(deltas)")
+                }
+                #expect(parsedReply.displayedText == expectedDisplayedText, "\(deltas)")
+                #expect(parsedReply.ending.pointTarget == nil, "\(deltas)")
+                #expect(parsedReply.ending.jobDirective == nil, "\(deltas)")
+                #expect(parsedReply.ending.suggestedNextSteps == expectedSuggestions, "\(deltas)")
+            }
+        }
+    }
+
+    // A NEXT tag inside a POINT tag doesn't end it: the whole POINT tag is hidden, as at
+    // the end of the reply, and the NEXT tag still gives the suggestions.
+    @Test func aNextTagInsideAPointTagIsHiddenWithIt() {
+        for deltas in everyChunking(of: "Hi. [POINT:5,6:[NEXT:a]b|c] ok") {
+            let parsedReply = parse(deltas)
+            #expect(parsedReply.displayedText == "Hi.  ok", "\(deltas)")
+            #expect(parsedReply.spokenSentences == ["Hi.", "ok"], "\(deltas)")
+            #expect(parsedReply.ending.suggestedNextSteps == ["a"], "\(deltas)")
+        }
+    }
+
+    // Remembered answers go through the one stripper for quoted text, so old suggestions never reach a
     // replacement session's prompt, escaped brackets included.
     @Test func rememberedAnswersLoseTheirSuggestions() {
         #expect(JobRecallBlock.removingDirectiveTags(from: #"a [NEXT:x\]y|z] b [next:cut off"#) == "a  b ")
