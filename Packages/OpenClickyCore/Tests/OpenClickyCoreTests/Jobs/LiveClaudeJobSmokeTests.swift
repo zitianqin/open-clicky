@@ -48,7 +48,7 @@ struct LiveClaudeJobSmokeTests {
                 store: store,
                 jobID: jobID,
                 workspace: workspace,
-                configuration: .init(executableURL: executableURL, resolvedEnvironment: environment)
+                configuration: .init(executableURL: executableURL, resolvedEnvironment: environment, connectorLookup: FakeConnectorLookup(), connectorSecretReader: FakeConnectorSecretReader())
             )
         }
 

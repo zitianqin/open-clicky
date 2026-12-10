@@ -598,3 +598,65 @@ fresh limit.
 - The fixture run created one session file under `~/.claude/projects/<slug of the scratch job folder>/`; it was deleted.
   The R1 and R2 spikes ran earlier in the scratch folder; their session files are not covered here.
 - The same-cap resume measurement (§29) created one session file under its own scratch slug; it was deleted.
+
+## 30. A connector job with the shipped launch (S3) — measured
+One haiku turn, `claude` 2.1.341, launched through `AgentProcess` with the configuration on fd 3 from a socket pair
+(`ExtraInput`), the argv and environment from `ClaudeJobLaunchArguments` for an askEachTime job with one connector:
+`-p --input-format stream-json --output-format stream-json --verbose --restricted --strict-mcp-config
+--disable-slash-commands --tools Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,TaskCreate,TaskUpdate,TaskList
+--permission-mode acceptEdits --permission-prompt-tool stdio --json-schema … --append-system-prompt … --mcp-config
+/dev/fd/3 --disallowedTools ListMcpResourcesTool,ReadMcpResourceTool --session-id <id> --model haiku` (no `--safe-mode`);
+environment PATH, HOME, USER, LANG, TMPDIR and `MCP_TIMEOUT=5000`. The job folder was
+`…/OpenClicky Jöbs/Canary list-<shortID>`, so its name holds a space and a non-ASCII letter. Fixture:
+`claude-mcp-connector-job-shipped-argv.transcript` (scrubbed: zero UUIDs, `*_fixture_N` ids, timestamps, utilization 0,
+`fixture_reason`, the scratch prefix replaced with `/private/tmp/openclicky-fixture`; the server name is kept).
+- **Init:** `mcp_servers` exactly `[{"name":"openclicky-canary-<shortID>","status":"connected","source":"dynamic"}]`;
+  tools the askEachTime set plus the server's four `mcp__openclicky-canary-<shortID>__…` tools, no resource tools; every
+  plugin `builtin`. The connector init check and the lockdown check both pass.
+- **Approval:** the one `list_items` call asked (`can_use_tool` with an `mcp_server` field naming the server); allowed
+  once, it returned two items and the turn ended with the final message.
+- **Server environment:** the canary saw its own `env` (the secret included), the job's environment, and variables the
+  CLI adds (`CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_PROJECT_DIR`, and SDK paths such as `CPATH` and `SDKROOT`). It ran in
+  the CLI's process group (pgid ≠ its pid), so the group sweep after each turn reaches it.
+- **Server stderr is kept, secret included:** the canary printed its token to stderr; the CLI saved it in
+  `~/Library/Caches/claude-cli-nodejs/<cache folder>/mcp-logs-openclicky-canary-<shortID>/<time>.jsonl`. That is why each
+  connector turn ends by deleting the job's `mcp-logs-openclicky-*`. The session file under `~/.claude/projects/` didn't
+  hold it.
+- **Cache folder name:** made from the CLI's `getcwd()` bytes, each UTF-16 unit that isn't an ASCII letter or digit
+  becoming `-`: the folder was created through Foundation, which writes decomposed names, so `ö` became `o-`
+  (`…-OpenClicky-Jo-bs-Canary-list-…`), and the path kept `/private/tmp` where Foundation's `resolvingSymlinksInPath`
+  gives `/tmp`. The session's cleanup therefore names the folder from `realpath(3)`, not from Foundation. The session
+  folder under `~/.claude/projects/` is named differently (`…-OpenClicky-J-bs-…`, one `-` for `ö`), so the two can't
+  share a helper. Paths longer than the CLI's limit for these names were not measured.
+
+## Safety notes from the S3 recording
+- The run's session file under `~/.claude/projects/<slug>/`, its `session-env` and `file-history` entries, and its MCP
+  log cache folder were deleted. The canary's log (an environment dump) stayed in the scratch folder, outside the repo.
+
+## 31. User settings in a connector job (no `--safe-mode`) — measured
+Claude Code 2.1.341, three haiku turns, each the shipped connector-job argv (§30) with the canary attached and every
+`can_use_tool` allowed, asked to call `list_items` once and fetch `https://example.com` once. `HOME` was a scratch
+folder (the real `~/.claude` untouched) whose `Library/Keychains` linked to the user's, so the CLI signed in as usual;
+the CLI wrote its sessions and caches under that scratch home, which was deleted afterwards. No fixture kept.
+- **Allow rule:** scratch `~/.claude/settings.json` `{"permissions":{"allow":["WebFetch","mcp__<server>"]}}`. Both
+  calls still asked (`can_use_tool` for the MCP tool and for WebFetch). Not honoured.
+- **Deny rule (positive control):** `{"permissions":{"allow":["mcp__<server>"],"deny":["WebFetch"]}}`. WebFetch still
+  asked and `permission_denials` was empty: the deny didn't apply either, so the file wasn't read at all (not "allow
+  ignored, deny kept").
+- **Env marker:** the same file plus `"env":{"OPENCLICKY_G_USER_SETTINGS":"loaded"}`. The canary's environment didn't
+  have it.
+- **Why:** `--restricted` "ignores user, project and local settings files (managed settings and --settings still
+  apply)" (`claude --help`, 2.1.341), and connector jobs keep `--restricted`. So dropping `--safe-mode` doesn't let a
+  user's `permissions.allow` pre-approve a connector or web call, and no `--setting-sources` flag is added (it would
+  repeat what `--restricted` already does). Managed settings still apply, as for every job.
+- **Positive control (one more haiku turn):** the same scratch HOME and a settings.json with
+  `{"permissions":{"allow":["WebFetch","mcp__<server>"]},"env":{"OPENCLICKY_G_USER_SETTINGS":"loaded"}}`, and the
+  connector-job argv with only `--restricted` taken out. No `can_use_tool` at all: both the connector's `list_items` and
+  WebFetch ran unasked, and the canary's environment had the marker. So the file was read and honoured once
+  `--restricted` was gone, and it is `--restricted` that keeps it out of every connector job. Fixture (scrubbed like
+  §30): `claude-mcp-connector-job-user-settings-without-restricted.transcript`.
+- **fd 3 isn't passed on to servers:** in the same turn the connector was `/bin/sh -c 'ls -l /dev/fd > …; exec python3
+  canary_mcp.py stdio'`. The server's only socket was fd 0 (its stdio); fd 3 was the directory `ls` itself opened to
+  list `/dev/fd`, not the configuration socket. So the CLI doesn't hand its fd 3 to the servers it starts, and nothing
+  needs setting on its side; by then OpenClicky has also shut its end's writing down, so the socket would read as
+  end-of-file anyway.

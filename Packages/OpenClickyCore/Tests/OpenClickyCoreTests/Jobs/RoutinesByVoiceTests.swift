@@ -248,7 +248,7 @@ struct RoutinesByVoiceTests {
 
     private func handle(_ parsedDirective: Result<JobDirective, JobDirectiveRejection>, on jobCenter: JobCenter, userWords: String = "every weekday at eight summarise the news") async -> JobDirectiveOutcome {
         // The chat's own level is "ask each time": a routine from chat must not take it.
-        await jobCenter.handle(parsedDirective, chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [], userWords: userWords)
+        await jobCenter.handle(parsedDirective, chatAgentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, skillsForNewJob: [], connectorsForNewJob: [], userWords: userWords)
     }
 
     // Whatever the chat's settings, a chat routine is saved awaiting Turn on with no web,

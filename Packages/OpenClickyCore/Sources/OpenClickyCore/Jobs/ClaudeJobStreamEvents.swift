@@ -84,9 +84,15 @@ struct ClaudeJobSystemInitialization: Sendable, Equatable, Decodable {
         let path: String
     }
 
-    // An MCP server the session connected to, or tried to.
+    // An MCP server the session connected to, or tried to. Status "connected" when it
+    // started, "failed" when it didn't answer in time or exited (FINDINGS M2 §15, §22);
+    // optional so that a plain job's empty list never depends on it, and a connector job
+    // treats a missing status as not connected.
     struct MCPServer: Sendable, Equatable, Decodable {
+        static let connectedStatus = "connected"
+
         let name: String
+        let status: String?
     }
 
     // The folder the CLI runs in, as it resolved it (`/private/tmp/…` for `/tmp/…`).
@@ -209,22 +215,25 @@ struct ClaudeJobCanUseToolRequest: Sendable, Equatable {
     // The CLI's one-line summary, for example "output/a.txt" for a Write.
     let description: String?
     let input: JobJSONValue
+    let decisionReasonType: String?
 
-    // The card's request; its target is read from the input (`JobApprovalTarget.ofClaudeToolCall`).
-    var approvalRequest: JobApprovalRequest {
+    // The card's request; its target is read from the input, or for a connector's tool
+    // from the job's connectors (`JobApprovalTarget.ofClaudeToolCall`).
+    func approvalRequest(turnConnectors: [JobTurnConnector]) -> JobApprovalRequest {
         JobApprovalRequest(
             requestID: requestID,
             toolName: toolName,
             displayName: displayName ?? toolName,
             inputSummary: description ?? "",
             toolInput: input,
-            target: .ofClaudeToolCall(toolName: toolName, toolInput: input)
+            target: .ofClaudeToolCall(toolName: toolName, toolInput: input, turnConnectors: turnConnectors),
+            decisionReasonType: decisionReasonType
         )
     }
 
     // The request as a refused action, for a request denied without asking.
-    var refusedAction: JobRefusedAction {
-        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: input))
+    func refusedAction(turnConnectors: [JobTurnConnector]) -> JobRefusedAction {
+        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: input, turnConnectors: turnConnectors))
     }
 }
 
@@ -234,7 +243,13 @@ extension JobApprovalTarget {
     // carry data out), `file_path` for the file tools, `path` for Glob and Grep (refused
     // without asking when outside the job folder, FINDINGS §10), `command` for a shell
     // tool (none is enabled for jobs, but a request for one must still show the command).
-    static func ofClaudeToolCall(toolName: String, toolInput: JobJSONValue) -> JobApprovalTarget {
+    // A connector's tool shows the connector's current name and the tool; its input is shown raw.
+    static func ofClaudeToolCall(toolName: String, toolInput: JobJSONValue, turnConnectors: [JobTurnConnector]) -> JobApprovalTarget {
+        // The tool is matched by the server name the record fixes, and named on the card by
+        // the connector's name in Settings now, which is what the user knows it by.
+        if let turnConnector = turnConnectors.first(where: { toolName.hasPrefix($0.attachment.toolNamePrefix) }) {
+            return .connectorTool(connectorName: turnConnector.definition.displayName, toolName: String(toolName.dropFirst(turnConnector.attachment.toolNamePrefix.count)))
+        }
         if ClaudeJobToolName(rawValue: toolName) == .webFetch, let url = toolInput[field: "url"]?.asString {
             return .url(url)
         }
@@ -257,8 +272,8 @@ struct JobRefusedToolUse: Sendable, Hashable, Decodable {
     let toolName: String
     let toolInput: JobJSONValue
 
-    var refusedAction: JobRefusedAction {
-        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: toolInput))
+    func refusedAction(turnConnectors: [JobTurnConnector]) -> JobRefusedAction {
+        JobRefusedAction(toolName: toolName, target: .ofClaudeToolCall(toolName: toolName, toolInput: toolInput, turnConnectors: turnConnectors))
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -363,6 +378,7 @@ extension ClaudeJobStreamEvent: Decodable {
         case displayName = "display_name"
         case description
         case input
+        case decisionReasonType = "decision_reason_type"
     }
 
     // A `user` message's content: an array of blocks, or plain text for a prompt echo.
@@ -438,7 +454,8 @@ extension ClaudeJobStreamEvent: Decodable {
                     toolName: try requestContainer.decode(String.self, forKey: .toolName),
                     displayName: try requestContainer.decodeIfPresent(String.self, forKey: .displayName),
                     description: try requestContainer.decodeIfPresent(String.self, forKey: .description),
-                    input: try requestContainer.decode(JobJSONValue.self, forKey: .input)
+                    input: try requestContainer.decode(JobJSONValue.self, forKey: .input),
+                    decisionReasonType: try requestContainer.decodeIfPresent(String.self, forKey: .decisionReasonType)
                 )))
             } else {
                 self = .controlRequest(.unsupported(requestID: requestID, subtype: subtype))

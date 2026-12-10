@@ -44,6 +44,23 @@ enum ChildProcessSpawnError: Error, Sendable, Equatable, CustomStringConvertible
     }
 }
 
+// A descriptor of the parent's that the child gets as `childFileDescriptor` (beyond the
+// three standard ones, which `POSIX_SPAWN_CLOEXEC_DEFAULT` would otherwise be all it gets).
+struct ChildInheritedFileDescriptor: Sendable, Equatable {
+    let parentFileDescriptor: Int32
+    let childFileDescriptor: Int32
+}
+
+// What happens to the rest of the child's process group when the child exits.
+enum ChildProcessGroupEnding: Sendable, Equatable {
+    // Nothing: the group's other members are left alone.
+    case leaveOtherMembers
+    // Before the child is reaped, any other process still in its group gets SIGTERM, then
+    // SIGKILL after `gracePeriod` if one is left. While the child is an unreaped zombie its
+    // pid, and so its group id, can't be reused, so the signal reaches only that group.
+    case endOtherMembersBeforeReaping(gracePeriod: Duration)
+}
+
 // Where the child's standard input comes from.
 enum ChildStandardInputSource: Sendable {
     // A pipe the parent writes to. Closing it is how agent CLIs are told to exit.
@@ -69,11 +86,15 @@ final class SpawnedChildProcess: Sendable {
 
     private struct ReapState {
         var exitStatus: ChildProcessExitStatus?
+        // Set once the exit has been seen and the group is being ended, so the exit event
+        // and the registration check can't both start it.
+        var isEndingProcessGroup = false
         var exitStatusWaiters: [CheckedContinuation<ChildProcessExitStatus, Never>] = []
         var exitEventSource: (any DispatchSourceProcess)?
     }
 
     private let reapState = OSAllocatedUnfairLock(initialState: ReapState())
+    private let processGroupEnding: ChildProcessGroupEnding
 
     // One serial queue for every child's exit source; the handlers only reap (waiting
     // out the brief gap after an exit event) and resume continuations, so they never
@@ -86,9 +107,11 @@ final class SpawnedChildProcess: Sendable {
         processIdentifier: pid_t,
         standardInputWriter: FileHandle?,
         standardOutputReader: FileHandle,
-        standardErrorReader: FileHandle
+        standardErrorReader: FileHandle,
+        processGroupEnding: ChildProcessGroupEnding
     ) {
         self.processIdentifier = processIdentifier
+        self.processGroupEnding = processGroupEnding
         self.standardInputWriter = standardInputWriter
         self.standardOutputReader = standardOutputReader
         self.standardErrorReader = standardErrorReader
@@ -99,7 +122,9 @@ final class SpawnedChildProcess: Sendable {
         arguments: [String],
         environment: [String: String],
         workingDirectoryURL: URL?,
-        standardInputSource: ChildStandardInputSource
+        standardInputSource: ChildStandardInputSource,
+        inheritedFileDescriptors: [ChildInheritedFileDescriptor] = [],
+        processGroupEnding: ChildProcessGroupEnding = .leaveOtherMembers
     ) throws -> SpawnedChildProcess {
         let standardOutputPipe = try makePipe()
         let standardErrorPipe = try makePipe()
@@ -122,6 +147,11 @@ final class SpawnedChildProcess: Sendable {
         }
         posix_spawn_file_actions_adddup2(&fileActions, standardOutputPipe.writeEnd, STDOUT_FILENO)
         posix_spawn_file_actions_adddup2(&fileActions, standardErrorPipe.writeEnd, STDERR_FILENO)
+        // `dup2` in the file actions also clears close-on-exec on the child's copy, so the
+        // descriptor survives CLOEXEC_DEFAULT below.
+        for inheritedFileDescriptor in inheritedFileDescriptors {
+            posix_spawn_file_actions_adddup2(&fileActions, inheritedFileDescriptor.parentFileDescriptor, inheritedFileDescriptor.childFileDescriptor)
+        }
         if let workingDirectoryURL {
             posix_spawn_file_actions_addchdir_np(&fileActions, workingDirectoryURL.path)
         }
@@ -130,7 +160,7 @@ final class SpawnedChildProcess: Sendable {
         posix_spawnattr_init(&spawnAttributes)
         defer { posix_spawnattr_destroy(&spawnAttributes) }
 
-        // CLOEXEC_DEFAULT: the child inherits only the three descriptors set up above.
+        // CLOEXEC_DEFAULT: the child inherits only the descriptors set up above.
         // SETSIGDEF + SETSIGMASK: undo our `SIGPIPE` ignore (and any other inherited
         // disposition or mask) so the child starts with default signal handling.
         // SETPGROUP with group 0: the child leads a new process group.
@@ -174,7 +204,8 @@ final class SpawnedChildProcess: Sendable {
             processIdentifier: processIdentifier,
             standardInputWriter: standardInputPipe.map { FileHandle(fileDescriptor: $0.writeEnd, closeOnDealloc: true) },
             standardOutputReader: FileHandle(fileDescriptor: standardOutputPipe.readEnd, closeOnDealloc: true),
-            standardErrorReader: FileHandle(fileDescriptor: standardErrorPipe.readEnd, closeOnDealloc: true)
+            standardErrorReader: FileHandle(fileDescriptor: standardErrorPipe.readEnd, closeOnDealloc: true),
+            processGroupEnding: processGroupEnding
         )
         spawnedChildProcess.startMonitoringForExit()
         return spawnedChildProcess
@@ -222,7 +253,7 @@ final class SpawnedChildProcess: Sendable {
         // A child that exits before the source is registered with the kernel never
         // delivers an exit event, so check once registration is complete.
         exitEventSource.setRegistrationHandler { [weak self] in
-            self?.reapIfExited()
+            self?.reapIfAlreadyExited()
         }
         reapState.withLock { $0.exitEventSource = exitEventSource }
         exitEventSource.activate()
@@ -246,7 +277,136 @@ final class SpawnedChildProcess: Sendable {
                 break
             }
         }
-        reapIfExited()
+        endProcessGroupThenReap()
+    }
+
+    private func reapIfAlreadyExited() {
+        var exitInformation = siginfo_t()
+        // WNOWAIT: only looks, so the child stays unreaped (and its pid reserved) while its
+        // group is ended. A child still running reports pid 0.
+        guard waitid(P_PID, id_t(processIdentifier), &exitInformation, WEXITED | WNOHANG | WNOWAIT) == 0,
+              exitInformation.si_pid == processIdentifier
+        else { return }
+        endProcessGroupThenReap()
+    }
+
+    // With `endOtherMembersBeforeReaping`, ends what the child left in its group (a CLI's
+    // MCP server started through a wrapper outlives a normal exit, FINDINGS M2 §21), then
+    // reaps. Only called once the child has exited and before it is reaped.
+    private func endProcessGroupThenReap() {
+        guard case .endOtherMembersBeforeReaping(let gracePeriod) = processGroupEnding else {
+            reapIfExited()
+            return
+        }
+        let isFirstToEndGroup = reapState.withLock { state -> Bool in
+            guard state.exitStatus == nil, !state.isEndingProcessGroup else { return false }
+            state.isEndingProcessGroup = true
+            return true
+        }
+        guard isFirstToEndGroup else { return }
+        let remainingMembers = otherLiveProcessGroupMembers()
+        guard !remainingMembers.isEmpty else {
+            reapIfExited()
+            return
+        }
+        Self.logger.notice("Child \(self.processIdentifier) exited leaving processes in its group; ending them")
+        kill(-processIdentifier, SIGTERM)
+        // Waits for the members' own exits (kqueue, through dispatch process sources), so
+        // a group that obeys SIGTERM is reaped as soon as it has gone, and only one that
+        // outlives the grace period waits it out before SIGKILL.
+        let groupEnding = ProcessGroupEndingRound()
+        Self.exitMonitoringQueue.asyncAfter(deadline: .now() + Self.dispatchInterval(of: gracePeriod)) { [self] in
+            guard groupEnding.finish() else { return }
+            if !otherLiveProcessGroupMembers().isEmpty {
+                Self.logger.error("Processes in child \(self.processIdentifier)'s group outlived SIGTERM; killing them")
+                kill(-processIdentifier, SIGKILL)
+            }
+            reapIfExited()
+        }
+        Self.exitMonitoringQueue.async { [self] in
+            watchUntilGroupHasGone(remainingMembers, in: groupEnding)
+        }
+    }
+
+    // One group ending, touched only on `exitMonitoringQueue`: the exit watches still
+    // armed, and whether the ending has finished (every member gone, or the grace
+    // period over), so only the first of the two reaps.
+    private final class ProcessGroupEndingRound: @unchecked Sendable {
+        private var isFinished = false
+        var exitWatches: [DispatchSourceProcess] = []
+
+        // True for the one caller that finishes the ending.
+        func finish() -> Bool {
+            guard !isFinished else { return false }
+            isFinished = true
+            exitWatches.forEach { $0.cancel() }
+            exitWatches = []
+            return true
+        }
+
+        var hasFinished: Bool { isFinished }
+    }
+
+    // Arms an exit watch on each member; when the last has fired, looks again (a member
+    // may have started another before it went) and finishes once nobody is left.
+    private func watchUntilGroupHasGone(_ members: [pid_t], in groupEnding: ProcessGroupEndingRound) {
+        guard !groupEnding.hasFinished else { return }
+        var unexitedMemberCount = members.count
+        let memberExited = { [self] in
+            unexitedMemberCount -= 1
+            guard unexitedMemberCount == 0, !groupEnding.hasFinished else { return }
+            let remainingMembers = otherLiveProcessGroupMembers()
+            if remainingMembers.isEmpty {
+                if groupEnding.finish() {
+                    reapIfExited()
+                }
+            } else {
+                watchUntilGroupHasGone(remainingMembers, in: groupEnding)
+            }
+        }
+        for member in members {
+            let exitWatch = DispatchSource.makeProcessSource(identifier: member, eventMask: .exit, queue: Self.exitMonitoringQueue)
+            var hasReportedExit = false
+            let reportExitOnce = {
+                guard !hasReportedExit else { return }
+                hasReportedExit = true
+                exitWatch.cancel()
+                memberExited()
+            }
+            exitWatch.setEventHandler(handler: reportExitOnce)
+            // A member that went before the watch was armed never fires it.
+            exitWatch.setRegistrationHandler {
+                if SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: member) == nil {
+                    reportExitOnce()
+                }
+            }
+            groupEnding.exitWatches.append(exitWatch)
+            exitWatch.resume()
+        }
+    }
+
+    private static func dispatchInterval(of duration: Duration) -> DispatchTimeInterval {
+        let durationComponents = duration.components
+        return .nanoseconds(Int(durationComponents.seconds * 1_000_000_000 + durationComponents.attoseconds / 1_000_000_000))
+    }
+
+    // The processes other than the (zombie) child still in its group, zombies left out.
+    private func otherLiveProcessGroupMembers() -> [pid_t] {
+        let processGroupID = processIdentifier
+        let listedByteCount = proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(processGroupID), nil, 0)
+        guard listedByteCount > 0 else { return [] }
+        // Room for a few processes joining between the two calls.
+        let roomForLateJoiners = 16
+        var memberProcessIdentifiers = [pid_t](repeating: 0, count: Int(listedByteCount) / MemoryLayout<pid_t>.stride + roomForLateJoiners)
+        let filledByteCount = memberProcessIdentifiers.withUnsafeMutableBytes { buffer in
+            proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(processGroupID), buffer.baseAddress, Int32(buffer.count))
+        }
+        guard filledByteCount > 0 else { return [] }
+        return memberProcessIdentifiers.prefix(Int(filledByteCount) / MemoryLayout<pid_t>.stride).filter { memberProcessIdentifier in
+            memberProcessIdentifier > 0
+                && memberProcessIdentifier != processIdentifier
+                && SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: memberProcessIdentifier) != nil
+        }
     }
 
     private func reapIfExited() {

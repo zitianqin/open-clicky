@@ -40,7 +40,7 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(firstSessionID != secondSessionID)
         #expect(firstSessionID == firstSessionID.lowercased())
 
-        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: firstSessionChoice)
+        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: firstSessionChoice, turnConnectors: [])
         #expect(value(of: "--session-id", in: arguments) == firstSessionID)
         #expect(!arguments.contains("--resume"))
         #expect(value(of: "--model", in: arguments) == "haiku")
@@ -49,7 +49,7 @@ struct ClaudeJobLaunchArgumentsTests {
     @Test func establishedSessionIsResumedWithTheSchemaAgain() {
         let sessionChoice = ClaudeJobSessionChoice.forNextTurn(of: establishedJobRecord)
         #expect(sessionChoice == .resumeEstablishedSession(sessionID: establishedClaudeSessionID))
-        let arguments = ClaudeJobLaunchArguments.arguments(for: establishedJobRecord, sessionChoice: sessionChoice)
+        let arguments = ClaudeJobLaunchArguments.arguments(for: establishedJobRecord, sessionChoice: sessionChoice, turnConnectors: [])
         #expect(value(of: "--resume", in: arguments) == establishedClaudeSessionID)
         #expect(!arguments.contains("--session-id"))
         #expect(value(of: "--json-schema", in: arguments) == ClaudeJobLaunchArguments.finalMessageSchemaJSON)
@@ -58,7 +58,7 @@ struct ClaudeJobLaunchArgumentsTests {
     // The measured lockdown: restricted file tools, named tools only (never `default`,
     // never Bash), in-folder edits allowed, approvals over stdio.
     @Test func lockdownFlagsAreTheMeasuredOnes() {
-        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"))
+        let arguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"), turnConnectors: [])
         #expect(Array(arguments.prefix(ClaudeLockdownArguments.arguments.count)) == ClaudeLockdownArguments.arguments)
         #expect(value(of: "--tools", in: arguments) == "Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,TaskCreate,TaskUpdate,TaskList")
         #expect(value(of: "--permission-mode", in: arguments) == "acceptEdits")
@@ -80,8 +80,8 @@ struct ClaudeJobLaunchArgumentsTests {
                 JobAttachedSkill(name: "meeting-action-items", description: "Turn meeting notes into cited decisions, owners, tickets."),
             ]
         )
-        let newSessionInstructions = value(of: "--append-system-prompt", in: ClaudeJobLaunchArguments.arguments(for: jobRecordWithSkills, sessionChoice: .startNewSession(sessionID: "s")))
-        let resumedInstructions = value(of: "--append-system-prompt", in: ClaudeJobLaunchArguments.arguments(for: jobRecordWithSkills, sessionChoice: .resumeEstablishedSession(sessionID: "s")))
+        let newSessionInstructions = value(of: "--append-system-prompt", in: ClaudeJobLaunchArguments.arguments(for: jobRecordWithSkills, sessionChoice: .startNewSession(sessionID: "s"), turnConnectors: []))
+        let resumedInstructions = value(of: "--append-system-prompt", in: ClaudeJobLaunchArguments.arguments(for: jobRecordWithSkills, sessionChoice: .resumeEstablishedSession(sessionID: "s"), turnConnectors: []))
         #expect(newSessionInstructions == resumedInstructions)
         #expect(newSessionInstructions == [
             ClaudeJobLaunchArguments.baseJobInstructions,
@@ -100,7 +100,7 @@ struct ClaudeJobLaunchArgumentsTests {
 
     @Test func emptyModelLeavesTheChoiceToTheCLI() {
         let defaultModelRecord = JobRecord(id: jobRecord.id, title: "t", brief: "b", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: .now)
-        #expect(!ClaudeJobLaunchArguments.arguments(for: defaultModelRecord, sessionChoice: .startNewSession(sessionID: "s")).contains("--model"))
+        #expect(!ClaudeJobLaunchArguments.arguments(for: defaultModelRecord, sessionChoice: .startNewSession(sessionID: "s"), turnConnectors: []).contains("--model"))
     }
 
     // A follow-up in a new session carries the brief, since that conversation never saw it.
@@ -121,7 +121,8 @@ struct ClaudeJobLaunchArgumentsTests {
         let workspace = JobWorkspace(folderURL: URL(fileURLWithPath: "/tmp/agent/trip-abcdefgh", isDirectory: true))
         let jobEnvironment = try ClaudeJobLaunchArguments.environment(
             inheritingFrom: ["PATH": "/usr/bin", "HOME": "/Users/someone", "USER": "someone", "LANG": "en_AU.UTF-8", "GITHUB_TOKEN": "secret", "TMPDIR": "/var/folders/x"],
-            workspace: workspace
+            workspace: workspace,
+            hasConnectors: false
         )
         #expect(jobEnvironment == ["PATH": "/usr/bin", "HOME": "/Users/someone", "USER": "someone", "LANG": "en_AU.UTF-8", "TMPDIR": workspace.temporaryFolderURL.path])
     }
@@ -129,7 +130,7 @@ struct ClaudeJobLaunchArgumentsTests {
     // Measured: without USER the CLI reports "Not logged in".
     @Test func missingUserFailsBeforeSpawning() {
         #expect(throws: ClaudeJobLaunchError.missingEnvironmentVariable(name: "USER")) {
-            try ClaudeJobLaunchArguments.environment(inheritingFrom: ["PATH": "/usr/bin", "HOME": "/Users/someone"], workspace: JobWorkspace(folderURL: URL(fileURLWithPath: "/tmp/job")))
+            try ClaudeJobLaunchArguments.environment(inheritingFrom: ["PATH": "/usr/bin", "HOME": "/Users/someone"], workspace: JobWorkspace(folderURL: URL(fileURLWithPath: "/tmp/job")), hasConnectors: false)
         }
     }
 
@@ -158,8 +159,8 @@ struct ClaudeJobLaunchArgumentsTests {
     // bypasses permissions.
     @Test func autonomyLevelsDifferOnlyInWhoAnswersRequestsAndTheWebTools() {
         let denyingJobRecord = JobRecord(id: jobRecord.id, title: jobRecord.title, brief: jobRecord.brief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .denyAndCarryOn, createdAt: jobRecord.createdAt)
-        let askingArguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"))
-        let denyingArguments = ClaudeJobLaunchArguments.arguments(for: denyingJobRecord, sessionChoice: .startNewSession(sessionID: "s"))
+        let askingArguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"), turnConnectors: [])
+        let denyingArguments = ClaudeJobLaunchArguments.arguments(for: denyingJobRecord, sessionChoice: .startNewSession(sessionID: "s"), turnConnectors: [])
 
         #expect(value(of: "--permission-prompt-tool", in: askingArguments) == "stdio")
         #expect(!askingArguments.contains("--permission-prompts"))
@@ -193,7 +194,7 @@ struct ClaudeJobLaunchArgumentsTests {
             .joined(separator: ",")
         let expectedArguments = recordedArguments.dropFirst().map { $0 == recordedToolList ? recordedToolListWithoutWebTools : $0 }
         let denyingJobRecord = JobRecord(id: jobRecord.id, title: jobRecord.title, brief: jobRecord.brief, agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .denyAndCarryOn, createdAt: jobRecord.createdAt)
-        let arguments = ClaudeJobLaunchArguments.arguments(for: denyingJobRecord, sessionChoice: .startNewSession(sessionID: recordedSessionID))
+        let arguments = ClaudeJobLaunchArguments.arguments(for: denyingJobRecord, sessionChoice: .startNewSession(sessionID: recordedSessionID), turnConnectors: [])
         #expect(arguments == expectedArguments)
     }
 
@@ -207,7 +208,7 @@ struct ClaudeJobLaunchArgumentsTests {
     // deny and carry on's tools, pre-allows only it, and has no approval surface.
     @Test func eachLevelNamesItsToolsAndApprovalFlags() {
         let argumentsByLevel = Dictionary(uniqueKeysWithValues: JobAutonomyLevel.allCases.map { autonomyLevel in
-            (autonomyLevel, ClaudeJobLaunchArguments.arguments(for: record(at: autonomyLevel), sessionChoice: .startNewSession(sessionID: "s")))
+            (autonomyLevel, ClaudeJobLaunchArguments.arguments(for: record(at: autonomyLevel), sessionChoice: .startNewSession(sessionID: "s"), turnConnectors: []))
         })
         let askingArguments = argumentsByLevel[.askEachTime] ?? []
         let denyingArguments = argumentsByLevel[.denyAndCarryOn] ?? []
@@ -234,7 +235,7 @@ struct ClaudeJobLaunchArgumentsTests {
         let recordedArgumentsData = try Data(contentsOf: FixtureTranscript.fixtureURL("Jobs/claude-job-search-without-asking.argv.json"))
         let recordedArguments = try JSONDecoder().decode([String].self, from: recordedArgumentsData)
         let recordedSessionID = try #require(value(of: "--session-id", in: recordedArguments))
-        let arguments = ClaudeJobLaunchArguments.arguments(for: record(at: .searchWithoutAsking), sessionChoice: .startNewSession(sessionID: recordedSessionID))
+        let arguments = ClaudeJobLaunchArguments.arguments(for: record(at: .searchWithoutAsking), sessionChoice: .startNewSession(sessionID: recordedSessionID), turnConnectors: [])
         #expect(arguments == Array(recordedArguments.dropFirst()))
     }
 
@@ -246,12 +247,13 @@ struct ClaudeJobLaunchArgumentsTests {
         let routineID = RoutineID(uuid: UUID())
         let limitedRunArguments = ClaudeJobLaunchArguments.arguments(
             for: record(at: .searchWithoutAsking, routineRun: JobRoutineRun(routineID: routineID, occurrence: nil, spendLimit: spendLimit)),
-            sessionChoice: .resumeEstablishedSession(sessionID: "s")
+            sessionChoice: .resumeEstablishedSession(sessionID: "s"),
+            turnConnectors: []
         )
         #expect(value(of: "--max-budget-usd", in: limitedRunArguments) == "0.75")
 
-        let unlimitedRunArguments = ClaudeJobLaunchArguments.arguments(for: record(at: .searchWithoutAsking, routineRun: JobRoutineRun(routineID: routineID, occurrence: nil)), sessionChoice: .startNewSession(sessionID: "s"))
-        let ownJobArguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"))
+        let unlimitedRunArguments = ClaudeJobLaunchArguments.arguments(for: record(at: .searchWithoutAsking, routineRun: JobRoutineRun(routineID: routineID, occurrence: nil)), sessionChoice: .startNewSession(sessionID: "s"), turnConnectors: [])
+        let ownJobArguments = ClaudeJobLaunchArguments.arguments(for: jobRecord, sessionChoice: .startNewSession(sessionID: "s"), turnConnectors: [])
         #expect(!unlimitedRunArguments.contains("--max-budget-usd"))
         #expect(!ownJobArguments.contains("--max-budget-usd"))
     }

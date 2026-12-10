@@ -223,6 +223,13 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // instructions list (`JobSkillSnapshot`). Fixed for the job's life, like the copies.
     // Empty when it's missing from an older record.
     public let attachedSkills: [JobAttachedSkill]
+    // The connectors enabled when the job was created (only for `askEachTime` jobs,
+    // `JobConnector.attachable`), by id and name only. Each turn looks them up again
+    // (`JobConnectorLookup`) and reads their secrets from the Keychain as it starts
+    // (`ClaudeJobMCPConfiguration`): one removed or switched off since is left out of that
+    // turn (`latestTurnConnectorNotices` says so), one fixed since starts fixed. A connector
+    // added later never reaches the job. Empty when it's missing from an older record.
+    public let attachedConnectors: [JobAttachedConnector]
     public private(set) var lifecycleState: JobLifecycleState
     public let createdAt: Date
     public private(set) var updatedAt: Date
@@ -266,6 +273,10 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // set from the turn's result; under `denyAndCarryOn` a stray approval request adds to
     // it as it is denied. Empty when it's missing from an older record.
     public internal(set) var latestTurnRefusals: JobTurnRefusals
+    // What became of the job's connectors in the latest turn that the card should say:
+    // left out (removed or switched off in Settings) or didn't start. Cleared when a new
+    // turn starts, like the refusals. Empty when it's missing from an older record.
+    public internal(set) var latestTurnConnectorNotices: [JobConnectorTurnNotice]
     // Set by Dismiss (allowed in any state): the card stack hides the job. Cleared when
     // the job needs the user again: it asks for an approval, finishes, or is queued again
     // (a Resume or follow-up). See `setLifecycleState`.
@@ -280,7 +291,8 @@ public struct JobRecord: Codable, Hashable, Sendable {
         autonomyLevel: JobAutonomyLevel,
         createdAt: Date,
         routineRun: JobRoutineRun? = nil,
-        attachedSkills: [JobAttachedSkill] = []
+        attachedSkills: [JobAttachedSkill] = [],
+        attachedConnectors: [JobAttachedConnector] = []
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.id = id
@@ -291,6 +303,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         self.autonomyLevel = autonomyLevel
         self.routineRun = routineRun
         self.attachedSkills = attachedSkills
+        self.attachedConnectors = attachedConnectors
         lifecycleState = .queued
         self.createdAt = createdAt
         updatedAt = createdAt
@@ -304,6 +317,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         latestFinalMessage = nil
         usage = nil
         latestTurnRefusals = .none
+        latestTurnConnectorNotices = []
         isDismissed = false
     }
 
@@ -385,6 +399,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         // A new turn starts: the last turn's refusals are over, as the activity line is.
         if previousLifecycleState == .queued, newLifecycleState == .starting {
             latestTurnRefusals = .none
+            latestTurnConnectorNotices = []
         }
         if previousLifecycleState == .queued, newLifecycleState != .queued, let leavingTurn = pendingTurn {
             unansweredTurn = leavingTurn
@@ -432,11 +447,19 @@ extension JobRecord {
         routineRun = try container.decodeIfPresent(JobRoutineRun.self, forKey: .routineRun)
         // Added with skills. Records from before them had none.
         attachedSkills = try container.decodeIfPresent([JobAttachedSkill].self, forKey: .attachedSkills) ?? []
+        // Added with connectors. Records from before them had none. Only the id and name
+        // are read, so a record written while connectors were kept whole decodes too.
+        attachedConnectors = try container.decodeIfPresent([JobAttachedConnector].self, forKey: .attachedConnectors) ?? []
         // Only a routine's run may hold a routine-only level (`JobCenter.startNewJob`
         // refuses any other). A record that does anyway was edited or written wrongly, so
         // it is unreadable rather than run with a grant nobody set up.
         if autonomyLevel.isRoutineOnly, routineRun == nil {
             throw DecodingError.dataCorruptedError(forKey: .autonomyLevel, in: container, debugDescription: "Autonomy level \(autonomyLevel.rawValue) is only for routine runs, and this job isn't one")
+        }
+        // Connectors go only to jobs that ask before every call (`JobConnector.attachable`);
+        // at any other level every MCP call would run or be refused without the user.
+        if !attachedConnectors.isEmpty, !autonomyLevel.canHaveConnectors {
+            throw DecodingError.dataCorruptedError(forKey: .attachedConnectors, in: container, debugDescription: "Autonomy level \(autonomyLevel.rawValue) can't have connectors")
         }
         lifecycleState = try container.decode(JobLifecycleState.self, forKey: .lifecycleState)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
@@ -452,6 +475,8 @@ extension JobRecord {
         usage = try container.decodeIfPresent(JobUsage.self, forKey: .usage)
         // Added with the autonomy setting; before it, refusals weren't kept.
         latestTurnRefusals = try container.decodeIfPresent(JobTurnRefusals.self, forKey: .latestTurnRefusals) ?? .none
+        // Added with connectors.
+        latestTurnConnectorNotices = try container.decodeIfPresent([JobConnectorTurnNotice].self, forKey: .latestTurnConnectorNotices) ?? []
         isDismissed = try container.decode(Bool.self, forKey: .isDismissed)
     }
 }

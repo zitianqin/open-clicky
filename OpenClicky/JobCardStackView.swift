@@ -105,6 +105,16 @@ struct JobCardView: View {
                 refusalsDisclosure(refusals: refusals)
             }
 
+            // Connectors the latest turn ran without: worth noticing, so in the warning
+            // colour, and selectable so a name or reason can be copied into Settings.
+            ForEach(presentation.connectorNoticeLines, id: \.self) { connectorNoticeLine in
+                Text(connectorNoticeLine)
+                    .font(.system(size: 11))
+                    .foregroundColor(DS.Colors.warning)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             ForEach(turnNoteLines, id: \.self) { turnNoteLine in
                 Text(turnNoteLine)
                     .font(.system(size: 10))
@@ -526,6 +536,14 @@ private struct JobApprovalRequestView: View {
                         .font(.system(size: 10))
                         .foregroundColor(DS.Colors.textTertiary)
                 }
+            }
+            // `.mcp.json`, `.claude/…` and `.git/config` can make later runs start servers,
+            // hooks or commands, so such a write says so before its details.
+            if let toolConfigurationWriteNotice = approvalCardText.toolConfigurationWriteNotice {
+                Text(toolConfigurationWriteNotice)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(DS.Colors.warning)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !approvalCardText.inputSummary.isEmpty {
                 Text(approvalCardText.inputSummary)

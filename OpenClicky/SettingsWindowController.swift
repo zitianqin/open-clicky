@@ -182,6 +182,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             globalShortcutMonitor: companionManager.globalShortcutMonitor,
             shortcutRecorder: shortcutRecorder,
             skillsSettings: companionManager.skillsSettings,
+            connectorsSettings: companionManager.connectorsSettings,
             replayOnboarding: { [weak self] in
                 self?.replayOnboardingAndCloseSettingsWindow()
             }

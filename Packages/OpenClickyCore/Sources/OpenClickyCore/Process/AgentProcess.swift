@@ -97,23 +97,122 @@ final class AgentProcess: Sendable {
         )
     }
 
+    // Data the child reads once from an extra descriptor, `childFileDescriptor`, which is
+    // one end of a Unix socket pair: the CLI opens `/dev/fd/N` read-write, which a pipe
+    // refuses with EACCES while a socket works (FINDINGS M2 §14). The parent writes the data
+    // after the spawn, on a background queue (it may be more than the socket buffer holds
+    // until the child reads), then shuts its side down so the child reads to end-of-file.
+    struct ExtraInput: Sendable {
+        let childFileDescriptor: Int32
+        let contents: Data
+    }
+
+    enum ExtraInputError: Error, Sendable, Equatable, CustomStringConvertible {
+        case socketPairCreationFailed(errorNumber: Int32)
+
+        var description: String {
+            switch self {
+            case .socketPairCreationFailed(let errorNumber):
+                return "Couldn't create a socket pair: \(String(cString: strerror(errorNumber)))"
+            }
+        }
+    }
+
     // Starts the child. `events` must be consumed by exactly one reader.
+    // `endsProcessGroupOnExit`: whatever the child leaves in its process group is ended
+    // before it is reaped (`ChildProcessGroupEnding`), with `gracefulExitPeriod` between
+    // SIGTERM and SIGKILL.
     static func launch(
         executableURL: URL,
         arguments: [String],
         environment: [String: String],
         workingDirectoryURL: URL,
-        generation: Int
+        generation: Int,
+        extraInput: ExtraInput? = nil,
+        endsProcessGroupOnExit: Bool = false
     ) throws -> AgentProcess {
         _ = ignoreBrokenPipeSignals
-        let spawnedChildProcess = try SpawnedChildProcess.spawn(
-            executableURL: executableURL,
-            arguments: arguments,
-            environment: environment,
-            workingDirectoryURL: workingDirectoryURL,
-            standardInputSource: .pipeFromParent
-        )
+        let extraInputSockets = try extraInput.map { _ in try makeSocketPair() }
+        // The parent's end is written below; the child's end is the child's alone once
+        // spawned, so the parent's copy of it is closed whatever happens.
+        defer {
+            if let extraInputSockets {
+                close(extraInputSockets.childEnd)
+            }
+        }
+        var inheritedFileDescriptors: [ChildInheritedFileDescriptor] = []
+        if let extraInput, let extraInputSockets {
+            inheritedFileDescriptors.append(ChildInheritedFileDescriptor(parentFileDescriptor: extraInputSockets.childEnd, childFileDescriptor: extraInput.childFileDescriptor))
+        }
+        let spawnedChildProcess: SpawnedChildProcess
+        do {
+            spawnedChildProcess = try SpawnedChildProcess.spawn(
+                executableURL: executableURL,
+                arguments: arguments,
+                environment: environment,
+                workingDirectoryURL: workingDirectoryURL,
+                standardInputSource: .pipeFromParent,
+                inheritedFileDescriptors: inheritedFileDescriptors,
+                processGroupEnding: endsProcessGroupOnExit ? .endOtherMembersBeforeReaping(gracePeriod: gracefulExitPeriod) : .leaveOtherMembers
+            )
+        } catch {
+            if let extraInputSockets {
+                close(extraInputSockets.parentEnd)
+            }
+            throw error
+        }
+        if let extraInput, let extraInputSockets {
+            writeExtraInput(extraInput.contents, to: extraInputSockets.parentEnd)
+        }
         return AgentProcess(generation: generation, spawnedChildProcess: spawnedChildProcess)
+    }
+
+    static let extraInputWritingQueueLabel = "com.openclicky.core.agent-process-extra-input"
+
+    // Writes everything, then shuts the write side down and closes the parent's end. A
+    // child that exits first makes the write fail (EPIPE: SIGPIPE is ignored and the socket
+    // set not to raise it); that is logged, and the child's own exit reports the rest.
+    // The write blocks until the child reads, so each gets a queue of its own: a child slow
+    // to read its input never holds up another's.
+    private static func writeExtraInput(_ contents: Data, to parentEnd: Int32) {
+        DispatchQueue(label: extraInputWritingQueueLabel).async {
+            defer { close(parentEnd) }
+            var writtenByteCount = 0
+            while writtenByteCount < contents.count {
+                let writeResult = contents.withUnsafeBytes { contentBytes in
+                    write(parentEnd, contentBytes.baseAddress! + writtenByteCount, contentBytes.count - writtenByteCount)
+                }
+                if writeResult < 0 {
+                    let writeErrorNumber = errno
+                    if writeErrorNumber == EINTR { continue }
+                    logger.error("Writing the agent's extra input failed: \(String(cString: strerror(writeErrorNumber)), privacy: .public)")
+                    return
+                }
+                writtenByteCount += writeResult
+            }
+            if shutdown(parentEnd, SHUT_WR) != 0 {
+                logger.error("Ending the agent's extra input failed: \(String(cString: strerror(errno)), privacy: .public)")
+            }
+        }
+    }
+
+    // Both ends close-on-exec (`dup2` clears it on the child's copy), so neither leaks into
+    // another child spawned meanwhile; the parent's end never raises SIGPIPE.
+    private static func makeSocketPair() throws(ExtraInputError) -> (parentEnd: Int32, childEnd: Int32) {
+        var socketDescriptors: [Int32] = [0, 0]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &socketDescriptors) == 0 else {
+            throw .socketPairCreationFailed(errorNumber: errno)
+        }
+        var noSignalOnBrokenPipe: Int32 = 1
+        let didSetEveryOption = socketDescriptors.allSatisfy { fcntl($0, F_SETFD, FD_CLOEXEC) == 0 }
+            && setsockopt(socketDescriptors[0], SOL_SOCKET, SO_NOSIGPIPE, &noSignalOnBrokenPipe, socklen_t(MemoryLayout<Int32>.size)) == 0
+        guard didSetEveryOption else {
+            let optionErrorNumber = errno
+            close(socketDescriptors[0])
+            close(socketDescriptors[1])
+            throw .socketPairCreationFailed(errorNumber: optionErrorNumber)
+        }
+        return (parentEnd: socketDescriptors[0], childEnd: socketDescriptors[1])
     }
 
     // Writing to a pipe whose reader has exited raises SIGPIPE, whose default action

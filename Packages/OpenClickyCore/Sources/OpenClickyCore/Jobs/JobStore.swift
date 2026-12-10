@@ -111,6 +111,10 @@ public actor JobStore {
     // may hold.
     private let skillsFolderURLs: [URL]
     private let processLivenessChecker: any JobProcessLivenessChecking
+    // Whose `Library/Caches/claude-cli-nodejs` holds the jobs' connector logs: the user's
+    // home, which is also what a job's CLI is given as HOME (the login shell's). Tests pass
+    // a scratch folder.
+    private let connectorLogsHomeFolderPath: String
     private var recordsByJobID: [JobID: JobRecord] = [:]
     // Jobs whose session a process of this app owns or is about to own.
     private var claimedJobIDs: Set<JobID> = []
@@ -124,8 +128,10 @@ public actor JobStore {
         agentFolderURL: URL,
         skillsFolderURLs: [URL] = [],
         processLivenessChecker: any JobProcessLivenessChecking = SystemJobProcessLivenessChecker(),
+        connectorLogsHomeFolderPath: String = NSHomeDirectory(),
         publishChange: @escaping ChangePublisher = { _ in }
     ) {
+        self.connectorLogsHomeFolderPath = connectorLogsHomeFolderPath
         self.rootDirectoryURL = rootDirectoryURL
         self.agentFolderURL = agentFolderURL
         self.skillsFolderURLs = skillsFolderURLs
@@ -264,6 +270,8 @@ public actor JobStore {
         case .missing:
             break
         case .directory:
+            // While the folder still has its real path, which names the cache folder.
+            removeConnectorLogs(of: jobRecord, inWorkspaceFolder: workspaceFolderURL)
             try removeItem(at: workspaceFolderURL)
         case .symbolicLink:
             try removeSymbolicLinkWithoutFollowing(at: workspaceFolderURL)
@@ -277,6 +285,26 @@ public actor JobStore {
         }
         recordsByJobID[jobID] = nil
         publishChange(.recordRemoved(jobID))
+    }
+
+    // At launch, once the records are loaded: removes every connector job's MCP logs, which
+    // a turn a crash or quit cut short may have left (`ClaudeJobMCPLogCleanup`). No job runs
+    // yet, so none is writing them.
+    public func removeConnectorLogsOfJobsWithConnectors() {
+        for jobRecord in recordsByJobID.values where !jobRecord.attachedConnectors.isEmpty {
+            guard let workspaceFolderURL = try? expectedWorkspaceFolderURL(of: jobRecord),
+                  Self.itemKind(at: workspaceFolderURL) == .directory
+            else { continue }
+            removeConnectorLogs(of: jobRecord, inWorkspaceFolder: workspaceFolderURL)
+        }
+    }
+
+    // Removes the job's connector logs, logging every failure; a job without connectors
+    // has none. A job folder that became a link is skipped: its real path is the link's
+    // target, which isn't what the CLI named the cache folder from.
+    private func removeConnectorLogs(of jobRecord: JobRecord, inWorkspaceFolder workspaceFolderURL: URL) {
+        guard !jobRecord.attachedConnectors.isEmpty else { return }
+        ClaudeJobMCPLogCleanup.removeLogFoldersAndLog(ofJobFolderAt: workspaceFolderURL, homeFolderPath: connectorLogsHomeFolderPath, jobID: jobRecord.id, expectsCacheFolder: false)
     }
 
     // Deletes a run `RoutineRunHistory.runsToPrune` picked, but only if it is still a

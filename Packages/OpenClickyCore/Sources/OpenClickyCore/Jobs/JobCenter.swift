@@ -171,6 +171,7 @@ public actor JobCenter {
         leftoverProcessTerminator: JobLeftoverProcessTerminator,
         resolveClaudeJobConfiguration: @escaping ClaudeJobConfigurationResolver,
         anyJobRunningChanged: @escaping AnyJobRunningChangeHandler,
+        connectorLogsHomeFolderPath: String = NSHomeDirectory(),
         suspendBeforeSavingRoutineRun: (@Sendable () async -> Void)? = nil
     ) {
         self.suspendBeforeSavingRoutineRun = suspendBeforeSavingRoutineRun
@@ -185,7 +186,7 @@ public actor JobCenter {
         self.eventsContinuation = eventsContinuation
         // Yielded on the store's actor before the change returns, so a change is in
         // `events` before anything the center sends after it.
-        store = JobStore(rootDirectoryURL: storeRootDirectoryURL, agentFolderURL: agentFolderURL, skillsFolderURLs: skillsFolderURLs) { storeChange in
+        store = JobStore(rootDirectoryURL: storeRootDirectoryURL, agentFolderURL: agentFolderURL, skillsFolderURLs: skillsFolderURLs, connectorLogsHomeFolderPath: connectorLogsHomeFolderPath) { storeChange in
             eventsContinuation.yield(.storeChanged(storeChange))
         }
         routineStore = RoutineStore(rootDirectoryURL: storeRootDirectoryURL) { routineStoreChange in
@@ -249,6 +250,7 @@ public actor JobCenter {
         for saveFailure in await store.finishLaunchRecovery(at: .now) {
             Self.logger.error("Recovering a job record failed: \(saveFailure.description, privacy: .private)")
         }
+        await store.removeConnectorLogsOfJobsWithConnectors()
 
         // Under the jobs folder lock, like the records. Unreadable: routines are off and the
         // file is never written over; jobs carry on.
@@ -338,16 +340,18 @@ public actor JobCenter {
     // Carries out a chat reply's JOB directive. `chatAgentKind` is the agent the chat
     // turn ran on, `modelIdentifier` the model a new job uses (the chat's saved choice
     // for Claude Code, empty for the CLI's default), `autonomyLevel` the setting a new
-    // job is created with and `skillsForNewJob` the enabled skills a new job gets a copy
-    // of; a follow-up keeps the job's own. `userWords` is what the user said or typed in
-    // the turn, kept on a routine the directive creates for review in Settings. A refusal
-    // is logged; the caller speaks its `spokenLine`.
+    // job is created with, `skillsForNewJob` the enabled skills a new job gets a copy
+    // of and `connectorsForNewJob` the enabled connectors it gets (only if it asks before
+    // each call, `JobConnector.attachable`); a follow-up keeps the job's own. `userWords`
+    // is what the user said or typed in the turn, kept on a routine the directive creates
+    // for review in Settings. A refusal is logged; the caller speaks its `spokenLine`.
     public func handle(
         _ parsedDirective: Result<JobDirective, JobDirectiveRejection>,
         chatAgentKind: AgentKind,
         modelIdentifier: String,
         autonomyLevel: JobAutonomyLevel,
         skillsForNewJob: [LibrarySkill],
+        connectorsForNewJob: [JobConnector],
         userWords: String
     ) async -> JobDirectiveOutcome {
         let route = JobDirectiveRouting.route(
@@ -360,7 +364,7 @@ public actor JobCenter {
         let outcome: JobDirectiveOutcome
         switch route {
         case .startNew(let title, let brief):
-            outcome = await startNewJob(jobID: await store.makeNewJobID(), title: title, brief: brief, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skills: skillsForNewJob)
+            outcome = await startNewJob(jobID: await store.makeNewJobID(), title: title, brief: brief, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, skills: skillsForNewJob, connectors: connectorsForNewJob)
         case .queueFollowUp(let jobID, let followUpText):
             outcome = await queueFollowUp(followUpText, to: jobID)
         case .cancel(let jobID):
@@ -390,10 +394,18 @@ public actor JobCenter {
     // place jobs are created, so it holds the routine-only rule: a level only routines may
     // have (`JobAutonomyLevel.isRoutineOnly`) is refused for any other job, whatever the
     // caller passed.
-    private func startNewJob(jobID: JobID, title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, skills: [LibrarySkill], routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
+    private func startNewJob(jobID: JobID, title: String, brief: String, modelIdentifier: String, autonomyLevel: JobAutonomyLevel, skills: [LibrarySkill], connectors: [JobConnector], routineRun: JobRoutineRun? = nil) async -> JobDirectiveOutcome {
         if autonomyLevel.isRoutineOnly, routineRun == nil {
             return .refused(.autonomyLevelOnlyForRoutines(autonomyLevel))
         }
+        // Only a job that asks before each call gets any. One that breaks a rule is left out
+        // and logged rather than refusing the job: Settings refuses to save such a
+        // connector, so only settings from before a rule (or edited by hand) get here.
+        let (usableConnectors, leftOutConnectors) = JobConnector.usableForOneJob(JobConnector.attachable(connectors, toJobAt: autonomyLevel))
+        for (_, problem) in leftOutConnectors {
+            Self.logger.error("A new job was started without a connector that can't be used: \(problem.description, privacy: .private)")
+        }
+        let attachedConnectors = usableConnectors.map(\.attachment)
         let workspace: JobWorkspace
         do {
             workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: title, inAgentFolder: agentFolderURL)
@@ -407,7 +419,7 @@ public actor JobCenter {
             removeUnusedWorkspace(workspace)
             return .refused(.couldNotStartJob(detail: error.description))
         }
-        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now, routineRun: routineRun, attachedSkills: attachedSkills)
+        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now, routineRun: routineRun, attachedSkills: attachedSkills, attachedConnectors: attachedConnectors)
         do {
             try await store.create(newJobRecord)
         } catch {
@@ -719,9 +731,9 @@ public actor JobCenter {
     // the rest (`RoutineStore.carryOut`). Returns the plan; the app arms one timer at its
     // `nextDeadline` and plans again then or when a condition changes. While routines are
     // off (the store refuses to plan) nothing is armed, ever again until the next launch.
-    // `skillsForNewRuns` are the skills enabled now: a run is a new job, so it gets a copy
-    // of them like any other new job.
-    public func runDueRoutines(at now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String, skillsForNewRuns: [LibrarySkill]) async -> RoutineRunPlan {
+    // `skillsForNewRuns` and `connectorsForNewRuns` are the ones enabled now: a run is a new
+    // job, so it gets them like any other new job (connectors only at a level that asks).
+    public func runDueRoutines(at now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String, skillsForNewRuns: [LibrarySkill], connectorsForNewRuns: [JobConnector]) async -> RoutineRunPlan {
         let areJobsAvailable = await availabilityAfterLaunchRecovery() == .available
         let routinesToPlan: [RoutineRecord]
         do {
@@ -734,7 +746,7 @@ public actor JobCenter {
         for decision in plan.decisions {
             var decisionToSave = decision
             if case .start(let occurrence) = decision.action {
-                let startOutcome = await startRoutineRunIfDue(routineID: decision.routineID, occurrence: occurrence, now: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier, skillsForNewRun: skillsForNewRuns)
+                let startOutcome = await startRoutineRunIfDue(routineID: decision.routineID, occurrence: occurrence, now: now, calendar: calendar, conditions: conditions, modelIdentifier: modelIdentifier, skillsForNewRun: skillsForNewRuns, connectorsForNewRun: connectorsForNewRuns)
                 guard case .refused(.couldNotCreateJob) = startOutcome else { continue }
                 // Spent as missed, so a job that can't be created isn't retried in a loop.
                 decisionToSave = RoutineRunDecision(routineID: decision.routineID, action: .consume(through: occurrence, because: .missed), deadline: decision.deadline)
@@ -755,8 +767,8 @@ public actor JobCenter {
     // suspension and the run's job record (which spends the occurrence) is saved before
     // the claim is let go, so each occurrence runs at most once. The routine then records
     // it as spent too (forward only), so an unreadable job.json can't rerun it.
-    func startRoutineRunIfDue(routineID: RoutineID, occurrence: Date, now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String, skillsForNewRun: [LibrarySkill]) async -> RoutineRunStartOutcome {
-        let startOutcome = await startRoutineRun(routineID, occurrence: occurrence, modelIdentifier: modelIdentifier, skills: skillsForNewRun) { routineRecord, jobRecords in
+    func startRoutineRunIfDue(routineID: RoutineID, occurrence: Date, now: Date, calendar: Calendar, conditions: RoutineRunConditions, modelIdentifier: String, skillsForNewRun: [LibrarySkill], connectorsForNewRun: [JobConnector]) async -> RoutineRunStartOutcome {
+        let startOutcome = await startRoutineRun(routineID, occurrence: occurrence, modelIdentifier: modelIdentifier, skills: skillsForNewRun, connectors: connectorsForNewRun) { routineRecord, jobRecords in
             let decision = RoutineRunPlanner.decision(for: routineRecord, jobRecords: jobRecords, now: now, calendar: calendar, conditions: conditions)
             return decision.action == .start(occurrence: occurrence) ? nil : .occurrenceNotDue(occurrence)
         }
@@ -772,8 +784,8 @@ public actor JobCenter {
 
     // Run now from Settings: spends no occurrence, and runs a paused routine too, but
     // never one awaiting Turn on or one whose earlier run hasn't finished.
-    public func runRoutineNow(_ routineID: RoutineID, modelIdentifier: String, skillsForNewRun: [LibrarySkill]) async -> RoutineRunStartOutcome {
-        await startRoutineRun(routineID, occurrence: nil, modelIdentifier: modelIdentifier, skills: skillsForNewRun) { routineRecord, jobRecords in
+    public func runRoutineNow(_ routineID: RoutineID, modelIdentifier: String, skillsForNewRun: [LibrarySkill], connectorsForNewRun: [JobConnector]) async -> RoutineRunStartOutcome {
+        await startRoutineRun(routineID, occurrence: nil, modelIdentifier: modelIdentifier, skills: skillsForNewRun, connectors: connectorsForNewRun) { routineRecord, jobRecords in
             RoutineRunHistory.runNowRefusal(of: routineRecord, in: jobRecords)
         }
     }
@@ -786,6 +798,7 @@ public actor JobCenter {
         occurrence: Date?,
         modelIdentifier: String,
         skills: [LibrarySkill],
+        connectors: [JobConnector],
         refusal: (RoutineRecord, [JobRecord]) -> RoutineRunRefusal?
     ) async -> RoutineRunStartOutcome {
         guard routineIDsWithRunBeingStarted.insert(routineID).inserted else {
@@ -819,7 +832,7 @@ public actor JobCenter {
             return .refused(.routineChangedWhileStarting)
         }
         let routineRun = JobRoutineRun(routineID: routineID, occurrence: occurrence, spendLimit: routineRecord.spendLimitPerTurnUSD)
-        switch await startNewJob(jobID: jobID, title: routineRecord.title, brief: routineRecord.brief, modelIdentifier: modelIdentifier, autonomyLevel: routineRecord.autonomyLevel, skills: skills, routineRun: routineRun) {
+        switch await startNewJob(jobID: jobID, title: routineRecord.title, brief: routineRecord.brief, modelIdentifier: modelIdentifier, autonomyLevel: routineRecord.autonomyLevel, skills: skills, connectors: connectors, routineRun: routineRun) {
         case .started:
             return .started(jobID)
         case let otherOutcome:
