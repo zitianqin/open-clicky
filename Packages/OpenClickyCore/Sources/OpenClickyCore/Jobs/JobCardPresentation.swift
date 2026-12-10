@@ -315,7 +315,9 @@ public struct JobApprovalCardText: Hashable, Sendable {
         return !isUsualFourDecimalNumbers
     }
 
-    private static func isNumericIPv4Label(_ label: Substring) -> Bool {
+    // Whether WHATWG would read this label, as a host's last, as a number. Shared with
+    // `BrowserSitePolicy`, which refuses any such host as an IP address.
+    static func isNumericIPv4Label(_ label: Substring) -> Bool {
         guard !label.isEmpty else { return false }
         if label.hasPrefix("0x") {
             return label.dropFirst(2).allSatisfy(\.isHexDigit)

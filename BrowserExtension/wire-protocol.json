@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "nativeMessagingHostName": "com.openclicky.browser_bridge",
+  "commands": ["list_shared_tabs", "read_page"],
+  "results": ["page", "refused", "shared_tabs"],
+  "refusals": ["grant_ended", "page_unreadable", "paused", "site_blocked", "tab_changed", "tab_not_shared"],
+  "elementRoles": ["button", "field", "heading", "link"]
+}

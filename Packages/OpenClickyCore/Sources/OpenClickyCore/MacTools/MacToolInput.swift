@@ -243,8 +243,9 @@ public struct MacToolInput: Sendable {
 }
 
 // Reads one call's arguments by name, remembering which it read, so any argument the
-// tool doesn't take can be refused afterwards.
-private final class ArgumentReader {
+// tool doesn't take can be refused afterwards. Shared with `BrowserToolInput`, whose tools
+// the same helper serves.
+final class ArgumentReader {
     private let arguments: [String: JobJSONValue]
     private var readArgumentNames: Set<String> = []
 
@@ -302,6 +303,19 @@ private final class ArgumentReader {
             return boolValue
         default:
             throw MacToolInputError("\(argumentName) must be true or false")
+        }
+    }
+
+    // A whole number within `allowedRange`; a fraction, a string or a number outside it is refused.
+    func requiredInteger(_ argumentName: String, allowedRange: ClosedRange<Int64>) throws(MacToolInputError) -> Int64 {
+        readArgumentNames.insert(argumentName)
+        switch arguments[argumentName] {
+        case nil, .null:
+            throw MacToolInputError("\(argumentName) is required")
+        case .integer(let integerValue) where allowedRange.contains(integerValue):
+            return integerValue
+        default:
+            throw MacToolInputError("\(argumentName) must be a whole number from \(allowedRange.lowerBound) to \(allowedRange.upperBound)")
         }
     }
 

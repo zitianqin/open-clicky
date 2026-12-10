@@ -163,7 +163,8 @@ enum MacToolCatalog {
 
     private static let dateHelp = "Dates are YYYY-MM-DD; date-times are YYYY-MM-DDTHH:MM[:SS] with an optional Z or ±HH:MM offset, in the user's time zone when no offset is given."
 
-    private static func objectSchema(properties: [String: JobJSONValue], required: [String]) -> JobJSONValue {
+    // The schema helpers are shared with `BrowserToolCatalog`, whose tools the same helper serves.
+    static func objectSchema(properties: [String: JobJSONValue], required: [String]) -> JobJSONValue {
         .object([
             "type": .string("object"),
             "properties": .object(properties),
@@ -172,7 +173,7 @@ enum MacToolCatalog {
         ])
     }
 
-    private static func stringSchema(_ description: String, maximumLength: Int) -> JobJSONValue {
+    static func stringSchema(_ description: String, maximumLength: Int) -> JobJSONValue {
         .object(["type": .string("string"), "description": .string(description), "maxLength": .integer(Int64(maximumLength))])
     }
 
