@@ -29,12 +29,10 @@ struct JobRunQueueTests {
         var runQueue = JobRunQueue(maximumRunningJobCount: 1)
         _ = jobIDs.map { runQueue.enqueue($0) }
 
-        let wasSecondJobWaiting = runQueue.removeQueuedJob(jobIDs[1])
-        let wasRunningJobWaiting = runQueue.removeQueuedJob(jobIDs[0])
+        runQueue.removeWaitingJob(jobIDs[1])
         let startedAfterFirstFinished = runQueue.runningJobFinished(jobIDs[0])
-        #expect(wasSecondJobWaiting)
-        #expect(!wasRunningJobWaiting)
         #expect(startedAfterFirstFinished == [jobIDs[2]])
+        #expect(runQueue.queuedJobIDs.isEmpty)
     }
 
     @Test func enqueueingAJobTwiceKeepsOneEntry() {
@@ -44,10 +42,51 @@ struct JobRunQueueTests {
         _ = runQueue.enqueue(jobIDs[1])
 
         let startedOnQueuedAgain = runQueue.enqueue(jobIDs[1])
-        let startedOnRunningAgain = runQueue.enqueue(jobIDs[0])
         #expect(startedOnQueuedAgain.isEmpty)
-        #expect(startedOnRunningAgain.isEmpty)
         #expect(runQueue.queuedJobIDs == [jobIDs[1]])
+    }
+
+    // A job resumed while its previous run still holds the slot joins the end of the
+    // queue when that run finishes, behind jobs that were already waiting.
+    @Test func jobQueuedAgainWhileRunningJoinsTheQueueWhenItsRunFinishes() {
+        let jobIDs = makeJobIDs(2)
+        var runQueue = JobRunQueue(maximumRunningJobCount: 1)
+        _ = runQueue.enqueue(jobIDs[0])
+        _ = runQueue.enqueue(jobIDs[1])
+
+        let startedOnQueuedAgain = runQueue.enqueue(jobIDs[0])
+        #expect(startedOnQueuedAgain.isEmpty)
+        #expect(runQueue.runningJobIDs == [jobIDs[0]])
+        let startedAfterFirstRunFinished = runQueue.runningJobFinished(jobIDs[0])
+        let startedAfterSecondFinished = runQueue.runningJobFinished(jobIDs[1])
+        #expect(startedAfterFirstRunFinished == [jobIDs[1]])
+        #expect(startedAfterSecondFinished == [jobIDs[0]])
+    }
+
+    // Regression: a cancel didn't drop a pending re-queue, so the cancelled job ran again.
+    @Test func cancelDropsAJobQueuedAgainWhileRunning() {
+        let jobID = JobID(uuid: UUID())
+        var runQueue = JobRunQueue(maximumRunningJobCount: 1)
+        _ = runQueue.enqueue(jobID)
+        _ = runQueue.enqueue(jobID)
+
+        runQueue.removeWaitingJob(jobID)
+        let startedAfterRunFinished = runQueue.runningJobFinished(jobID)
+        #expect(startedAfterRunFinished.isEmpty)
+        #expect(runQueue.runningJobIDs.isEmpty)
+    }
+
+    // At quit nothing waiting starts, including a job queued again behind its own run.
+    @Test func removingAllWaitingJobsStartsNothingWhenSlotsFree() {
+        let jobIDs = makeJobIDs(2)
+        var runQueue = JobRunQueue(maximumRunningJobCount: 1)
+        _ = runQueue.enqueue(jobIDs[0])
+        _ = runQueue.enqueue(jobIDs[1])
+        _ = runQueue.enqueue(jobIDs[0])
+
+        runQueue.removeAllWaitingJobs()
+        let startedAfterRunFinished = runQueue.runningJobFinished(jobIDs[0])
+        #expect(startedAfterRunFinished.isEmpty)
     }
 
     // At launch the queue is rebuilt from the stored jobs still waiting, oldest first.

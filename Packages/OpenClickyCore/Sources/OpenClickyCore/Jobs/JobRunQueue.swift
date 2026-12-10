@@ -5,18 +5,23 @@ import Foundation
 // starts them. A job keeps its slot from the moment it is handed out until the caller
 // reports it finished, so the slot covers resolving the agent, the process's whole
 // life, and its wind-down.
-public struct JobRunQueue: Sendable {
+struct JobRunQueue: Sendable {
     // The decided limit (M1 decisions, "Limits"): each job is a whole Claude Code
     // process with its own context, so several at once compete for memory and for the
     // account's rate limits; three keeps a few jobs moving without the Mac or the
     // account grinding.
-    public static let maximumConcurrentlyRunningJobCount = 3
+    static let maximumConcurrentlyRunningJobCount = 3
 
-    public let maximumRunningJobCount: Int
-    public private(set) var queuedJobIDs: [JobID] = []
-    public private(set) var runningJobIDs: Set<JobID> = []
+    let maximumRunningJobCount: Int
+    private(set) var queuedJobIDs: [JobID] = []
+    private(set) var runningJobIDs: Set<JobID> = []
+    // Jobs queued again (a Resume or follow-up) while their previous run still holds its
+    // slot: its turn is over and the session is winding down, or a cancel landed while
+    // the agent was being looked up. Each joins the end of the queue when that run
+    // finishes, since one job never holds two slots.
+    private(set) var jobIDsQueuedAgainWhileRunning: Set<JobID> = []
 
-    public init(maximumRunningJobCount: Int = Self.maximumConcurrentlyRunningJobCount) {
+    init(maximumRunningJobCount: Int = Self.maximumConcurrentlyRunningJobCount) {
         precondition(maximumRunningJobCount > 0, "A run queue needs at least one slot")
         self.maximumRunningJobCount = maximumRunningJobCount
     }
@@ -24,7 +29,7 @@ public struct JobRunQueue: Sendable {
     // The jobs waiting in the store when OpenClicky launches, in the order they joined
     // the queue: a job's `updatedAt` is when it last changed state, which for a queued
     // job is when it was created or resumed.
-    public static func queuedJobIDsInStartOrder(from jobRecords: [JobRecord]) -> [JobID] {
+    static func queuedJobIDsInStartOrder(from jobRecords: [JobRecord]) -> [JobID] {
         jobRecords
             .filter { $0.lifecycleState == .queued }
             .sorted { firstRecord, secondRecord in
@@ -36,28 +41,40 @@ public struct JobRunQueue: Sendable {
             .map(\.id)
     }
 
-    // Adds a job to the end of the queue (once: a job already queued or running is left
-    // where it is). Returns the jobs that may start now.
-    public mutating func enqueue(_ jobID: JobID) -> [JobID] {
-        if !queuedJobIDs.contains(jobID), !runningJobIDs.contains(jobID) {
+    // Adds a job to the end of the queue, once. A job already waiting stays where it is;
+    // a job holding a slot is queued again for when that run finishes. Returns the jobs
+    // that may start now.
+    mutating func enqueue(_ jobID: JobID) -> [JobID] {
+        if runningJobIDs.contains(jobID) {
+            jobIDsQueuedAgainWhileRunning.insert(jobID)
+        } else if !queuedJobIDs.contains(jobID) {
             queuedJobIDs.append(jobID)
         }
         return takeJobsThatFitFreeSlots()
     }
 
-    // Frees the job's slot. Returns the jobs that may start now.
-    public mutating func runningJobFinished(_ jobID: JobID) -> [JobID] {
+    // Frees the job's slot; a job queued again meanwhile joins the end of the queue.
+    // Returns the jobs that may start now.
+    mutating func runningJobFinished(_ jobID: JobID) -> [JobID] {
         runningJobIDs.remove(jobID)
+        if jobIDsQueuedAgainWhileRunning.remove(jobID) != nil {
+            queuedJobIDs.append(jobID)
+        }
         return takeJobsThatFitFreeSlots()
     }
 
-    // Takes a job out of the queue before it got a slot (it was cancelled). Returns
-    // false if it wasn't waiting.
-    @discardableResult
-    public mutating func removeQueuedJob(_ jobID: JobID) -> Bool {
-        guard let queuedIndex = queuedJobIDs.firstIndex(of: jobID) else { return false }
-        queuedJobIDs.remove(at: queuedIndex)
-        return true
+    // Takes a cancelled job out of the queue, and drops it being queued again behind its
+    // own run. Its slot, if it holds one, stays until `runningJobFinished`.
+    mutating func removeWaitingJob(_ jobID: JobID) {
+        queuedJobIDs.removeAll { $0 == jobID }
+        jobIDsQueuedAgainWhileRunning.remove(jobID)
+    }
+
+    // OpenClicky is quitting: nothing waiting may start (the store keeps those jobs
+    // queued for the next launch).
+    mutating func removeAllWaitingJobs() {
+        queuedJobIDs.removeAll()
+        jobIDsQueuedAgainWhileRunning.removeAll()
     }
 
     private mutating func takeJobsThatFitFreeSlots() -> [JobID] {

@@ -56,8 +56,8 @@ public enum JobStoreError: Error, Hashable, Sendable, CustomStringConvertible {
     }
 }
 
-// A change to the records in memory, published by `JobStore.changes` in the order the
-// changes were made.
+// A change to the records in memory, passed to the store's `publishChange` in the order
+// the changes were made.
 public enum JobStoreChange: Hashable, Sendable {
     // Every record, after loading them from disk.
     case recordsLoaded([JobRecord])
@@ -89,10 +89,11 @@ public struct JobRecordLoadFailure: Hashable, Sendable {
 // edits. When a write fails, the in-memory change is kept (it is what the card shows)
 // and a typed error is thrown: the caller fails the job visibly and stops its process.
 //
-// `changes` publishes every in-memory change as it is made, saved or not, so whoever
-// shows the records (the app, through `JobCenter`) gets them in the order they happened
-// and never an older copy after a newer one, which records passed along by several
-// sessions and callers couldn't promise.
+// `publishChange` is called with every in-memory change as it is made, saved or not, on
+// this actor, so whoever shows the records (the app, through `JobCenter`) gets them in
+// the order they happened and never an older copy after a newer one, which records
+// passed along by several sessions and callers couldn't promise. It is called before the
+// changing method returns, so a caller's own events sent afterwards come after it.
 public actor JobStore {
     static let recordFileName = "job.json"
 
@@ -103,23 +104,20 @@ public actor JobStore {
     // Jobs whose session a process of this app owns or is about to own.
     private var claimedJobIDs: Set<JobID> = []
 
-    // Has a single consumer.
-    public nonisolated let changes: AsyncStream<JobStoreChange>
-    private let changesContinuation: AsyncStream<JobStoreChange>.Continuation
+    // Runs on the store's executor; it must not block.
+    public typealias ChangePublisher = @Sendable (JobStoreChange) -> Void
+    private let publishChange: ChangePublisher
 
     public init(
         rootDirectoryURL: URL,
         agentFolderURL: URL,
-        processLivenessChecker: any JobProcessLivenessChecking = SystemJobProcessLivenessChecker()
+        processLivenessChecker: any JobProcessLivenessChecking = SystemJobProcessLivenessChecker(),
+        publishChange: @escaping ChangePublisher = { _ in }
     ) {
         self.rootDirectoryURL = rootDirectoryURL
         self.agentFolderURL = agentFolderURL
         self.processLivenessChecker = processLivenessChecker
-        (changes, changesContinuation) = AsyncStream.makeStream(of: JobStoreChange.self)
-    }
-
-    deinit {
-        changesContinuation.finish()
+        self.publishChange = publishChange
     }
 
     // MARK: Loading
@@ -157,7 +155,7 @@ public actor JobStore {
             }
         }
         recordsByJobID = loadedRecordsByJobID
-        changesContinuation.yield(.recordsLoaded(recordsMostRecentFirst()))
+        publishChange(.recordsLoaded(recordsMostRecentFirst()))
         return loadFailures
     }
 
@@ -267,7 +265,7 @@ public actor JobStore {
             try removeItem(at: recordFolderURL)
         }
         recordsByJobID[jobID] = nil
-        changesContinuation.yield(.recordRemoved(jobID))
+        publishChange(.recordRemoved(jobID))
     }
 
     // MARK: One process per session
@@ -465,10 +463,10 @@ public actor JobStore {
         }
     }
 
-    // Every change to a record in memory goes through here, so `changes` misses none.
+    // Every change to a record in memory goes through here, so `publishChange` misses none.
     private func keepInMemory(_ jobRecord: JobRecord) {
         recordsByJobID[jobRecord.id] = jobRecord
-        changesContinuation.yield(.recordChanged(jobRecord))
+        publishChange(.recordChanged(jobRecord))
     }
 
     private func recordFolderURL(for jobID: JobID) -> URL {

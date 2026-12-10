@@ -4,7 +4,7 @@ import Foundation
 import os
 
 // How ending a leftover job process went.
-public enum JobLeftoverProcessEnding: Hashable, Sendable {
+enum JobLeftoverProcessEnding: Hashable, Sendable {
     // Gone by the time it was checked: exited, a zombie, or its pid now belongs to
     // another process (a different kernel start time).
     case alreadyExited
@@ -62,7 +62,7 @@ struct SystemJobProcessSignalSender: JobProcessSignalSending {
 // outlive the CLI, or left it (a tool's subprocess such as ripgrep, if the CLI died
 // without reaping it), aren't hunted down: only the group as it is when signalled is
 // reached.
-public struct JobLeftoverProcessTerminator: Sendable {
+struct JobLeftoverProcessTerminator: Sendable {
     // The interval `AgentProcess.shutDown()` escalates by, reused rather than adding
     // another timing constant: the same CLIs, the same expected wind-down.
     let gracePeriod: Duration
@@ -72,7 +72,7 @@ public struct JobLeftoverProcessTerminator: Sendable {
 
     private static let logger = Logger(subsystem: "com.openclicky.core", category: "JobLeftoverProcessTerminator")
 
-    public init() {
+    init() {
         self.init(gracePeriod: AgentProcess.gracefulExitPeriod, signalSender: SystemJobProcessSignalSender())
     }
 
@@ -84,7 +84,7 @@ public struct JobLeftoverProcessTerminator: Sendable {
     }
 
     // Returns once the process is gone, or after the last grace period.
-    public func endLeftoverProcess(_ leftoverProcess: JobLeftoverProcess) async -> JobLeftoverProcessEnding {
+    func endLeftoverProcess(_ leftoverProcess: JobLeftoverProcess) async -> JobLeftoverProcessEnding {
         let recordedProcessIdentity = leftoverProcess.processIdentity
         let jobShortID = leftoverProcess.jobID.shortID.rawValue
         let exitWatch = ProcessExitWatch(processIdentifier: recordedProcessIdentity.processIdentifier)

@@ -13,6 +13,8 @@ struct JobCenterTests {
         private(set) var recordsByJobID: [JobID: JobRecord] = [:]
         private(set) var availabilities: [JobsAvailability] = []
         private(set) var hasLoadedRecords = false
+        // Whether the records had arrived when `.available` did; nil until it does.
+        private(set) var hadLoadedRecordsWhenAvailable: Bool?
         private var waiters: [(isSatisfied: @Sendable (EventCollector.Snapshot) -> Bool, continuation: CheckedContinuation<Void, Never>)] = []
 
         struct Snapshot: Sendable {
@@ -49,6 +51,9 @@ struct JobCenterTests {
                     recordsByJobID[jobID] = nil
                 case .availabilityChanged(let availability):
                     availabilities.append(availability)
+                    if availability == .available {
+                        hadLoadedRecordsWhenAvailable = hasLoadedRecords
+                    }
                 case .recordsFailedToLoad, .activityChanged, .requestedToolsUnavailable, .toolUsesRefused:
                     break
                 }
@@ -239,8 +244,9 @@ struct JobCenterTests {
         #expect(try harness.launchCount() == 1)
     }
 
-    // A quit while the job's Claude Code is being looked up: the lookup is waited for,
-    // nothing is started, and the job stays queued with its brief for the next launch.
+    // A quit while the job's Claude Code is being looked up: the quit doesn't wait for the
+    // lookup, nothing is started, and the job stays queued with its brief for the next
+    // launch.
     @Test(.timeLimit(.minutes(1)))
     func quitWhileResolvingClaudeCodeLeavesTheJobQueued() async throws {
         let harness = try Harness.make()
@@ -252,21 +258,19 @@ struct JobCenterTests {
             await resolutionGate.passThrough()
             return .success(configuration)
         }
-        let collector = startCollecting(jobCenter)
         await jobCenter.start()
 
         let jobID = try await startJob(titled: "Report", on: jobCenter)
         await resolutionGate.waitUntilEntered()
-        let shutDown = Task { await jobCenter.shutDown() }
-        await collector.waitUntil { $0.availabilities.last == .unavailable(.quitting) }
-        await resolutionGate.open()
-        await shutDown.value
+        // Returns with the lookup still held.
+        await jobCenter.shutDown()
 
         let jobRecord = try #require(await jobCenter.store.record(for: jobID))
         #expect(jobRecord.lifecycleState == .queued)
         #expect(jobRecord.pendingTurn == .initialBrief)
         #expect(try harness.launchCount() == 0)
         #expect(anyJobRunningReports.values == [true, false])
+        await resolutionGate.open()
     }
 
     // A job cancelled while Claude Code is looked up, then resumed before the lookup
@@ -292,6 +296,67 @@ struct JobCenterTests {
 
         await collector.waitUntil { $0.isAnswering(jobID) }
         #expect(try harness.launchCount() == 1)
+        await jobCenter.shutDown()
+    }
+
+    // Regression: a job cancelled after its agent had answered came back from Resume with
+    // no turn to run, and sat queued for good. It now runs again and is told to carry on.
+    @Test(.timeLimit(.minutes(1)))
+    func jobCancelledMidRunThenResumedRunsAgain() async throws {
+        let harness = try Harness.make()
+        defer { harness.remove() }
+        let jobCenter = harness.makeJobCenter()
+        let collector = startCollecting(jobCenter)
+        await jobCenter.start()
+
+        let jobID = try await startJob(titled: "Report", on: jobCenter)
+        await collector.waitUntil { $0.isAnswering(jobID) }
+        try await jobCenter.cancel(jobID)
+        await collector.waitUntil { $0.lifecycleState(of: jobID) == .finished(outcome: .cancelled) }
+        try await jobCenter.resume(jobID)
+        // Its agent has answered the resumed turn.
+        await collector.waitUntil { snapshot in
+            snapshot.lifecycleState(of: jobID) == .running && snapshot.recordsByJobID[jobID]?.unansweredTurn == nil
+        }
+
+        #expect(try harness.launchCount() == 2)
+        let sentTurnLines = try harness.fakeCLI.loggedLines(at: harness.fakeCLI.standardInputLogURL)
+        #expect(sentTurnLines.contains { $0.contains(ClaudeJobLaunchArguments.continueWhereItStoppedTurnText) })
+        await jobCenter.shutDown()
+    }
+
+    // A session that refuses to run its job (here a job that isn't Claude Code's) fails
+    // the job, rather than leaving it queued where nothing would start it again.
+    @Test(.timeLimit(.minutes(1)))
+    func jobWhoseSessionRefusesToRunFails() async throws {
+        let harness = try Harness.make()
+        defer { harness.remove() }
+        let earlierLaunchStore = JobStore(rootDirectoryURL: harness.storeRootURL, agentFolderURL: harness.agentFolderURL)
+        let codexJobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .codex, modelIdentifier: "", createdAt: .now)
+        try await earlierLaunchStore.create(codexJobRecord)
+
+        let jobCenter = harness.makeJobCenter()
+        let collector = startCollecting(jobCenter)
+        await jobCenter.start()
+
+        let expectedFailure = JobLifecycleState.finished(outcome: .failed(reason: .couldNotStart(detail: ClaudeJobSessionError.notAClaudeCodeJob(codexJobRecord.id).description)))
+        await collector.waitUntil { $0.lifecycleState(of: codexJobRecord.id) == expectedFailure }
+        #expect(try harness.launchCount() == 0)
+        await jobCenter.shutDown()
+    }
+
+    // The loaded records reach the app before jobs are reported available, so it never
+    // shows an empty list as the real one.
+    @Test(.timeLimit(.minutes(1)))
+    func availableArrivesAfterTheLoadedRecords() async throws {
+        let harness = try Harness.make()
+        defer { harness.remove() }
+        let jobCenter = harness.makeJobCenter()
+        let collector = startCollecting(jobCenter)
+        await jobCenter.start()
+
+        await collector.waitUntil { $0.availabilities.contains(.available) }
+        #expect(await collector.hadLoadedRecordsWhenAvailable == true)
         await jobCenter.shutDown()
     }
 

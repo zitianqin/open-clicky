@@ -42,11 +42,16 @@ struct JobStoreTests {
         )
     }
 
-    private func makeStore(in temporaryFolderURL: URL, runningProcessIdentities: Set<JobProcessIdentity> = []) -> JobStore {
+    private func makeStore(
+        in temporaryFolderURL: URL,
+        runningProcessIdentities: Set<JobProcessIdentity> = [],
+        publishChange: @escaping JobStore.ChangePublisher = { _ in }
+    ) -> JobStore {
         JobStore(
             rootDirectoryURL: temporaryFolderURL.appending(path: "store", directoryHint: .isDirectory),
             agentFolderURL: agentFolderURL(in: temporaryFolderURL),
-            processLivenessChecker: FakeProcessLivenessChecker(runningProcessIdentities: runningProcessIdentities)
+            processLivenessChecker: FakeProcessLivenessChecker(runningProcessIdentities: runningProcessIdentities),
+            publishChange: publishChange
         )
     }
 
@@ -139,7 +144,8 @@ struct JobStoreTests {
     @Test func changesArePublishedInOrderEvenWhenASaveFails() async throws {
         let temporaryFolderURL = makeTemporaryFolderURL()
         let jobRecord = try makeRecord(in: temporaryFolderURL)
-        let store = makeStore(in: temporaryFolderURL)
+        let (publishedChangeStream, publishedChangeContinuation) = AsyncStream.makeStream(of: JobStoreChange.self)
+        let store = makeStore(in: temporaryFolderURL) { publishedChangeContinuation.yield($0) }
         try await store.create(jobRecord)
         try await store.applyLifecycleEvent(.slotGranted, to: jobRecord.id, at: creationDate)
         let recordFolderURL = recordFolderURL(of: jobRecord.id, in: temporaryFolderURL)
@@ -157,7 +163,7 @@ struct JobStoreTests {
         try await store.deleteJob(jobRecord.id)
 
         var publishedChanges: [JobStoreChange] = []
-        for await change in store.changes {
+        for await change in publishedChangeStream {
             publishedChanges.append(change)
             if case .recordRemoved = change { break }
         }

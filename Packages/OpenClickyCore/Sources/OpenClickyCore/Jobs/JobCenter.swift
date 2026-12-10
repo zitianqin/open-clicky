@@ -2,7 +2,8 @@ import Darwin
 import Foundation
 import os
 
-// What `JobCenter` tells the app, for its cards and panel. One consumer.
+// What `JobCenter` tells the app, for its cards and panel, in one stream in the order it
+// happened: at launch the loaded records come before `.available`. One consumer.
 public enum JobCenterEvent: Hashable, Sendable {
     case availabilityChanged(JobsAvailability)
     // The store's changes, in the order they were made (see `JobStore.changes`): the only
@@ -61,18 +62,23 @@ public enum JobCenterError: Error, Hashable, Sendable, CustomStringConvertible {
 //
 // - Launch (`start()`): lock the jobs folder (one OpenClicky at a time) → load records →
 //   end processes an earlier launch left running → recover the records (working jobs
-//   become interrupted) → queue the jobs still waiting. Every directive and action waits
-//   for this to finish, so none ever sees a job as an earlier launch left it.
+//   become interrupted) → queue the jobs still waiting. Every directive, the recall
+//   block, Cancel, Resume and Dismiss wait for this to finish, so none ever sees a job as
+//   an earlier launch left it. Approvals and Force stop need the job's running session,
+//   and no session exists before recovery has finished.
 // - Slots: at most `JobRunQueue.maximumConcurrentlyRunningJobCount` jobs hold a slot,
 //   first come first served. A job's slot covers resolving Claude Code and its session's
 //   whole turn; when the turn's process has exited, the next waiting job starts.
 // - Quit (`shutDown()`): every running session stops (interrupted, resumable), bounded
-//   by `AgentProcess.shutDown()`'s escalation; waiting jobs stay queued for the next
-//   launch.
-// - Records: published only through the store's ordered `changes`.
+//   by `AgentProcess.shutDown()`'s escalation; waiting jobs, and jobs still resolving
+//   Claude Code, stay queued for the next launch.
+// - Records: published only as the store's changes (`JobStore.ChangePublisher`), sent
+//   straight into `events` from the store's actor, so they keep their order with
+//   everything else the center sends.
 public actor JobCenter {
     // Resolves the Claude Code to run a job with, each time a job starts, so installing,
-    // signing in or updating needs no relaunch.
+    // signing in or updating needs no relaunch. Quit doesn't wait for it: a run still
+    // resolving has spawned nothing, so its task is cancelled and dropped.
     public typealias ClaudeJobConfigurationResolver = @Sendable () async -> Result<ClaudeJobSession.Configuration, JobAgentUnavailableError>
     // Called with true when the first job takes a slot and false when the last frees
     // one: the app holds a power assertion (keeping the Mac from idle sleep) in between.
@@ -97,22 +103,24 @@ public actor JobCenter {
     private var isQuitting = false
     // Held open (with its lock) for the app's life; the kernel releases it on exit.
     private var jobsFolderLockFileDescriptor: Int32?
+    // Which jobs hold a slot and which wait, including a job queued again behind its own
+    // run. `activeJobRunsByJobID` has exactly the jobs in `runQueue.runningJobIDs`.
     private var runQueue: JobRunQueue
-    // The jobs holding a slot, and how far each has got.
+    // The run of each job holding a slot.
     private var activeJobRunsByJobID: [JobID: ActiveJobRun] = [:]
-    // Each slot's work, from resolving Claude Code to the session's end; awaited at quit.
-    private var jobRunTasksByJobID: [JobID: Task<Void, Never>] = [:]
-    // Jobs queued again (a Resume or follow-up) while their previous run still holds its
-    // slot (its turn is over, the session is winding down, or a cancel landed while
-    // Claude Code was being looked up). They rejoin the queue when that run ends.
-    private var jobIDsQueuedAgainWhileHoldingASlot: Set<JobID> = []
     private var lastReportedIsAnyJobRunning = false
 
-    private enum ActiveJobRun {
-        // Looking for Claude Code; no session yet. A cancel in this phase is recorded
-        // here, so the session is never made.
-        case resolvingAgent(isCancelled: Bool)
-        case running(ClaudeJobSession)
+    private struct ActiveJobRun {
+        enum Phase {
+            // Looking for Claude Code; no session yet. A cancel in this phase is recorded
+            // here, so the session is never made.
+            case resolvingAgent(isCancelled: Bool)
+            case running(ClaudeJobSession)
+        }
+
+        var phase: Phase
+        // The slot's work, from resolving Claude Code to the session's end.
+        let task: Task<Void, Never>
     }
 
     private static let logger = Logger(subsystem: "com.openclicky.core", category: "JobCenter")
@@ -149,14 +157,13 @@ public actor JobCenter {
         self.resolveClaudeJobConfiguration = resolveClaudeJobConfiguration
         self.anyJobRunningChanged = anyJobRunningChanged
         runQueue = JobRunQueue(maximumRunningJobCount: maximumRunningJobCount)
-        store = JobStore(rootDirectoryURL: storeRootDirectoryURL, agentFolderURL: agentFolderURL)
-        (events, eventsContinuation) = AsyncStream.makeStream(of: JobCenterEvent.self)
-        // Forwards the store's changes from the first one, in order. Ends when the store
-        // goes away.
-        Task { [storeChanges = store.changes, eventsContinuation] in
-            for await storeChange in storeChanges {
-                eventsContinuation.yield(.storeChanged(storeChange))
-            }
+        let (events, eventsContinuation) = AsyncStream.makeStream(of: JobCenterEvent.self)
+        self.events = events
+        self.eventsContinuation = eventsContinuation
+        // Yielded on the store's actor before the change returns, so a change is in
+        // `events` before anything the center sends after it.
+        store = JobStore(rootDirectoryURL: storeRootDirectoryURL, agentFolderURL: agentFolderURL) { storeChange in
+            eventsContinuation.yield(.storeChanged(storeChange))
         }
     }
 
@@ -234,9 +241,11 @@ public actor JobCenter {
             return .failure(.couldNotLockJobsFolder(path: storeFolderPath, detail: error.localizedDescription))
         }
         let lockFilePath = storeRootDirectoryURL.appending(path: jobsFolderLockFileName, directoryHint: .notDirectory).path
-        // Close-on-exec: job CLIs must not inherit the lock and keep holding it.
         let ownerReadWritePermissions: mode_t = 0o600
-        let lockFileDescriptor = open(lockFilePath, O_RDWR | O_CREAT | O_CLOEXEC, ownerReadWritePermissions)
+        // Close-on-exec: job CLIs must not inherit the lock and keep holding it.
+        // No-follow: a link planted in the lock file's place can't make OpenClicky create
+        // or lock a file elsewhere.
+        let lockFileDescriptor = open(lockFilePath, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, ownerReadWritePermissions)
         guard lockFileDescriptor >= 0 else {
             return .failure(.couldNotLockJobsFolder(path: storeFolderPath, detail: String(cString: strerror(errno))))
         }
@@ -373,19 +382,21 @@ public actor JobCenter {
     // running one is interrupted by its session and finishes as cancelled.
     public func cancel(_ jobID: JobID) async throws(JobCenterError) {
         try await requireJobsAvailable()
-        switch activeJobRunsByJobID[jobID] {
-        case .running(let session):
+        // Also drops it being queued again behind its own run, so it doesn't run again.
+        runQueue.removeWaitingJob(jobID)
+        switch activeJobRunsByJobID[jobID]?.phase {
+        case .running(let session)?:
             do {
                 try await session.cancel()
             } catch {
                 throw .session(error)
             }
             return
-        case .resolvingAgent:
+        case .resolvingAgent?:
             // Recorded before any suspension, so the session is never made.
-            activeJobRunsByJobID[jobID] = .resolvingAgent(isCancelled: true)
+            activeJobRunsByJobID[jobID]?.phase = .resolvingAgent(isCancelled: true)
         case nil:
-            runQueue.removeQueuedJob(jobID)
+            break
         }
         try await applyLifecycleEventKeepingUnsavedChanges(.cancelRequested, to: jobID)
     }
@@ -430,7 +441,7 @@ public actor JobCenter {
     }
 
     private func runningSession(of jobID: JobID) throws(JobCenterError) -> ClaudeJobSession {
-        guard case .running(let session) = activeJobRunsByJobID[jobID] else {
+        guard case .running(let session)? = activeJobRunsByJobID[jobID]?.phase else {
             throw .jobNotRunning(jobID)
         }
         return session
@@ -457,21 +468,18 @@ public actor JobCenter {
 
     // MARK: Slots
 
-    // For a job the store has just queued (created, resumed).
+    // For a job the store has just queued (created, resumed). A job still holding a slot
+    // is queued again behind its own run (`JobRunQueue.enqueue`).
     private func enqueue(_ jobID: JobID) {
         // Quitting: the job stays queued in the store for the next launch.
         guard !isQuitting else { return }
-        guard activeJobRunsByJobID[jobID] == nil else {
-            jobIDsQueuedAgainWhileHoldingASlot.insert(jobID)
-            return
-        }
         startJobs(runQueue.enqueue(jobID))
     }
 
     private func startJobs(_ jobIDs: [JobID]) {
         for jobID in jobIDs {
-            activeJobRunsByJobID[jobID] = .resolvingAgent(isCancelled: false)
-            jobRunTasksByJobID[jobID] = Task { await runJob(jobID) }
+            // `runJob` runs on this actor, so it can't start before the run is stored.
+            activeJobRunsByJobID[jobID] = ActiveJobRun(phase: .resolvingAgent(isCancelled: false), task: Task { await runJob(jobID) })
         }
         reportWhetherAnyJobIsRunning()
     }
@@ -479,42 +487,60 @@ public actor JobCenter {
     // One slot's work: resolve Claude Code, run the job's session to its end, free the slot.
     private func runJob(_ jobID: JobID) async {
         let configurationResolution = await resolveClaudeJobConfiguration()
-        guard case .resolvingAgent(isCancelled: false) = activeJobRunsByJobID[jobID], !isQuitting else {
-            // Cancelled (the store has it) or quitting (it stays queued): nothing to run.
+        // Quitting: `shutDown` drops a run still resolving and frees its slot itself, and
+        // the job stays queued for the next launch.
+        guard !isQuitting else { return }
+        guard case .resolvingAgent(isCancelled: false)? = activeJobRunsByJobID[jobID]?.phase else {
+            // Cancelled (the store has it): nothing to run.
             finishJobRun(jobID)
             return
         }
         switch configurationResolution {
         case .failure(let agentUnavailableError):
-            await failJobBecauseClaudeCodeIsUnavailable(jobID, detail: agentUnavailableError.detail)
+            await failJobThatCouldNotStart(jobID, detail: agentUnavailableError.detail)
         case .success(let configuration):
             let session = ClaudeJobSession(jobID: jobID, store: store, configuration: configuration)
-            activeJobRunsByJobID[jobID] = .running(session)
-            await withTaskGroup(of: Void.self) { sessionWork in
+            activeJobRunsByJobID[jobID]?.phase = .running(session)
+            let sessionMisuse = await withTaskGroup(of: ClaudeJobSessionError?.self) { sessionWork in
                 sessionWork.addTask { [eventsContinuation] in
                     for await sessionUpdate in session.updates {
                         Self.forward(sessionUpdate, of: jobID, to: eventsContinuation)
                     }
+                    return nil
                 }
                 sessionWork.addTask {
                     do throws(ClaudeJobSessionError) {
                         try await session.run()
+                        return nil
                     } catch {
-                        Self.logger.error("Job \(jobID.shortID.rawValue, privacy: .public)'s session refused to run: \(error.description, privacy: .private)")
+                        return error
                     }
                 }
+                var sessionMisuse: ClaudeJobSessionError?
+                for await childResult in sessionWork {
+                    if let childResult {
+                        sessionMisuse = childResult
+                    }
+                }
+                return sessionMisuse
+            }
+            if let sessionMisuse {
+                // The session refused the job (for example it had no turn to run). Failed
+                // rather than left queued, where nothing would ever start it again.
+                Self.logger.error("Job \(jobID.shortID.rawValue, privacy: .public)'s session refused to run: \(sessionMisuse.description, privacy: .private)")
+                await failJobThatCouldNotStart(jobID, detail: sessionMisuse.description)
             }
         }
         finishJobRun(jobID)
     }
 
-    // The job takes its slot and fails at once, with the setup hint and Resume.
-    private func failJobBecauseClaudeCodeIsUnavailable(_ jobID: JobID, detail: String) async {
+    // The queued job takes its slot and fails at once, with the reason and Resume.
+    private func failJobThatCouldNotStart(_ jobID: JobID, detail: String) async {
         for event in [JobLifecycleEvent.slotGranted, .turnFinished(.failed(reason: .couldNotStart(detail: detail)))] {
             do {
                 try await store.applyLifecycleEvent(event, to: jobID, at: .now)
             } catch {
-                Self.logger.error("Failing job \(jobID.shortID.rawValue, privacy: .public) for a missing Claude Code failed: \(error.description, privacy: .private)")
+                Self.logger.error("Recording that job \(jobID.shortID.rawValue, privacy: .public) couldn't start failed: \(error.description, privacy: .private)")
                 guard Self.isKeptInMemory(error) else { return }
             }
         }
@@ -536,12 +562,7 @@ public actor JobCenter {
 
     private func finishJobRun(_ jobID: JobID) {
         activeJobRunsByJobID[jobID] = nil
-        jobRunTasksByJobID[jobID] = nil
-        var jobIDsToStart = runQueue.runningJobFinished(jobID)
-        if jobIDsQueuedAgainWhileHoldingASlot.remove(jobID) != nil, !isQuitting {
-            jobIDsToStart += runQueue.enqueue(jobID)
-        }
-        startJobs(jobIDsToStart)
+        startJobs(runQueue.runningJobFinished(jobID))
     }
 
     private func reportWhetherAnyJobIsRunning() {
@@ -555,24 +576,31 @@ public actor JobCenter {
 
     // Stops every running job as interrupted (resumable on the next launch) and returns
     // once their processes are gone, bounded by `AgentProcess.shutDown()`'s escalation.
-    // A job still resolving Claude Code is waited for (the login-shell lookup has its own
-    // timeout) and then not started. Waiting jobs stay queued.
+    // A job still resolving Claude Code has spawned nothing, so it isn't waited for: its
+    // run is cancelled and dropped, and it stays queued like the waiting jobs.
     public func shutDown() async {
         isQuitting = true
         setAvailability(.unavailable(.quitting))
         // Leftovers from the earlier launch are being ended; that finishes first, and
         // starts nothing now.
         await launchRecovery?.value
-        for queuedJobID in runQueue.queuedJobIDs {
-            runQueue.removeQueuedJob(queuedJobID)
-        }
-        for activeJobRun in activeJobRunsByJobID.values {
-            if case .running(let session) = activeJobRun {
+        runQueue.removeAllWaitingJobs()
+        var sessionRunTasks: [Task<Void, Never>] = []
+        for (jobID, activeJobRun) in activeJobRunsByJobID {
+            switch activeJobRun.phase {
+            case .resolvingAgent:
+                activeJobRun.task.cancel()
+                activeJobRunsByJobID[jobID] = nil
+                // Nothing waits any more, so freeing the slot starts nothing.
+                _ = runQueue.runningJobFinished(jobID)
+            case .running(let session):
                 await session.stopForAppQuit()
+                sessionRunTasks.append(activeJobRun.task)
             }
         }
-        for jobRunTask in Array(jobRunTasksByJobID.values) {
-            await jobRunTask.value
+        reportWhetherAnyJobIsRunning()
+        for sessionRunTask in sessionRunTasks {
+            await sessionRunTask.value
         }
     }
 }

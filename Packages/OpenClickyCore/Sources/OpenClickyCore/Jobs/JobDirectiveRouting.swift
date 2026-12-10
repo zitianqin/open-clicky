@@ -118,7 +118,7 @@ public enum JobDirectiveRefusal: Error, Hashable, Sendable, CustomStringConverti
 }
 
 // What to do with a JOB directive.
-public enum JobDirectiveRoute: Hashable, Sendable {
+enum JobDirectiveRoute: Hashable, Sendable {
     case startNew(title: String, brief: String)
     // Resume the finished job (if it isn't still queued), then queue the text as its
     // next turn.
@@ -130,10 +130,10 @@ public enum JobDirectiveRoute: Hashable, Sendable {
 // Decides what a parsed JOB directive from a chat reply does, from the chat's agent,
 // whether jobs are available and the job's record as it is now. Pure: `JobCenter`
 // carries the route out.
-public enum JobDirectiveRouting {
+enum JobDirectiveRouting {
     // `jobRecords` are the stored jobs; continue and cancel name one by short id (the
     // parser already checked the id was in this turn's recall block).
-    public static func route(
+    static func route(
         _ parsedDirective: Result<JobDirective, JobDirectiveRejection>,
         chatAgentKind: AgentKind,
         jobsAvailability: JobsAvailability,
