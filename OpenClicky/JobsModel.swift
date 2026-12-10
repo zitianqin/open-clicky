@@ -1,0 +1,390 @@
+//
+//  JobsModel.swift
+//  OpenClicky
+//
+//  The app's thin, published view of OpenClickyCore's `JobCenter`, which
+//  runs every background job. It mirrors the center's events for the job
+//  cards and the panel's Jobs list, forwards directives and card actions to
+//  the center, finds Claude Code for each job, and keeps the Mac awake while
+//  a job runs. All job logic (queueing, recovery, quit, routing) is the
+//  package's; nothing here re-derives it.
+//
+
+import AppKit
+import Combine
+import Foundation
+import OpenClickyCore
+import os
+
+/// Stream-only notes from a job's current turn (`JobCenterEvent`): tools it
+/// asked for that Claude Code doesn't have, and tool uses Claude Code
+/// refused (outside the job folder, or denied by the user). Not kept in the
+/// record, so they're gone after a relaunch.
+struct JobTurnNotes: Equatable {
+    var unavailableToolNames: [String] = []
+    var refusedToolNames: [String] = []
+}
+
+/// One card's content: the package's presentation plus the app-side lines
+/// that come from the event stream rather than the record.
+struct JobCardContent: Identifiable, Equatable {
+    let presentation: JobCardPresentation
+    /// What the agent is doing now; only while the job is running or needs
+    /// the user (the last line can arrive after the job finished).
+    let activityLine: String?
+    let turnNotes: JobTurnNotes
+    /// Why the last button pressed on this card didn't work.
+    let actionFailureLine: String?
+
+    var id: JobID { presentation.jobID }
+}
+
+/// Created once by `CompanionManager`. `start()` at launch, `shutDown()` on quit.
+@MainActor
+final class JobsModel: ObservableObject {
+    /// Whether jobs can be used; while they can't, the panel says why and
+    /// every directive is refused by the center.
+    @Published private(set) var availability: JobsAvailability = .unavailable(.notStartedYet)
+    /// Every job's record, as the store last published it.
+    @Published private(set) var jobRecordsByJobID: [JobID: JobRecord] = [:]
+    /// Job folders in the store that couldn't be read at launch.
+    @Published private(set) var recordLoadFailures: [JobRecordLoadFailure] = []
+    @Published private(set) var activityLineByJobID: [JobID: String] = [:]
+    @Published private(set) var turnNotesByJobID: [JobID: JobTurnNotes] = [:]
+    @Published private(set) var actionFailureLineByJobID: [JobID: String] = [:]
+
+    /// Where job folders are made: `~/OpenClicky Jobs`, outside Desktop,
+    /// Documents and Downloads so creating it asks for no permission.
+    let agentFolderURL: URL
+
+    /// The job records, in Application Support: outside every folder a job's
+    /// CLI may write (`JobRecord`), so a job can't edit its own record.
+    private static let jobsStoreFolderURL = URL.applicationSupportDirectory
+        .appending(path: "OpenClicky/Jobs", directoryHint: .isDirectory)
+
+    /// Sent back to the job's agent as the reason when the user presses Deny,
+    /// so it can carry on another way.
+    private static let deniedApprovalMessage = "The user denied this request."
+    /// Named in the power assertion, which `pmset -g assertions` lists.
+    private static let keepAwakeReason = "Running OpenClicky background jobs"
+
+    private let jobCenter: JobCenter
+    /// The center reports "a job holds a slot" changes on its own executor;
+    /// they're passed through this stream so the main actor sees them in order.
+    private let anyJobRunningChanges: AsyncStream<Bool>
+    private var eventsConsumptionTask: Task<Void, Never>?
+    private var anyJobRunningConsumptionTask: Task<Void, Never>?
+    /// Held while any job holds a slot, so idle sleep and App Nap don't
+    /// suspend a job. Closing the lid still sleeps the Mac.
+    private var keepAwakeActivity: NSObjectProtocol?
+
+    private nonisolated static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "JobsModel")
+
+    init() {
+        let agentFolderURL = JobWorkspaceLayout.defaultAgentFolderURL(homeDirectoryURL: URL.homeDirectory)
+        self.agentFolderURL = agentFolderURL
+        let (anyJobRunningChanges, anyJobRunningChangesContinuation) = AsyncStream.makeStream(of: Bool.self)
+        self.anyJobRunningChanges = anyJobRunningChanges
+        jobCenter = JobCenter(
+            storeRootDirectoryURL: Self.jobsStoreFolderURL,
+            agentFolderURL: agentFolderURL,
+            resolveClaudeJobConfiguration: Self.resolveClaudeJobConfiguration,
+            anyJobRunningChanged: Self.makeAnyJobRunningChangeHandler(yieldingInto: anyJobRunningChangesContinuation)
+        )
+    }
+
+    /// Starts consuming the center's events, then its launch recovery.
+    func start() {
+        guard eventsConsumptionTask == nil else { return }
+        let jobCenterEvents = jobCenter.events
+        eventsConsumptionTask = Task { [weak self] in
+            for await jobCenterEvent in jobCenterEvents {
+                self?.apply(jobCenterEvent)
+            }
+        }
+        let anyJobRunningChanges = anyJobRunningChanges
+        anyJobRunningConsumptionTask = Task { [weak self] in
+            for await isAnyJobRunning in anyJobRunningChanges {
+                self?.keepMacAwake(isAnyJobRunning)
+            }
+        }
+        Task {
+            await jobCenter.start()
+        }
+    }
+
+    /// Stops every running job as interrupted (resumable next launch) and
+    /// returns once their processes are gone.
+    func shutDown() async {
+        await jobCenter.shutDown()
+        keepMacAwake(false)
+    }
+
+    // MARK: - Chat
+
+    /// The "your jobs" block for a chat turn on `chatAgentKind`, or nil:
+    /// jobs run on Claude Code only, so a Codex turn gets none. A block that
+    /// can't be made is logged and the turn goes without it; continue and
+    /// cancel are then refused by the parser, which is safe.
+    func makeRecallBlock(forChatAgentKind chatAgentKind: AgentKind) async -> JobRecallBlock? {
+        guard chatAgentKind == .claudeCode else { return nil }
+        do {
+            return try await jobCenter.makeRecallBlock()
+        } catch {
+            Self.logger.error("Couldn't make the jobs recall block: \(String(describing: error), privacy: .private)")
+            return nil
+        }
+    }
+
+    /// Carries out a chat reply's JOB directive and returns the line to say
+    /// afterwards, or nil when the chat's own acknowledgement is enough (a
+    /// new job: its card appears). Continue and cancel name the job's title,
+    /// read from its record, so the user hears which job the chat agent
+    /// picked even if text it read steered it at another one.
+    func handle(
+        _ parsedJobDirective: Result<JobDirective, JobDirectiveRejection>,
+        chatAgentKind: AgentKind,
+        modelIdentifier: String
+    ) async -> String? {
+        let jobDirectiveOutcome = await jobCenter.handle(parsedJobDirective, chatAgentKind: chatAgentKind, modelIdentifier: modelIdentifier)
+        switch jobDirectiveOutcome {
+        case .started:
+            return nil
+        case .followUpQueued(let jobID):
+            return "Sent that to \(spokenTitle(of: jobID))."
+        case .cancelRequested(let jobID):
+            return "Cancelling \(spokenTitle(of: jobID))."
+        case .refused(let jobDirectiveRefusal):
+            return jobDirectiveRefusal.spokenLine
+        }
+    }
+
+    private func spokenTitle(of jobID: JobID) -> String {
+        guard let jobTitle = jobRecordsByJobID[jobID]?.title else { return "that job" }
+        return "“\(jobTitle)”"
+    }
+
+    // MARK: - Cards and list
+
+    /// The cards to stack, most urgent first, and how many more there are.
+    var cardStack: (visibleCards: [JobCardContent], hiddenCardCount: Int) {
+        let (visibleCardPresentations, hiddenCardCount) = JobCardPresentation.cardStack(from: Array(jobRecordsByJobID.values))
+        return (visibleCardPresentations.map(makeCardContent(for:)), hiddenCardCount)
+    }
+
+    /// Every job, most recently changed first, for the panel's list.
+    var jobRecordsMostRecentFirst: [JobRecord] {
+        jobRecordsByJobID.values.sorted { $0.wasChangedMoreRecently(than: $1) }
+    }
+
+    private func makeCardContent(for cardPresentation: JobCardPresentation) -> JobCardContent {
+        let jobID = cardPresentation.jobID
+        let isWorkingOrWaitingOnUser: Bool
+        switch jobRecordsByJobID[jobID]?.lifecycleState {
+        case .running?, .needsYou?:
+            isWorkingOrWaitingOnUser = true
+        default:
+            isWorkingOrWaitingOnUser = false
+        }
+        return JobCardContent(
+            presentation: cardPresentation,
+            activityLine: isWorkingOrWaitingOnUser ? activityLineByJobID[jobID] : nil,
+            turnNotes: turnNotesByJobID[jobID] ?? JobTurnNotes(),
+            actionFailureLine: actionFailureLineByJobID[jobID]
+        )
+    }
+
+    /// A card button. Details and the Resume warning are the card's own;
+    /// everything else goes to the center.
+    func perform(_ jobCardAction: JobCardAction, on jobID: JobID) {
+        actionFailureLineByJobID[jobID] = nil
+        switch jobCardAction {
+        case .cancel:
+            runCenterAction(on: jobID) { jobCenter in try await jobCenter.cancel(jobID) }
+        case .allowOnce(let requestID):
+            runCenterAction(on: jobID) { jobCenter in try await jobCenter.answerApproval(of: jobID, requestID: requestID, decision: .allowOnce) }
+        case .deny(let requestID):
+            runCenterAction(on: jobID) { jobCenter in
+                try await jobCenter.answerApproval(of: jobID, requestID: requestID, decision: .deny(message: Self.deniedApprovalMessage))
+            }
+        case .forceStop:
+            runCenterAction(on: jobID) { jobCenter in try await jobCenter.forceStop(jobID) }
+        case .resume, .resumeAfterConfirming:
+            runCenterAction(on: jobID) { jobCenter in try await jobCenter.resume(jobID) }
+        case .dismiss:
+            setDismissed(true, for: jobID)
+        case .openFolder:
+            openFolder(of: jobID)
+        case .showDetails:
+            break
+        }
+    }
+
+    /// Hides or brings back a job's card. The Jobs list brings one back.
+    func setDismissed(_ isDismissed: Bool, for jobID: JobID) {
+        runCenterAction(on: jobID) { jobCenter in try await jobCenter.setDismissed(isDismissed, for: jobID) }
+    }
+
+    /// Shows the job's folder in a Finder window. Never opens anything in it.
+    func openFolder(of jobID: JobID) {
+        Task {
+            guard let jobWorkspace = await workspace(of: jobID) else { return }
+            guard jobWorkspace.isFolderPresent else {
+                actionFailureLineByJobID[jobID] = "The job folder is gone"
+                return
+            }
+            if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: jobWorkspace.folderURL.path) {
+                Self.logger.error("Finder didn't show job \(jobID.shortID.rawValue, privacy: .public)'s folder")
+                actionFailureLineByJobID[jobID] = "Finder couldn't show the job folder"
+            }
+        }
+    }
+
+    /// Selects an output file the job reported in Finder, only if it is
+    /// inside the job's folder. Revealed, never opened: the path came from a
+    /// model, and an app or script must not run from one click.
+    func revealOutputFile(reportedPath: String, of jobID: JobID) {
+        Task {
+            guard let jobWorkspace = await workspace(of: jobID) else { return }
+            guard let outputFileURL = jobWorkspace.outputFileURL(forReportedPath: reportedPath) else {
+                Self.logger.error("Not revealing an output path outside job \(jobID.shortID.rawValue, privacy: .public)'s folder: \(reportedPath, privacy: .private)")
+                actionFailureLineByJobID[jobID] = "That file is outside the job folder"
+                return
+            }
+            guard FileManager.default.fileExists(atPath: outputFileURL.path) else {
+                actionFailureLineByJobID[jobID] = "That file isn't in the job folder any more"
+                return
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([outputFileURL])
+        }
+    }
+
+    /// Shows the folder that holds every job, if one has been made yet.
+    func openAgentFolder() {
+        guard FileManager.default.fileExists(atPath: agentFolderURL.path) else { return }
+        if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: agentFolderURL.path) {
+            Self.logger.error("Finder didn't show the jobs folder")
+        }
+    }
+
+    /// Selects an unreadable record's folder in Finder.
+    func revealRecordFolder(of recordLoadFailure: JobRecordLoadFailure) {
+        NSWorkspace.shared.activateFileViewerSelecting([recordLoadFailure.recordFolderURL])
+    }
+
+    private func workspace(of jobID: JobID) async -> JobWorkspace? {
+        do {
+            return try await jobCenter.workspace(for: jobID)
+        } catch {
+            let failureDescription = String(describing: error)
+            Self.logger.error("Job \(jobID.shortID.rawValue, privacy: .public)'s folder: \(failureDescription, privacy: .private)")
+            actionFailureLineByJobID[jobID] = failureDescription
+            return nil
+        }
+    }
+
+    /// Runs a card action on the center; a failure is logged and shown on
+    /// the job's card until its next action.
+    private func runCenterAction(on jobID: JobID, _ centerAction: @escaping (JobCenter) async throws -> Void) {
+        Task {
+            do {
+                try await centerAction(jobCenter)
+            } catch {
+                // `JobCenterError` describes itself in a line the card can show.
+                let failureDescription = String(describing: error)
+                Self.logger.error("Job \(jobID.shortID.rawValue, privacy: .public) action failed: \(failureDescription, privacy: .private)")
+                actionFailureLineByJobID[jobID] = failureDescription
+            }
+        }
+    }
+
+    // MARK: - Events
+
+    private func apply(_ jobCenterEvent: JobCenterEvent) {
+        switch jobCenterEvent {
+        case .availabilityChanged(let newAvailability):
+            availability = newAvailability
+        case .storeChanged(.recordsLoaded(let loadedJobRecords)):
+            jobRecordsByJobID = Dictionary(uniqueKeysWithValues: loadedJobRecords.map { ($0.id, $0) })
+        case .storeChanged(.recordChanged(let changedJobRecord)):
+            let previousLifecycleState = jobRecordsByJobID[changedJobRecord.id]?.lifecycleState
+            if changedJobRecord.lifecycleState == .starting, previousLifecycleState != .starting {
+                // A new turn: the last turn's activity and notes are over.
+                activityLineByJobID[changedJobRecord.id] = nil
+                turnNotesByJobID[changedJobRecord.id] = nil
+            }
+            if previousLifecycleState != changedJobRecord.lifecycleState {
+                actionFailureLineByJobID[changedJobRecord.id] = nil
+            }
+            jobRecordsByJobID[changedJobRecord.id] = changedJobRecord
+        case .storeChanged(.recordRemoved(let removedJobID)):
+            jobRecordsByJobID[removedJobID] = nil
+            activityLineByJobID[removedJobID] = nil
+            turnNotesByJobID[removedJobID] = nil
+            actionFailureLineByJobID[removedJobID] = nil
+        case .recordsFailedToLoad(let loadFailures):
+            recordLoadFailures = loadFailures
+        case .activityChanged(let jobID, let activityLine):
+            activityLineByJobID[jobID] = activityLine
+        case .requestedToolsUnavailable(let jobID, let toolNames):
+            turnNotesByJobID[jobID, default: JobTurnNotes()].unavailableToolNames = toolNames
+        case .toolUsesRefused(let jobID, let refusedToolUses):
+            var turnNotes = turnNotesByJobID[jobID] ?? JobTurnNotes()
+            for refusedToolUse in refusedToolUses where !turnNotes.refusedToolNames.contains(refusedToolUse.toolName) {
+                turnNotes.refusedToolNames.append(refusedToolUse.toolName)
+            }
+            turnNotesByJobID[jobID] = turnNotes
+        }
+    }
+
+    private func keepMacAwake(_ isAnyJobRunning: Bool) {
+        if isAnyJobRunning, keepAwakeActivity == nil {
+            // `.userInitiated` includes `.idleSystemSleepDisabled`.
+            keepAwakeActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: Self.keepAwakeReason)
+        } else if !isAnyJobRunning, let keepAwakeActivity {
+            ProcessInfo.processInfo.endActivity(keepAwakeActivity)
+            self.keepAwakeActivity = nil
+        }
+    }
+
+    /// The center calls this on its own executor, so it's made outside the
+    /// main actor (a closure formed in this class could be taken for a
+    /// main-actor one); the stream hands each change to the main actor in order.
+    private nonisolated static func makeAnyJobRunningChangeHandler(
+        yieldingInto anyJobRunningChangesContinuation: AsyncStream<Bool>.Continuation
+    ) -> JobCenter.AnyJobRunningChangeHandler {
+        { isAnyJobRunning in
+            anyJobRunningChangesContinuation.yield(isAnyJobRunning)
+        }
+    }
+
+    // MARK: - Claude Code for jobs
+
+    /// Finds Claude Code and checks it can run, each time a job starts, so
+    /// installing, signing in or updating needs no relaunch. Off the main
+    /// actor: it runs the CLI and the user's login shell. The time it took
+    /// is logged, since every job start waits for it.
+    @concurrent
+    private nonisolated static func resolveClaudeJobConfiguration() async -> Result<ClaudeJobSession.Configuration, JobAgentUnavailableError> {
+        let resolutionStartInstant = ContinuousClock.now
+        defer {
+            logger.notice("Finding Claude Code for a job took \(String(describing: ContinuousClock.now - resolutionStartInstant), privacy: .public)")
+        }
+        let claudeCode = AgentKind.claudeCode
+        guard case .found(let executableURL, let environment) = await AgentExecutableLocator().resolve(claudeCode) else {
+            return .failure(JobAgentUnavailableError(detail: "\(claudeCode.displayName) isn't installed. \(claudeCode.installHint)"))
+        }
+        do {
+            switch try await claudeCode.checkSetup(executableURL: executableURL, environment: environment) {
+            case .ready:
+                return .success(ClaudeJobSession.Configuration(executableURL: executableURL, resolvedEnvironment: environment))
+            case .notLoggedIn:
+                return .failure(JobAgentUnavailableError(detail: "\(claudeCode.displayName) isn't logged in. \(claudeCode.loginHint)"))
+            case .needsUpdate(let installedVersion, let minimumTestedVersion):
+                return .failure(JobAgentUnavailableError(detail: "\(claudeCode.displayName) \(installedVersion) is older than \(minimumTestedVersion). \(claudeCode.updateHint)"))
+            }
+        } catch {
+            return .failure(JobAgentUnavailableError(detail: "Couldn't check \(claudeCode.displayName): \(error)"))
+        }
+    }
+}

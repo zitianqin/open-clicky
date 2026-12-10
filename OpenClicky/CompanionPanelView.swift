@@ -4,7 +4,7 @@
 //
 //  The SwiftUI content hosted inside the menu bar panel. Shows the companion
 //  voice status, push-to-talk shortcut, permissions, the agent and its
-//  model, and the way into the settings window. Designed to feel like
+//  model, background jobs, and the way into the settings window. Designed to feel like
 //  Loom's recording panel — dark, rounded, minimal, and special.
 //
 
@@ -45,6 +45,11 @@ struct CompanionPanelView: View {
                 speechRecognitionSettings: companionManager.speechRecognitionSettings
             )
             .padding(.horizontal, 16)
+
+            JobsListSection(
+                jobsModel: companionManager.jobsModel,
+                agentSetupManager: companionManager.agentSetupManager
+            )
 
             if !companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
                 Spacer()

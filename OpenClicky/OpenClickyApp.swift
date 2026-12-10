@@ -44,6 +44,7 @@ struct OpenClickyApp: App {
 @MainActor
 final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarPanelManager: MenuBarPanelManager?
+    private var jobCardStackPanelManager: JobCardStackPanelManager?
     private let companionManager = CompanionManager()
     private lazy var settingsWindowController = SettingsWindowController(companionManager: companionManager)
 
@@ -59,6 +60,15 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
                 self?.showSettingsWindow()
             }
         )
+        jobCardStackPanelManager = JobCardStackPanelManager(
+            jobsModel: companionManager.jobsModel,
+            isShownInScreenRecordingsPublisher: companionManager.$isShownInScreenRecordings,
+            showAllJobs: { [weak self] in
+                self?.menuBarPanelManager?.showPanel()
+            }
+        )
+        // Also starts the background jobs: launch recovery, then the jobs
+        // still waiting.
         companionManager.start()
         // Auto-open the panel if the user still needs to do something:
         // either they haven't onboarded yet, or permissions were revoked.
@@ -72,12 +82,13 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         settingsWindowController.showSettingsWindow()
     }
 
-    /// Quitting waits for the agent CLI's process to exit, so it is never
-    /// left running after OpenClicky is gone. `applicationWillTerminate`
+    /// Quitting waits for the agent CLI's process and every running job's
+    /// to exit, so none is left running after OpenClicky is gone (running
+    /// jobs become interrupted, with Resume). `applicationWillTerminate`
     /// can't wait for async work, hence the deferred reply here.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task {
-            await companionManager.shutDownAgent()
+            await companionManager.shutDownAgentAndJobs()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
