@@ -211,7 +211,7 @@ final class ShelfPanelManager {
     private static func shelfVoiceActivity(for voiceState: CompanionVoiceState) -> ShelfVoiceActivity {
         switch voiceState {
         case .idle: return .idle
-        case .listening, .dictating: return .listening
+        case .listening, .dictating, .dictatingHandsFree: return .listening
         case .processing: return .thinking
         case .responding: return .speaking
         }

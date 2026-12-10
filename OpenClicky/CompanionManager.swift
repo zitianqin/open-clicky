@@ -25,6 +25,9 @@ enum CompanionVoiceState {
     /// Dictating into another app: from the dictation shortcut's press until
     /// the text is typed or copied. The agent isn't involved.
     case dictating
+    /// Hands-free dictation: recording with no key held, from a double tap
+    /// of the dictation shortcut until the tap that ends it.
+    case dictatingHandsFree
 }
 
 /// Where a shortcut press, push to talk or dictation, has got to, for what
@@ -689,13 +692,18 @@ final class CompanionManager: ObservableObject {
             .combineLatest(
                 buddyDictationManager.$isFinalizingTranscript,
                 buddyDictationManager.$isPreparingToRecord,
-                dictationController.$isDictating
+                dictationController.$isDictating.combineLatest(dictationController.$isDictatingHandsFree)
             )
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] isRecording, isFinalizing, isPreparing, isDictating in
+            .sink { [weak self] isRecording, isFinalizing, isPreparing, dictationStates in
                 guard let self else { return }
+                let (isDictating, isDictatingHandsFree) = dictationStates
                 // Dictation records with the same microphone pipeline, but
                 // shows its own state the whole way, with no spinner.
+                if isDictatingHandsFree {
+                    self.voiceState = .dictatingHandsFree
+                    return
+                }
                 if isDictating {
                     self.voiceState = .dictating
                     return
@@ -954,6 +962,11 @@ final class CompanionManager: ObservableObject {
     }
 
     private func beginPushToTalkPress() {
+        // Push to talk during hands-free dictation ends the dictation and
+        // types it, and this press does nothing more; a dictation tap
+        // waiting for its second tap is thrown away so this press can talk
+        // (see `DictationController.yieldMicrophoneToPushToTalk`).
+        if dictationController.yieldMicrophoneToPushToTalk() { return }
         // A dictation may still be typing its text after its recording ended.
         guard !buddyDictationManager.isDictationInProgress, !dictationController.isDictating else { return }
         isPushToTalkPressInProgress = true

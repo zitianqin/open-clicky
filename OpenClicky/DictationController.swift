@@ -3,9 +3,10 @@
 //  OpenClicky
 //
 //  Dictate anywhere: hold the dictation shortcut, speak, let go, and the
-//  transcript is typed into the field that was focused at the press. The
-//  agent is never asked. Owns the behaviour of a dictation press, so
-//  CompanionManager only routes the shortcut's gestures here.
+//  transcript is typed into the field that was focused at the press. Or
+//  double-tap it, speak with no key held, and tap it again to type the text
+//  (hands-free). The agent is never asked. Owns the behaviour of a dictation
+//  press, so CompanionManager only routes the shortcut's gestures here.
 //
 
 import AppKit
@@ -18,6 +19,11 @@ final class DictationController: ObservableObject {
     /// copied or thrown away. The cursor shows the dictation waveform
     /// meanwhile, and push to talk waits.
     @Published private(set) var isDictating = false
+
+    /// True while hands-free dictation records with no key held: from the
+    /// release of a double tap's second tap until the tap that ends it (or
+    /// an interruption). The cursor shows the hands-free glyph meanwhile.
+    @Published private(set) var isDictatingHandsFree = false
 
     /// One line shown by the cursor: a refusal ("Can't dictate into password
     /// fields"), the clipboard fallback ("Copied. Press ⌘V to paste") or a
@@ -37,13 +43,39 @@ final class DictationController: ObservableObject {
     /// CompanionManager shows the cursor itself while `isBusy`.
     private let updateAnswerInFlightForPress: (ShortcutPressStage) -> Void
 
-    /// Reads what had focus at the press of the dictation in progress. It
-    /// runs alongside the recording, so the insertion waits for it.
+    /// Reads what had focus at the press of the dictation in progress (for
+    /// hands-free, the double tap's second press). It runs alongside the
+    /// recording, so the insertion waits for it.
     private var focusedFieldAtPressTask: Task<FocusedFieldAtPress, Never>?
-    /// True from a press that started dictating until it ends (held,
-    /// tapped or cancelled) or is refused. A press ignored because a
-    /// recording was still finishing leaves it false, so its end is ignored.
-    private var isDictationPressInProgress = false
+    /// The one record of where the dictation shortcut's presses have got to
+    /// (hold, hands-free, the press that ends it); it decides what each
+    /// gesture does.
+    private var dictationGestureInterpreter = DictationGestureInterpreter()
+    /// Ends hands-free dictation at `maximumHandsFreeDuration`.
+    private var handsFreeMaximumDurationTask: Task<Void, Never>?
+    /// After a tap, throws its recording away once the double-tap interval
+    /// passes with no second press (`DictationCommand.awaitSecondTap`).
+    private var secondTapDeadlineTask: Task<Void, Never>?
+    /// The deadline `secondTapDeadlineTask` is waiting for.
+    private var secondTapDeadlineIdentifier: UUID?
+    /// True when the text should go to the clipboard without a paste: the
+    /// user left the Mac (sleep, a user switch, the screen locking) during
+    /// hands-free dictation.
+    private var isCopyingInsteadOfPasting = false
+    /// Locking the screen ends hands-free dictation (see
+    /// `screenLockedNotificationName`).
+    private var screenLockedCancellable: AnyCancellable?
+
+    /// Posted by macOS to the distributed notification center when the
+    /// screen locks. It isn't documented, but it has been posted by every
+    /// macOS for well over a decade and apps rely on it. If a future macOS
+    /// stops posting it, nothing breaks: hands-free dictation then runs on
+    /// until its tap, push to talk, sleep or `maximumHandsFreeDuration`.
+    private static let screenLockedNotificationName = Notification.Name("com.apple.screenIsLocked")
+    /// The Mac going to sleep or the user's session being switched away
+    /// ends hands-free dictation: nobody is there to tap it off, and the
+    /// microphone would keep recording.
+    private var systemSleepAndSessionSwitchCancellables: Set<AnyCancellable> = []
     /// Why listening failed during the press, kept until the press ends:
     /// only a hold shows it; a tap or a cancelled press drops it silently.
     private var listeningFailureAwaitingPressEnd: DictationStartFailure?
@@ -64,6 +96,27 @@ final class DictationController: ObservableObject {
             guard !self.isDictating else { return }
             self.showNotice(for: dictationInsertionOutcome)
         }
+
+        let workspaceNotificationCenter = NSWorkspace.shared.notificationCenter
+        Publishers.Merge(
+            workspaceNotificationCenter.publisher(for: NSWorkspace.willSleepNotification),
+            workspaceNotificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)
+        )
+        // Posted on the main thread; the hop keeps the main actor's rules.
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.interruptHandsFreeDictation(because: .systemSleepOrSessionSwitch)
+        }
+        .store(in: &systemSleepAndSessionSwitchCancellables)
+
+        screenLockedCancellable = DistributedNotificationCenter.default()
+            .publisher(for: Self.screenLockedNotificationName)
+            // Distributed notifications arrive on the main thread; the hop
+            // keeps the main actor's rules.
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.interruptHandsFreeDictation(because: .screenLocked)
+            }
     }
 
     /// True while dictating or while a notice is on screen: the cursor must
@@ -81,23 +134,67 @@ final class DictationController: ObservableObject {
             .eraseToAnyPublisher()
     }
 
-    /// A gesture of the dictation shortcut. A double tap is a press for now
-    /// (hands-free dictation will start from it), and a tap is a hold too
-    /// short to have said anything, so it's discarded.
+    /// A gesture of the dictation shortcut, interpreted by
+    /// `DictationGestureInterpreter`: a hold types at the release, a double
+    /// tap starts hands-free dictation and the next tap ends it.
     func handleDictationGesture(_ shortcutGesture: ShortcutGesture) {
-        switch shortcutGesture {
-        case .pressBegan, .doubleTapped:
-            beginDictationPress()
-        case .holdConfirmed:
-            finishDictationPress()
-        case .tapped, .cancelled:
-            discardDictationPress()
+        // Push to talk or an earlier dictation may still be finishing its
+        // transcript; the microphone has one owner at a time.
+        let isRecordingAvailable = !isDictating && !buddyDictationManager.isDictationInProgress
+        let dictationCommands = dictationGestureInterpreter.commands(
+            for: shortcutGesture,
+            isRecordingAvailable: isRecordingAvailable
+        )
+        for dictationCommand in dictationCommands {
+            carryOut(dictationCommand)
         }
+    }
+
+    private func carryOut(_ dictationCommand: DictationCommand) {
+        switch dictationCommand {
+        case .startRecording:
+            beginDictationPress()
+        case .awaitSecondTap:
+            armSecondTapDeadline()
+        case .keepRecordingForHandsFree:
+            secondTapDeadlineTask?.cancel()
+            secondTapDeadlineTask = nil
+        case .finishHold:
+            finishDictationPress()
+        case .confirmHandsFree:
+            confirmHandsFreeDictation()
+        case .finishHandsFree:
+            finishHandsFreeDictation(isCopyingInsteadOfPasting: false)
+        case .finishHandsFreeToClipboard:
+            finishHandsFreeDictation(isCopyingInsteadOfPasting: true)
+        case .discardRecording:
+            // The interpreter only discards presses that weren't confirmed,
+            // so the answer they paused carries on.
+            throwAwayRecording(resumingPausedAnswer: true)
+        }
+    }
+
+    /// Push to talk was pressed. During hands-free dictation the dictation
+    /// ends and what was heard is typed, as with the stopping tap (the
+    /// words are the user's, and the paste waits for that press's keys to
+    /// be let go and still checks the field); the press itself doesn't
+    /// start push to talk, since the microphone is still finishing the
+    /// dictation's transcript, so the user presses again to talk. A tap
+    /// waiting for its second tap is thrown away at once, which frees the
+    /// microphone for this press. Returns whether the press stops there.
+    func yieldMicrophoneToPushToTalk() -> Bool {
+        let wasHandsFree = dictationGestureInterpreter.isHandsFree
+        interruptHandsFreeDictation(because: .pushToTalkPressed)
+        return wasHandsFree
     }
 
     /// Stops everything at once, for quitting or losing Accessibility.
     func cancelDictation() {
-        isDictationPressInProgress = false
+        dictationGestureInterpreter.dictationEnded()
+        endHandsFreeState()
+        secondTapDeadlineTask?.cancel()
+        secondTapDeadlineTask = nil
+        isCopyingInsteadOfPasting = false
         listeningFailureAwaitingPressEnd = nil
         pendingDictationStartTask?.cancel()
         pendingDictationStartTask = nil
@@ -120,13 +217,9 @@ final class DictationController: ObservableObject {
     /// answers can't cut off the first words. A password field throws the
     /// recording away and is refused.
     private func beginDictationPress() {
-        // Push to talk or an earlier dictation may still be finishing its
-        // transcript; the microphone has one owner at a time.
-        guard !isDictating, !buddyDictationManager.isDictationInProgress else { return }
         dismissOverlayNotice()
 
         updateAnswerInFlightForPress(.began)
-        isDictationPressInProgress = true
         listeningFailureAwaitingPressEnd = nil
         isDictating = true
 
@@ -165,12 +258,17 @@ final class DictationController: ObservableObject {
     /// of focus sends the text to the clipboard instead, and the paste waits
     /// for every modifier to be let go.
     private func finishDictationPress() {
-        guard isDictationPressInProgress else { return }
-        isDictationPressInProgress = false
         let listeningFailureDuringPress = listeningFailureAwaitingPressEnd
         listeningFailureAwaitingPressEnd = nil
 
         updateAnswerInFlightForPress(.confirmed)
+        stopRecordingAndTypeWhatWasHeard(listeningFailureDuringPress: listeningFailureDuringPress)
+    }
+
+    /// From now on a key press or a change of focus sends the text to the
+    /// clipboard instead, and the paste waits for every modifier to be let
+    /// go.
+    private func stopRecordingAndTypeWhatWasHeard(listeningFailureDuringPress: DictationStartFailure?) {
         textInsertionService.startWatchingKeyboard()
         // A release before recording began (still asking for permission)
         // leaves no session to finish.
@@ -187,12 +285,96 @@ final class DictationController: ObservableObject {
         }
     }
 
-    /// A tap is too short to have said anything, and a cancelled press was
-    /// part of another shortcut (or another purpose's press won): whatever
-    /// was recorded is thrown away without a word.
-    private func discardDictationPress() {
-        guard isDictationPressInProgress else { return }
-        throwAwayRecording()
+    /// The double tap's second tap was let go: the answer it paused ends,
+    /// as for a hold, and the recording carries on with no key held until
+    /// the next tap, `maximumHandsFreeDuration` or an interruption.
+    private func confirmHandsFreeDictation() {
+        let listeningFailureDuringPress = listeningFailureAwaitingPressEnd
+        listeningFailureAwaitingPressEnd = nil
+        updateAnswerInFlightForPress(.confirmed)
+
+        if let listeningFailureDuringPress {
+            // Nothing is recording, so there is nothing to wait for.
+            pendingDictationStartTask?.cancel()
+            pendingDictationStartTask = nil
+            buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
+            showListeningFailure(listeningFailureDuringPress)
+            endDictation()
+            return
+        }
+
+        isDictatingHandsFree = true
+        buddyDictationManager.keepHeardTextIfRecordingStops()
+        // A few words only: on built-in speakers VoiceOver's voice reaches
+        // the microphone and would be typed into the text.
+        announceToVoiceOver("Hands-free")
+        handsFreeMaximumDurationTask?.cancel()
+        handsFreeMaximumDurationTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: DictationGestureInterpreter.maximumHandsFreeDuration)
+            } catch {
+                // Cancelled: hands-free dictation ended before its limit.
+                return
+            }
+            self?.interruptHandsFreeDictation(because: .maximumDurationReached)
+        }
+    }
+
+    /// The tap that ends hands-free dictation was let go, or an
+    /// interruption ended it: the recording stops and what was heard is
+    /// typed into the field focused at the start, or only copied when
+    /// `isCopyingInsteadOfPasting` (the user left the Mac).
+    private func finishHandsFreeDictation(isCopyingInsteadOfPasting: Bool) {
+        endHandsFreeState()
+        self.isCopyingInsteadOfPasting = isCopyingInsteadOfPasting
+        stopRecordingAndTypeWhatWasHeard(listeningFailureDuringPress: nil)
+    }
+
+    /// Ends hands-free dictation (or throws away a tap waiting for its
+    /// second tap) for `handsFreeDictationInterruption`, with a notice when
+    /// the user may not know why it stopped.
+    private func interruptHandsFreeDictation(because handsFreeDictationInterruption: HandsFreeDictationInterruption) {
+        guard let dictationCommand = dictationGestureInterpreter.command(for: handsFreeDictationInterruption) else { return }
+        carryOut(dictationCommand)
+        guard dictationCommand == .finishHandsFree, handsFreeDictationInterruption == .maximumDurationReached else { return }
+        let maximumDurationText = DictationGestureInterpreter.maximumHandsFreeDuration
+            .formatted(.units(allowed: [.minutes], width: .wide))
+        showOverlayNotice("Hands-free dictation stops after \(maximumDurationText)")
+    }
+
+    /// After a tap, waits one double-tap interval for a second press. The
+    /// interval is the user's double-click speed, read now, as the gesture
+    /// detector reads it at the next press; it measures from this release
+    /// just as the detector does.
+    private func armSecondTapDeadline() {
+        let doubleTapInterval = NSEvent.doubleClickInterval
+        secondTapDeadlineTask?.cancel()
+        // Marks this deadline, so a stale one waking after a newer one was
+        // armed can't clear or act for it.
+        let secondTapDeadlineIdentifier = UUID()
+        self.secondTapDeadlineIdentifier = secondTapDeadlineIdentifier
+        secondTapDeadlineTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(doubleTapInterval))
+            } catch {
+                // Cancelled: the second press came, or the dictation ended.
+                return
+            }
+            // Cancelled after the sleep ended but before this ran.
+            guard !Task.isCancelled, let self, self.secondTapDeadlineIdentifier == secondTapDeadlineIdentifier else { return }
+            self.secondTapDeadlineTask = nil
+            if let dictationCommand = self.dictationGestureInterpreter.secondTapDeadlinePassed() {
+                self.carryOut(dictationCommand)
+            }
+        }
+    }
+
+    private func endHandsFreeState() {
+        handsFreeMaximumDurationTask?.cancel()
+        handsFreeMaximumDurationTask = nil
+        if isDictatingHandsFree {
+            isDictatingHandsFree = false
+        }
     }
 
     /// The field focused at the press is a password field, which may only
@@ -200,16 +382,15 @@ final class DictationController: ObservableObject {
     /// the user is told why.
     private func refuseDictationIntoPasswordField() {
         guard isDictating else { return }
-        throwAwayRecording()
+        throwAwayRecording(resumingPausedAnswer: dictationGestureInterpreter.isAnswerPausedByUnconfirmedPress)
         showOverlayNotice("Can't dictate into password fields")
     }
 
-    /// Ends the dictation without typing anything. During the press, the
-    /// answer it paused carries on; after the release, that answer has
-    /// already ended.
-    private func throwAwayRecording() {
-        if isDictationPressInProgress {
-            isDictationPressInProgress = false
+    /// Ends the dictation without typing anything. When a press paused the
+    /// answer and wasn't confirmed, that answer carries on; once confirmed,
+    /// it has already ended.
+    private func throwAwayRecording(resumingPausedAnswer: Bool) {
+        if resumingPausedAnswer {
             updateAnswerInFlightForPress(.discarded)
         }
         listeningFailureAwaitingPressEnd = nil
@@ -221,11 +402,19 @@ final class DictationController: ObservableObject {
         endDictation()
     }
 
-    /// Listening couldn't start, or stopped. During the press it waits for
-    /// the press to end (see `listeningFailureAwaitingPressEnd`; the first
-    /// one is kept); after the release it's shown at once.
+    /// Listening couldn't start, or stopped. During a press that hasn't
+    /// been confirmed it waits for the press to end (see
+    /// `listeningFailureAwaitingPressEnd`; the first one is kept); after the
+    /// release, or during hands-free dictation, it's shown at once.
     private func listeningFailed(_ dictationStartFailure: DictationStartFailure) {
-        guard isDictationPressInProgress else {
+        // Hands-free: the recording stopped under it, and what was heard
+        // before is already being typed (`insertFinalTranscript`), so only
+        // why it stopped is left to say.
+        if insertionTask != nil {
+            showListeningFailure(dictationStartFailure)
+            return
+        }
+        guard dictationGestureInterpreter.isAnswerPausedByUnconfirmedPress else {
             guard isDictating else { return }
             showListeningFailure(dictationStartFailure)
             endDictation()
@@ -240,12 +429,24 @@ final class DictationController: ObservableObject {
 
     private func insertFinalTranscript(_ finalTranscript: String) {
         guard isDictating, let focusedFieldAtPressTask else { return }
+        if dictationGestureInterpreter.isHandsFree {
+            // The recording stopped under hands-free dictation (the
+            // microphone went away, or recognition failed), and what was
+            // heard came here before the failure: it's typed like a tap's,
+            // and the keyboard watch starts now, as at a tap.
+            dictationGestureInterpreter.dictationEnded()
+            endHandsFreeState()
+            textInsertionService.startWatchingKeyboard()
+        }
+        let isCopyingInsteadOfPasting = isCopyingInsteadOfPasting
         insertionTask = Task { [weak self, textInsertionService] in
             let focusedFieldAtPress = await focusedFieldAtPressTask.value
             // A password field was refused when it was read.
             if case .passwordField = focusedFieldAtPress { return }
             guard !Task.isCancelled else { return }
-            let dictationInsertionOutcome = await textInsertionService.insert(finalTranscript, into: focusedFieldAtPress)
+            let dictationInsertionOutcome = isCopyingInsteadOfPasting
+                ? textInsertionService.copyBecauseTheUserLeftTheMac(finalTranscript)
+                : await textInsertionService.insert(finalTranscript, into: focusedFieldAtPress)
             guard let self, !Task.isCancelled else { return }
             self.showNotice(for: dictationInsertionOutcome)
             self.insertionTask = nil
@@ -269,6 +470,11 @@ final class DictationController: ObservableObject {
     }
 
     private func endDictation() {
+        dictationGestureInterpreter.dictationEnded()
+        endHandsFreeState()
+        secondTapDeadlineTask?.cancel()
+        secondTapDeadlineTask = nil
+        isCopyingInsteadOfPasting = false
         textInsertionService.cancel()
         focusedFieldAtPressTask?.cancel()
         focusedFieldAtPressTask = nil
@@ -296,14 +502,7 @@ final class DictationController: ObservableObject {
     /// overlay itself can't be focused.
     private func showOverlayNotice(_ noticeText: String) {
         overlayNoticeText = noticeText
-        NSAccessibility.post(
-            element: NSApplication.shared,
-            notification: .announcementRequested,
-            userInfo: [
-                .announcement: noticeText,
-                .priority: NSAccessibilityPriorityLevel.high.rawValue,
-            ]
-        )
+        announceToVoiceOver(noticeText)
         overlayNoticeDismissTask?.cancel()
         overlayNoticeDismissTask = Task { [weak self] in
             do {
@@ -314,6 +513,18 @@ final class DictationController: ObservableObject {
             }
             self?.dismissOverlayNotice()
         }
+    }
+
+    /// The overlay can't be focused, so what it shows is read out this way.
+    private func announceToVoiceOver(_ announcementText: String) {
+        NSAccessibility.post(
+            element: NSApplication.shared,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: announcementText,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
     }
 
     private func dismissOverlayNotice() {
