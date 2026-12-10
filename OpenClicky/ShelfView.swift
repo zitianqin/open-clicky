@@ -29,6 +29,7 @@ private enum ShelfText {
     static let message = "Message"
     static let send = "Send"
     static let sendAccessibilityLabel = "Send the message"
+    static let sendUnavailableWhileMicrophoneBusy = "Microphone in use"
     static let agentAndModelAccessibilityLabel = "Agent and model"
 
     static func newChatDivider(agentDisplayName: String) -> String {
@@ -200,6 +201,7 @@ struct ShelfView: View {
                         shelfComposerState: shelfComposerState,
                         agentSetupManager: agentSetupManager,
                         isAnswerInFlight: isStopAvailable,
+                        isMicrophoneBusy: shelfState.isMicrophoneBusy,
                         sendTypedMessage: actions.sendTypedMessage,
                         stopAnswer: actions.stopAnswer,
                         dismiss: actions.dismiss,
@@ -542,6 +544,10 @@ private struct ShelfComposerView: View {
     @ObservedObject var shelfComposerState: ShelfComposerState
     @ObservedObject var agentSetupManager: AgentSetupManager
     let isAnswerInFlight: Bool
+    /// A push-to-talk press or a dictation holds the microphone: a message
+    /// would be refused, so Send is dimmed (and Return does nothing, keeping
+    /// the draft) until it's free.
+    let isMicrophoneBusy: Bool
     let sendTypedMessage: (String) -> Bool
     let stopAnswer: () -> Void
     let dismiss: () -> Void
@@ -613,7 +619,8 @@ private struct ShelfComposerView: View {
             JobCardTextButton(title: ShelfText.stop, accessibilityLabel: ShelfText.stopAccessibilityLabel, action: stopAnswer)
         case .send:
             ShelfComposerSendButton(
-                isEnabled: MessageComposerRules.messageToSend(fromDraft: shelfComposerState.draftText) != nil,
+                isEnabled: !isMicrophoneBusy && MessageComposerRules.messageToSend(fromDraft: shelfComposerState.draftText) != nil,
+                unavailableReason: isMicrophoneBusy ? ShelfText.sendUnavailableWhileMicrophoneBusy : nil,
                 action: send
             )
         }
@@ -650,10 +657,13 @@ private struct ShelfComposerView: View {
     }
 }
 
-/// Send, dimmed and inert while there's nothing to send: no pointer or
-/// underline then, since a click would do nothing.
+/// Send, dimmed and inert while there's nothing to send or the microphone
+/// is busy: no pointer or underline then, since a click would do nothing.
+/// VoiceOver hears it dimmed, and why when the reason isn't plain to see.
 private struct ShelfComposerSendButton: View {
     let isEnabled: Bool
+    /// Why Send is dimmed when there's text to send, for VoiceOver.
+    let unavailableReason: String?
     let action: () -> Void
 
     @State private var isHovering = false
@@ -670,5 +680,6 @@ private struct ShelfComposerSendButton: View {
         .onHover { isHovering = $0 }
         .pointerCursor(isEnabled: isEnabled)
         .accessibilityLabel(ShelfText.sendAccessibilityLabel)
+        .accessibilityValue(unavailableReason ?? "")
     }
 }

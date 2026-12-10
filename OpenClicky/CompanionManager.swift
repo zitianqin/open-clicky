@@ -211,7 +211,7 @@ final class CompanionManager: ObservableObject {
     /// press ends (held, tapped or cancelled). A press ignored because a
     /// recording was still finishing leaves it false, so its end is ignored
     /// too and can't cancel that recording.
-    private var isPushToTalkPressInProgress = false
+    @Published private var isPushToTalkPressInProgress = false
     /// Why listening failed (or stopped) during the push-to-talk press in
     /// progress. Kept until the press ends, because only its end says
     /// whether it was push to talk: held or tapped speaks it, cancelled
@@ -1141,9 +1141,37 @@ final class CompanionManager: ObservableObject {
     /// recording a press or a dictation: the user is already saying
     /// something else.
     private var isMicrophoneFreeForAShelfInteraction: Bool {
-        !buddyDictationManager.isDictationInProgress
-            && !dictationController.isDictating
-            && !isPushToTalkPressInProgress
+        !Self.isMicrophoneBusyForShelfInteractions(
+            isDictationInProgress: buddyDictationManager.isDictationInProgress,
+            isDictating: dictationController.isDictating,
+            isPushToTalkPressInProgress: isPushToTalkPressInProgress
+        )
+    }
+
+    /// Whether shelf interactions are refused, as it changes, so the
+    /// composer can dim Send rather than ignore Return without a sign.
+    var isMicrophoneBusyForShelfInteractionsPublisher: AnyPublisher<Bool, Never> {
+        buddyDictationManager.isDictationInProgressPublisher
+            .combineLatest(dictationController.$isDictating, $isPushToTalkPressInProgress)
+            .map { isDictationInProgress, isDictating, isPushToTalkPressInProgress in
+                Self.isMicrophoneBusyForShelfInteractions(
+                    isDictationInProgress: isDictationInProgress,
+                    isDictating: isDictating,
+                    isPushToTalkPressInProgress: isPushToTalkPressInProgress
+                )
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
+    /// The one rule for both: a push-to-talk press, a recording (or its
+    /// transcript finishing), or a dictation typing its text.
+    private nonisolated static func isMicrophoneBusyForShelfInteractions(
+        isDictationInProgress: Bool,
+        isDictating: Bool,
+        isPushToTalkPressInProgress: Bool
+    ) -> Bool {
+        isDictationInProgress || isDictating || isPushToTalkPressInProgress
     }
 
     /// What a shelf interaction (a suggestion, a typed message, Read aloud)

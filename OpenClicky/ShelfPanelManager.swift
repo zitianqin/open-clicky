@@ -55,6 +55,9 @@ final class ShelfState: ObservableObject {
     /// An answer is on screen in the overlay's caption instead of spoken
     /// (`AnswerSpeechRouter.silentAnswerText`): Stop has it to clear.
     @Published fileprivate(set) var isShowingSilentAnswer = false
+    /// A push-to-talk press or a dictation holds the microphone, so a typed
+    /// message would be refused: Send is dimmed.
+    @Published fileprivate(set) var isMicrophoneBusy = false
 }
 
 /// The composer's draft and focus, apart from `ShelfState` so typing
@@ -147,6 +150,11 @@ final class ShelfPanelManager {
             .removeDuplicates()
             .sink { [weak self] isShowingSilentAnswer in
                 self?.shelfState.isShowingSilentAnswer = isShowingSilentAnswer
+            }
+            .store(in: &cancellables)
+        companionManager.isMicrophoneBusyForShelfInteractionsPublisher
+            .sink { [weak self] isMicrophoneBusy in
+                self?.shelfState.isMicrophoneBusy = isMicrophoneBusy
             }
             .store(in: &cancellables)
         jobsModel.cardShowRequests

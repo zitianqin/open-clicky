@@ -82,6 +82,18 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         isPreparingToRecord || isRecordingFromKeyboardShortcut || isFinalizingTranscript
     }
 
+    /// `isDictationInProgress` as it changes. Each `@Published` sends its new
+    /// value before the property holds it, so the values are combined here
+    /// rather than read back from the properties.
+    var isDictationInProgressPublisher: AnyPublisher<Bool, Never> {
+        Publishers.CombineLatest3($isPreparingToRecord, $isRecordingFromKeyboardShortcut, $isFinalizingTranscript)
+            .map { isPreparingToRecord, isRecordingFromKeyboardShortcut, isFinalizingTranscript in
+                isPreparingToRecord || isRecordingFromKeyboardShortcut || isFinalizingTranscript
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
     /// The tap's buffer size in frames: about 20 ms at 48 kHz, small enough
     /// for a responsive waveform and meter.
     private static let microphoneTapBufferSize: AVAudioFrameCount = 1024
