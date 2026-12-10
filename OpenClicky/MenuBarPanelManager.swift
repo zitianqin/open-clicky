@@ -141,9 +141,7 @@ final class MenuBarPanelManager: NSObject {
 
     // MARK: - Panel Lifecycle
 
-    /// Opens the panel under the menu bar icon. Also called by the job
-    /// cards' "+k more", since the panel's Jobs list has every job.
-    func showPanel() {
+    private func showPanel() {
         if panel == nil {
             createPanel()
         }

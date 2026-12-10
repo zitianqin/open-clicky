@@ -3,9 +3,8 @@
 //  OpenClicky
 //
 //  The menu-bar panel's Jobs section: the most recent background jobs (a
-//  click brings a dismissed card back), records that couldn't be read, why
-//  jobs are off when they are, and the way to the jobs folder. The card
-//  stack's "+k more" opens the panel here.
+//  click shows the job's card), records that couldn't be read, why jobs are
+//  off when they are, and the way to the jobs folder.
 //
 
 import OpenClickyCore
@@ -45,7 +44,7 @@ struct JobsListSection: View {
                 ForEach(jobsModel.jobRecordsMostRecentFirst.prefix(Self.maximumListedJobCount), id: \.id) { jobRecord in
                     JobsListRow(
                         jobCardPresentation: JobCardPresentation(jobRecord: jobRecord),
-                        showCard: { jobsModel.setDismissed(false, for: jobRecord.id) },
+                        showCard: { jobsModel.showCard(of: jobRecord.id) },
                         openFolder: { jobsModel.openFolder(of: jobRecord.id) }
                     )
                 }
@@ -95,14 +94,18 @@ struct JobsListSection: View {
         switch jobsModel.availability {
         case .available, .unavailable(.notStartedYet), .unavailable(.quitting):
             return nil
+        case .unavailable(.jobsFolderInUseByAnotherOpenClicky):
+            // One sentence and no path: the center logs the folder (privately).
+            return "Jobs are off while another copy of OpenClicky is open."
         case .unavailable(let unavailableReason):
             return "Jobs are off. \(unavailableReason.description)."
         }
     }
 }
 
-/// One job: its title (a click brings its card back), state and when it
-/// last changed, and Open folder.
+/// One job: its title (a click shows its card: brought back if dismissed,
+/// the stack expanded if it's past the first cards), state and when it last
+/// changed, and Open folder.
 private struct JobsListRow: View {
     let jobCardPresentation: JobCardPresentation
     let showCard: () -> Void
@@ -135,7 +138,7 @@ private struct JobsListRow: View {
             .onHover { isHovering = $0 }
             .pointerCursor()
             .accessibilityLabel("\(jobCardPresentation.title), \(jobCardPresentation.stateLine)")
-            .accessibilityHint("Shows its card")
+            .accessibilityHint("Shows its card on screen")
 
             JobsListIconButton(systemImageName: "folder", accessibilityLabel: "Open the folder of \(jobCardPresentation.title)", action: openFolder)
         }

@@ -52,6 +52,10 @@ final class JobsModel: ObservableObject {
     @Published private(set) var activityLineByJobID: [JobID: String] = [:]
     @Published private(set) var turnNotesByJobID: [JobID: JobTurnNotes] = [:]
     @Published private(set) var actionFailureLineByJobID: [JobID: String] = [:]
+    /// Whether the card stack shows every card that isn't dismissed rather
+    /// than the first `JobCardPresentation.maximumVisibleCardCount`. App-side
+    /// only: it's how the stack is shown, not anything about a job.
+    @Published private(set) var isCardStackExpanded = false
 
     /// Where job folders are made: `~/OpenClicky Jobs`, outside Desktop,
     /// Documents and Downloads so creating it asks for no permission.
@@ -166,10 +170,39 @@ final class JobsModel: ObservableObject {
 
     // MARK: - Cards and list
 
-    /// The cards to stack, most urgent first, and how many more there are.
+    /// The cards to stack, most urgent first, and how many more there are:
+    /// every card that isn't dismissed while the stack is expanded.
     var cardStack: (visibleCards: [JobCardContent], hiddenCardCount: Int) {
-        let (visibleCardPresentations, hiddenCardCount) = JobCardPresentation.cardStack(from: Array(jobRecordsByJobID.values))
+        let jobRecords = Array(jobRecordsByJobID.values)
+        if isCardStackExpanded {
+            return (JobCardPresentation.stackedCards(from: jobRecords).map(makeCardContent(for:)), 0)
+        }
+        let (visibleCardPresentations, hiddenCardCount) = JobCardPresentation.cardStack(from: jobRecords)
         return (visibleCardPresentations.map(makeCardContent(for:)), hiddenCardCount)
+    }
+
+    /// "Show k more" and "Show fewer" on the card stack.
+    func setCardStackExpanded(_ isExpanded: Bool) {
+        isCardStackExpanded = isExpanded
+    }
+
+    /// A Jobs list row: brings the job's card back if it was dismissed, and
+    /// expands the stack if the card would otherwise sit past the collapsed
+    /// stack's cards, so the click always shows it.
+    func showCard(of jobID: JobID) {
+        guard var shownJobRecord = jobRecordsByJobID[jobID] else { return }
+        let wasDismissed = shownJobRecord.isDismissed
+        // The stack as it will be once the center has brought the card back.
+        shownJobRecord.isDismissed = false
+        var jobRecordsOnceShown = jobRecordsByJobID
+        jobRecordsOnceShown[jobID] = shownJobRecord
+        let collapsedCardStackOnceShown = JobCardPresentation.cardStack(from: Array(jobRecordsOnceShown.values))
+        if !collapsedCardStackOnceShown.visibleCards.contains(where: { $0.jobID == jobID }) {
+            isCardStackExpanded = true
+        }
+        if wasDismissed {
+            setDismissed(false, for: jobID)
+        }
     }
 
     /// Every job, most recently changed first, for the panel's list.
@@ -220,8 +253,8 @@ final class JobsModel: ObservableObject {
         }
     }
 
-    /// Hides or brings back a job's card. The Jobs list brings one back.
-    func setDismissed(_ isDismissed: Bool, for jobID: JobID) {
+    /// Hides or brings back a job's card.
+    private func setDismissed(_ isDismissed: Bool, for jobID: JobID) {
         runCenterAction(on: jobID) { jobCenter in try await jobCenter.setDismissed(isDismissed, for: jobID) }
     }
 

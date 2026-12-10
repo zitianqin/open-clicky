@@ -17,12 +17,17 @@ import SwiftUI
 struct JobCardStackActions {
     let perform: (JobCardAction, JobID) -> Void
     let revealOutputFile: (_ reportedPath: String, JobID) -> Void
-    /// "+k more": opens the menu-bar panel, whose Jobs list has every job.
-    let showAllJobs: () -> Void
+    /// "Show k more" expands the stack to every card that isn't dismissed;
+    /// "Show fewer" collapses it again.
+    let setCardStackExpanded: (Bool) -> Void
 }
 
+/// The cards, as given: it reads no model, so any surface can host it.
 struct JobCardStackView: View {
-    @ObservedObject var jobsModel: JobsModel
+    let visibleCards: [JobCardContent]
+    /// Cards past the collapsed stack, for the "Show k more" row.
+    let hiddenCardCount: Int
+    let isCardStackExpanded: Bool
     let actions: JobCardStackActions
 
     /// The menu panel's width, which fits a needs-you card's four buttons
@@ -30,40 +35,49 @@ struct JobCardStackView: View {
     static let cardWidth: CGFloat = 320
     /// Room between cards: they read as separate, without the stack growing much.
     private static let spacingBetweenCards: CGFloat = 8
+    /// Short enough not to hold up a card the user is waiting on.
+    private static let cardInsertionAnimation = Animation.easeOut(duration: 0.2)
 
     @Environment(\.accessibilityReduceMotion) private var isReduceMotionEnabled
 
     var body: some View {
-        let (visibleCards, hiddenCardCount) = jobsModel.cardStack
         VStack(alignment: .trailing, spacing: Self.spacingBetweenCards) {
             ForEach(visibleCards) { jobCardContent in
                 JobCardView(jobCardContent: jobCardContent, actions: actions)
+                    // Reduce Motion keeps the fade and drops the slide.
                     .transition(isReduceMotionEnabled ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
             if hiddenCardCount > 0 {
-                JobCardTextButton(title: "+\(hiddenCardCount) more", accessibilityLabel: "Show all \(visibleCards.count + hiddenCardCount) jobs") {
-                    actions.showAllJobs()
+                stackSizeRow(title: "Show \(hiddenCardCount) more", accessibilityLabel: "Show \(hiddenCardCount) more jobs") {
+                    actions.setCardStackExpanded(true)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(DS.Colors.background))
+            } else if isCardStackExpanded, visibleCards.count > JobCardPresentation.maximumVisibleCardCount {
+                stackSizeRow(title: "Show fewer", accessibilityLabel: "Show fewer jobs") {
+                    actions.setCardStackExpanded(false)
+                }
             }
         }
-        .animation(isReduceMotionEnabled ? nil : .easeOut(duration: 0.2), value: visibleCards.map(\.id))
+        .animation(Self.cardInsertionAnimation, value: visibleCards.map(\.id))
+    }
+
+    private func stackSizeRow(title: String, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
+        JobCardTextButton(title: title, accessibilityLabel: accessibilityLabel, action: action)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(DS.Colors.background))
     }
 }
 
 /// One job's card.
-private struct JobCardView: View {
+struct JobCardView: View {
     let jobCardContent: JobCardContent
     let actions: JobCardStackActions
 
-    /// The brief and an approval's raw input scroll past this, so one long
-    /// card can't push the others off screen.
-    private static let maximumScrollingTextHeight: CGFloat = 140
+    /// Where long text stops growing the card and scrolls: about ten lines.
+    static let maximumScrollingTextHeight: CGFloat = 140
 
     @State private var isBriefExpanded = false
-    @State private var isDetailsPopoverShown = false
+    @State private var isDetailsExpanded = false
     /// Resume on a job that was interrupted while its agent was starting
     /// first shows a warning and "Resume anyway".
     @State private var isResumeWarningShown = false
@@ -76,11 +90,12 @@ private struct JobCardView: View {
             briefDisclosure
 
             if let followUpMessage = presentation.followUpMessage {
-                Text("Follow-up: \(followUpMessage)")
-                    .font(.system(size: 11))
-                    .foregroundColor(DS.Colors.textSecondary)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                JobCardCappedScrollView {
+                    Text("Follow-up: \(followUpMessage)")
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.Colors.textSecondary)
+                        .textSelection(.enabled)
+                }
             }
 
             statusContent
@@ -120,6 +135,11 @@ private struct JobCardView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(presentation.title), \(presentation.stateLine)")
+        // Escape on a focused card dismisses it (every state offers Dismiss).
+        // Never an approval: those take a click.
+        .onExitCommand {
+            actions.perform(.dismiss, presentation.jobID)
+        }
     }
 
     private var isNeedingUser: Bool {
@@ -153,15 +173,12 @@ private struct JobCardView: View {
                 isBriefExpanded.toggle()
             }
             if isBriefExpanded {
-                ScrollView {
+                JobCardCappedScrollView {
                     Text(presentation.brief)
                         .font(.system(size: 11))
                         .foregroundColor(DS.Colors.textSecondary)
                         .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: Self.maximumScrollingTextHeight)
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -192,7 +209,7 @@ private struct JobCardView: View {
                     .foregroundColor(DS.Colors.textTertiary)
             }
         case .needsYou(let firstPendingRequest, let pendingRequestCount):
-            JobApprovalRequestView(approvalRequest: firstPendingRequest, pendingRequestCount: pendingRequestCount, maximumRawInputHeight: Self.maximumScrollingTextHeight)
+            JobApprovalRequestView(approvalRequest: firstPendingRequest, pendingRequestCount: pendingRequestCount)
             if let activityLine = jobCardContent.activityLine {
                 Text(activityLine)
                     .font(.system(size: 11))
@@ -205,6 +222,9 @@ private struct JobCardView: View {
                     .font(.system(size: 12))
                     .foregroundColor(DS.Colors.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if presentation.actions.contains(.showDetails) {
+                detailsDisclosure(finalMessage: finalMessage)
             }
         case .waitingToStart, .stopping, .failed, .interrupted, .cancelled:
             EmptyView()
@@ -242,11 +262,13 @@ private struct JobCardView: View {
             // loop, with no default button, so a stray Return or Space can't
             // allow anything.
             JobCardButton(title: "Allow once", accessibilityLabel: "Allow once: \(approvalDisplayName)", isProminent: true) {
+                guard !Self.isLaterClickOfAMultipleClick() else { return }
                 actions.perform(jobCardAction, jobID)
             }
             .focusable(false)
         case .deny:
             JobCardButton(title: "Deny", accessibilityLabel: "Deny: \(approvalDisplayName)") {
+                guard !Self.isLaterClickOfAMultipleClick() else { return }
                 actions.perform(jobCardAction, jobID)
             }
             .focusable(false)
@@ -259,14 +281,8 @@ private struct JobCardView: View {
                 actions.perform(jobCardAction, jobID)
             }
         case .showDetails:
-            JobCardButton(title: "Details", accessibilityLabel: "Details of \(jobTitle)") {
-                isDetailsPopoverShown = true
-            }
-            .popover(isPresented: $isDetailsPopoverShown, arrowEdge: .bottom) {
-                JobDetailsPopover(finalMessage: finalMessage) { reportedPath in
-                    actions.revealOutputFile(reportedPath, jobID)
-                }
-            }
+            // A disclosure under the summary (`detailsDisclosure`), not a button.
+            EmptyView()
         case .openFolder:
             JobCardButton(title: "Open folder", accessibilityLabel: "Open the folder of \(jobTitle)") {
                 actions.perform(jobCardAction, jobID)
@@ -300,11 +316,87 @@ private struct JobCardView: View {
         return ""
     }
 
-    private var finalMessage: JobFinalMessage? {
-        if case .done(let finalMessage) = presentation.status {
-            return finalMessage
+    /// Whether the click that pressed a button is the second (or later) of a
+    /// double-click. The first click can press a button that then goes away
+    /// (Allow once answers a request, and the card shows the next one in its
+    /// place), so the second would answer a request the user never saw. Read
+    /// from the event itself; VoiceOver and other non-mouse presses count as
+    /// single, and `clickCount` is only read from mouse events (it raises on
+    /// others).
+    private static func isLaterClickOfAMultipleClick() -> Bool {
+        guard let currentEvent = NSApp.currentEvent else { return false }
+        switch currentEvent.type {
+        case .leftMouseDown, .leftMouseUp:
+            return currentEvent.clickCount > 1
+        default:
+            return false
         }
-        return nil
+    }
+
+    // MARK: - Details
+
+    /// A finished job's details and the files it reported, each revealed in
+    /// Finder (never opened). Inside the card, so it follows the card panel's
+    /// screen-recordings setting (a popover is a window of its own).
+    private func detailsDisclosure(finalMessage: JobFinalMessage?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            JobCardTextButton(
+                title: isDetailsExpanded ? "Hide details" : "Details",
+                accessibilityLabel: isDetailsExpanded ? "Hide the details of \(presentation.title)" : "Show the details of \(presentation.title)"
+            ) {
+                isDetailsExpanded.toggle()
+            }
+            if isDetailsExpanded {
+                JobCardCappedScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let finalMessage {
+                            Text(finalMessage.details)
+                                .font(.system(size: 11))
+                                .foregroundColor(DS.Colors.textSecondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ForEach(finalMessage.outputFiles, id: \.self) { reportedPath in
+                                outputFileRow(reportedPath: reportedPath)
+                            }
+                        } else {
+                            Text("This job's result wasn't saved.")
+                                .font(.system(size: 11))
+                                .foregroundColor(DS.Colors.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func outputFileRow(reportedPath: String) -> some View {
+        HStack(spacing: 6) {
+            Text(reportedPath)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundColor(DS.Colors.textPrimary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            JobCardButton(title: "Show in Finder", accessibilityLabel: "Show \(reportedPath) in Finder") {
+                actions.revealOutputFile(reportedPath, presentation.jobID)
+            }
+        }
+    }
+}
+
+/// Text that can be long (the brief, a follow-up, an approval's target and
+/// raw input, a result's details) scrolls past `maximumHeight` instead of
+/// growing the card, so one card can't push the others off screen.
+private struct JobCardCappedScrollView<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: JobCardView.maximumScrollingTextHeight)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -359,14 +451,15 @@ private struct JobPlanProgressView: View {
 }
 
 /// The first pending approval in full: the tool, what it's about to do, the
-/// target (command and folder, every path, or the whole address) and the raw
-/// input exactly as the CLI sent it.
+/// target (command and folder, every path, or the host and the whole
+/// address) and the raw input exactly as the CLI sent it, with hidden
+/// characters shown (`JobApprovalCardText`).
 private struct JobApprovalRequestView: View {
     let approvalRequest: JobApprovalRequest
     let pendingRequestCount: Int
-    let maximumRawInputHeight: CGFloat
 
     var body: some View {
+        let approvalCardText = JobApprovalCardText(approvalRequest: approvalRequest)
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(approvalRequest.displayName)
@@ -385,90 +478,26 @@ private struct JobApprovalRequestView: View {
                     .foregroundColor(DS.Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(targetLines, id: \.self) { targetLine in
-                Text(targetLine)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(DS.Colors.textPrimary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+            if !approvalCardText.targetLines.isEmpty {
+                JobCardCappedScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(approvalCardText.targetLines.enumerated()), id: \.offset) { _, targetLine in
+                            Text(targetLine)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(DS.Colors.textPrimary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
             }
-            ScrollView {
-                Text(rawInputText)
+            JobCardCappedScrollView {
+                Text(approvalCardText.rawInputText)
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(DS.Colors.textTertiary)
                     .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: maximumRawInputHeight)
-            .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private var targetLines: [String] {
-        switch approvalRequest.target {
-        case .command(let commandLine, let workingDirectoryPath):
-            return [commandLine] + (workingDirectoryPath.map { ["in \($0)"] } ?? [])
-        case .files(let paths):
-            return paths
-        case .url(let address):
-            return [address]
-        case .unspecified:
-            return []
-        }
-    }
-
-    /// Pretty-printed with sorted keys, so the same input always reads the same.
-    private var rawInputText: String {
-        let rawInputEncoder = JSONEncoder()
-        rawInputEncoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        do {
-            return String(decoding: try rawInputEncoder.encode(approvalRequest.toolInput), as: UTF8.self)
-        } catch {
-            return "Couldn't show the input: \(error.localizedDescription)"
-        }
-    }
-}
-
-/// A finished job's details and the files it reported, each revealed in
-/// Finder (never opened).
-private struct JobDetailsPopover: View {
-    let finalMessage: JobFinalMessage?
-    let revealOutputFile: (_ reportedPath: String) -> Void
-
-    /// Wide and tall enough to read a few paragraphs, then it scrolls.
-    private static let popoverWidth: CGFloat = 360
-    private static let maximumPopoverHeight: CGFloat = 360
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if let finalMessage {
-                    Text(finalMessage.details)
-                        .font(.system(size: 12))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(finalMessage.outputFiles, id: \.self) { reportedPath in
-                        HStack {
-                            Text(reportedPath)
-                                .font(.system(size: 11, design: .monospaced))
-                                .lineLimit(2)
-                                .truncationMode(.middle)
-                            Spacer()
-                            JobCardButton(title: "Show in Finder", accessibilityLabel: "Show \(reportedPath) in Finder") {
-                                revealOutputFile(reportedPath)
-                            }
-                        }
-                    }
-                } else {
-                    Text("This job's result wasn't saved.")
-                        .font(.system(size: 12))
-                }
-            }
-            .padding(14)
-        }
-        .frame(width: Self.popoverWidth)
-        .frame(maxHeight: Self.maximumPopoverHeight)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -503,7 +532,7 @@ struct JobCardButton: View {
     }
 }
 
-/// A plain text button (the brief disclosure, "+k more"): pointer cursor,
+/// A plain text button (the brief and details disclosures, "Show k more"): pointer cursor,
 /// underlined under the pointer.
 struct JobCardTextButton: View {
     let title: String

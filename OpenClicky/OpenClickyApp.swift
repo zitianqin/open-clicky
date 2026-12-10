@@ -62,10 +62,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         )
         jobCardStackPanelManager = JobCardStackPanelManager(
             jobsModel: companionManager.jobsModel,
-            isShownInScreenRecordingsPublisher: companionManager.$isShownInScreenRecordings,
-            showAllJobs: { [weak self] in
-                self?.menuBarPanelManager?.showPanel()
-            }
+            isShownInScreenRecordingsPublisher: companionManager.$isShownInScreenRecordings
         )
         // Also starts the background jobs: launch recovery, then the jobs
         // still waiting.
