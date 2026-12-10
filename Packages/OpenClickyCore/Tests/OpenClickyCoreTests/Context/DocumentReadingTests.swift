@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import Foundation
+import os
 import Testing
 @testable import OpenClickyCore
 
@@ -101,7 +102,7 @@ final class DocumentReadingTests {
         let longText = "a" + String(repeating: "€", count: 20_000)
         let longExcerpt = try DocumentTextExtraction.excerpt(of: reference(write(longText, named: "long.txt")))
         #expect(longExcerpt.isTruncated)
-        #expect(longExcerpt.text.count == DocumentTextExtraction.maximumExcerptCharacterCount)
+        #expect(longExcerpt.text.unicodeScalars.count == DocumentTextExtraction.maximumExcerptUnicodeScalarCount)
         #expect(longExcerpt.text.hasPrefix("a€€"))
     }
 
@@ -166,18 +167,63 @@ final class DocumentReadingTests {
 
     // A second ask about the same file is answered from the cache without reading it (here
     // it no longer exists), and a different file replaces the cached one.
-    @Test func theCacheAnswersTheSameFileWithoutReadingIt() throws {
+    @Test func theCacheAnswersTheSameFileWithoutReadingIt() async throws {
         let extractionCache = DocumentTextExtractionCache()
+        let generousWait = Duration.seconds(30)
         let firstURL = try write("first document", named: "first.txt")
         let firstReference = try reference(firstURL)
-        #expect(try extractionCache.excerpt(of: firstReference).text == "first document")
+        #expect(try await extractionCache.excerpt(of: firstReference, waitingAtMost: generousWait)?.get().text == "first document")
         try FileManager.default.removeItem(at: firstURL)
-        #expect(try extractionCache.excerpt(of: firstReference).text == "first document")
+        #expect(try await extractionCache.excerpt(of: firstReference, waitingAtMost: generousWait)?.get().text == "first document")
 
         let secondReference = try reference(write("second document", named: "second.txt"))
-        #expect(try extractionCache.excerpt(of: secondReference).text == "second document")
-        #expect(throws: DocumentTextExtractionFailure.unreadable(errnoCode: ENOENT)) {
-            try extractionCache.excerpt(of: firstReference)
-        }
+        #expect(try await extractionCache.excerpt(of: secondReference, waitingAtMost: generousWait)?.get().text == "second document")
+        #expect(await extractionCache.excerpt(of: firstReference, waitingAtMost: generousWait) == .failure(.unreadable(errnoCode: ENOENT)))
+    }
+
+    // A read the caller stops waiting for carries on; asks meanwhile join it, and its
+    // result answers the next ask, so the file is parsed once however many turns ask.
+    @Test func aSlowReadIsSharedAndKeptAfterTheDeadline() async throws {
+        let readCount = OSAllocatedUnfairLock(initialState: 0)
+        let parseMayFinish = DispatchSemaphore(value: 0)
+        let extractionCache = DocumentTextExtractionCache(extraction: { _ throws(DocumentTextExtractionFailure) in
+            readCount.withLock { $0 += 1 }
+            parseMayFinish.wait()
+            return DocumentExcerpt(text: "slow document", isTruncated: false, pageCount: nil)
+        })
+        let documentReference = try reference(write("slow document", named: "slow.docx"))
+
+        #expect(await extractionCache.excerpt(of: documentReference, waitingAtMost: .milliseconds(20)) == nil)
+        #expect(await extractionCache.excerpt(of: documentReference, waitingAtMost: .milliseconds(20)) == nil)
+        parseMayFinish.signal()
+        #expect(try await extractionCache.excerpt(of: documentReference, waitingAtMost: .seconds(30))?.get().text == "slow document")
+        #expect(try await extractionCache.excerpt(of: documentReference, waitingAtMost: .zero)?.get().text == "slow document")
+        #expect(readCount.withLock { $0 } == 1)
+    }
+
+    // A failure that may not repeat (the file changed while being read) isn't kept, so the
+    // next ask reads again.
+    @Test func aPassingFailureIsNotCached() async throws {
+        let readCount = OSAllocatedUnfairLock(initialState: 0)
+        let extractionCache = DocumentTextExtractionCache(extraction: { _ throws(DocumentTextExtractionFailure) in
+            readCount.withLock { $0 += 1 }
+            throw .changedSinceChecked
+        })
+        let documentReference = try reference(write("changing", named: "changing.txt"))
+        #expect(await extractionCache.excerpt(of: documentReference, waitingAtMost: .seconds(30)) == .failure(.changedSinceChecked))
+        #expect(await extractionCache.excerpt(of: documentReference, waitingAtMost: .seconds(30)) == .failure(.changedSinceChecked))
+        #expect(readCount.withLock { $0 } == 2)
+    }
+
+    // The size is kept for a file that isn't read.
+    @Test func aFileTooLargeToReadKeepsItsSize() throws {
+        let fileURL = folderURL.appendingPathComponent("huge.txt")
+        #expect(FileManager.default.createFile(atPath: fileURL.path, contents: nil))
+        let fileHandle = try FileHandle(forWritingTo: fileURL)
+        try fileHandle.truncate(atOffset: UInt64(FocusedDocumentReference.maximumReadableDocumentByteCount + 1))
+        try fileHandle.close()
+        let documentReference = try reference(fileURL)
+        #expect(documentReference.readability == .notRead(.tooLarge))
+        #expect(documentReference.byteCount == Int64(FocusedDocumentReference.maximumReadableDocumentByteCount + 1))
     }
 }

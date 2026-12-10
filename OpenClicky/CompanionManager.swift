@@ -1557,15 +1557,11 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// A chat turn's context: the jobs block, then the abilities block, each
-    /// only when there is one. Never remembered by either harness
-    /// (`AgentConversationMemory` keeps only `userText`), so each turn
-    /// carries only what is true now.
+    /// A chat turn's context, in the one order `ChatTurnContext` keeps (no
+    /// screen context block yet). Never remembered by either harness, so each
+    /// turn carries only what is true now.
     private static func turnContext(jobRecallBlock: JobRecallBlock?, jobAbilitiesBlock: JobAbilitiesBlock?) -> String? {
-        let contextBlocks = [jobRecallBlock?.promptText, jobAbilitiesBlock?.promptText]
-            .compactMap { $0 }
-            .filter { !$0.isEmpty }
-        return contextBlocks.isEmpty ? nil : contextBlocks.joined(separator: "\n\n")
+        ChatTurnContext.text(screenContextBlock: nil, jobRecallBlock: jobRecallBlock?.promptText, jobAbilitiesBlock: jobAbilitiesBlock?.promptText)
     }
 
     /// Labels each screenshot with its pixel dimensions so the agent's

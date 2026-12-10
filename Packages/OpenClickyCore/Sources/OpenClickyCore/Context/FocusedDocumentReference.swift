@@ -24,6 +24,9 @@ public struct FocusedDocumentReference: Hashable, Sendable {
     public let displayName: String
     // From the file name's extension; nil when the system knows no type for it.
     public let contentType: UTType?
+    // The file's size when it is a regular file, whether or not it can be read (too large,
+    // not local, not downloaded); nil for anything else.
+    public let byteCount: Int64?
     public let readability: Readability
 
     public enum Readability: Hashable, Sendable {
@@ -60,8 +63,8 @@ public struct FocusedDocumentReference: Hashable, Sendable {
         let fileURL = documentURL.standardizedFileURL
         let displayName = fileURL.lastPathComponent
         let contentType = UTType(filenameExtension: fileURL.pathExtension)
-        func reference(_ readability: Readability) -> FocusedDocumentReference {
-            FocusedDocumentReference(fileURL: fileURL, displayName: displayName, contentType: contentType, readability: readability)
+        func reference(_ readability: Readability, byteCount: Int64? = nil) -> FocusedDocumentReference {
+            FocusedDocumentReference(fileURL: fileURL, displayName: displayName, contentType: contentType, byteCount: byteCount, readability: readability)
         }
 
         var fileStatus = stat()
@@ -78,28 +81,29 @@ public struct FocusedDocumentReference: Hashable, Sendable {
             guard let packageType = UTType(filenameExtension: fileURL.pathExtension, conformingTo: .package), packageType.isDeclared else {
                 return reference(.notRead(.notARegularFile))
             }
-            return FocusedDocumentReference(fileURL: fileURL, displayName: displayName, contentType: packageType, readability: .notRead(.package))
+            return FocusedDocumentReference(fileURL: fileURL, displayName: displayName, contentType: packageType, byteCount: nil, readability: .notRead(.package))
         case S_IFREG:
             break
         default:
             return reference(.notRead(.notARegularFile))
         }
+        let regularFileByteCount = Int64(fileStatus.st_size)
         // A dataless file is a cloud placeholder whose contents aren't on this Mac.
         guard fileStatus.st_flags & UInt32(SF_DATALESS) == 0 else {
-            return reference(.notRead(.notDownloaded))
+            return reference(.notRead(.notDownloaded), byteCount: regularFileByteCount)
         }
         guard fileStatus.st_size <= maximumReadableDocumentByteCount else {
-            return reference(.notRead(.tooLarge))
+            return reference(.notRead(.tooLarge), byteCount: regularFileByteCount)
         }
         var fileSystemStatus = statfs()
         guard statfs(fileURL.path, &fileSystemStatus) == 0 else {
             let statfsError = errno
-            return reference(.notRead(statfsError == EPERM || statfsError == EACCES ? .notPermitted : .missing))
+            return reference(.notRead(statfsError == EPERM || statfsError == EACCES ? .notPermitted : .missing), byteCount: regularFileByteCount)
         }
         guard fileSystemStatus.f_flags & UInt32(MNT_LOCAL) != 0 else {
-            return reference(.notRead(.notLocal))
+            return reference(.notRead(.notLocal), byteCount: regularFileByteCount)
         }
-        return reference(.readable(DocumentFileIdentity(fileStatus: fileStatus)))
+        return reference(.readable(DocumentFileIdentity(fileStatus: fileStatus)), byteCount: regularFileByteCount)
     }
 }
 

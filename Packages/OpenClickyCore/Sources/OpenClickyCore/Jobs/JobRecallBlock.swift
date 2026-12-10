@@ -202,12 +202,31 @@ public struct JobRecallBlock: Hashable, Sendable {
     // stripper for quoted text: remembered answers, recalled jobs, spoken job titles
     // and suggestions all go through it.
     static func removingDirectiveTags(from text: String) -> String {
-        let directiveTagPattern = /\[(?:job|point|next):(?:\\[^\n]|[^\]\n\\])*\]?/.ignoresCase()
         var remainingText = text
         while remainingText.contains(directiveTagPattern) {
             remainingText = remainingText.replacing(directiveTagPattern, with: "")
         }
         return remainingText
+    }
+
+    // The same removal with at most `maximumPassCount` passes, for text of any size
+    // straight from the user's screen: each pass scans the whole text, and text nesting
+    // tags inside one another needs a pass per level, so unbounded it is quadratic. Nil
+    // when tags are still left after that many passes (the caller leaves the text out).
+    // Also returns how many passes ran.
+    static func removingDirectiveTags(from text: String, maximumPassCount: Int) -> (remainingText: String?, removalPassCount: Int) {
+        var remainingText = text
+        var removalPassCount = 0
+        while remainingText.contains(directiveTagPattern) {
+            guard removalPassCount < maximumPassCount else { return (nil, removalPassCount) }
+            remainingText = remainingText.replacing(directiveTagPattern, with: "")
+            removalPassCount += 1
+        }
+        return (remainingText, removalPassCount)
+    }
+
+    private static var directiveTagPattern: Regex<Substring> {
+        /\[(?:job|point|next):(?:\\[^\n]|[^\]\n\\])*\]?/.ignoresCase()
     }
 
     static func stateDescription(_ lifecycleState: JobLifecycleState) -> String {

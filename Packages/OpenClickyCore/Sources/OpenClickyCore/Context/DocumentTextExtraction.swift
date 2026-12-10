@@ -20,15 +20,17 @@ import os
 // 5 MB; `open` can wait on a folder-consent dialog), so call it off the main actor.
 public enum DocumentTextExtraction {
     // About 3,000 tokens, roughly two screenshots: enough for the opening pages of most
-    // documents, while a turn with a document open costs at most that much more. The
-    // screen context block caps the excerpt it quotes with this same value.
-    public static let maximumExcerptCharacterCount = 12_000
+    // documents, while a turn with a document open costs at most that much more. Counted
+    // in Unicode scalars (whole characters only), so one character built from thousands
+    // of combining marks counts at its real size. The screen context block caps the
+    // excerpt it quotes with this same value.
+    public static let maximumExcerptUnicodeScalarCount = 12_000
     // Bounds the work on a PDF whose pages have little or no text, so it can't read
     // hundreds of pages to fill the excerpt (spike R7: about 1.2 ms a page, so ~120 ms).
     static let maximumPDFPagesRead = 100
-    // Enough bytes for the excerpt in any encoding: a character is at most four bytes in
-    // UTF-8 or UTF-16 for nearly all text. More would only be decoded and thrown away.
-    static let maximumTextBytesRead = maximumExcerptCharacterCount * 4
+    // Enough bytes for the excerpt in any encoding: a Unicode scalar is at most four bytes
+    // in UTF-8 or UTF-16. More would only be decoded and thrown away.
+    static let maximumTextBytesRead = maximumExcerptUnicodeScalarCount * 4
 
     // The rich-text types read through `NSAttributedString`, by the type each is read as.
     // Word and OpenDocument have no `UTType` constant, so they are looked up by identifier.
@@ -74,6 +76,16 @@ public enum DocumentTextExtraction {
     // Opens without following a link, checks the opened file is still the one checked, and
     // reads it (or only its first `byteLimit` bytes).
     static func readCheckedFile(at fileURL: URL, expectedIdentity: DocumentFileIdentity, byteLimit: Int?) throws(DocumentTextExtractionFailure) -> Data {
+        // A file evicted to iCloud after `resolve` would be downloaded by reading it, and
+        // OpenClicky makes no network requests of its own: this thread's reads fail rather
+        // than download (restored before returning, since the thread is shared), and the
+        // opened file's flags are checked again below.
+        let previousDatalessPolicy = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
+        guard previousDatalessPolicy >= 0,
+              setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+        else { throw .unreadable(errnoCode: errno) }
+        defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, previousDatalessPolicy) }
+
         // O_NONBLOCK so a FIFO swapped in after the check can't hold the open.
         let fileDescriptor = open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fileDescriptor >= 0 else {
@@ -88,6 +100,7 @@ public enum DocumentTextExtraction {
         guard openedFileStatus.st_mode & S_IFMT == S_IFREG,
               DocumentFileIdentity(fileStatus: openedFileStatus) == expectedIdentity
         else { throw .changedSinceChecked }
+        guard openedFileStatus.st_flags & UInt32(SF_DATALESS) == 0 else { throw .notReadable(.notDownloaded) }
 
         let byteCountToRead = min(Int(openedFileStatus.st_size), byteLimit ?? Int.max)
         var fileData = Data(count: byteCountToRead)
@@ -112,20 +125,20 @@ public enum DocumentTextExtraction {
         guard let pdfDocument = PDFDocument(data: fileData) else { throw .undecodable }
         guard !pdfDocument.isLocked else { throw .encrypted }
         var pageTexts: [String] = []
-        var collectedCharacterCount = 0
+        var collectedUnicodeScalarCount = 0
         var pagesRead = 0
-        while pagesRead < pdfDocument.pageCount, pagesRead < maximumPDFPagesRead, collectedCharacterCount <= maximumExcerptCharacterCount {
+        while pagesRead < pdfDocument.pageCount, pagesRead < maximumPDFPagesRead, collectedUnicodeScalarCount <= maximumExcerptUnicodeScalarCount {
             if let pageText = pdfDocument.page(at: pagesRead)?.string, !pageText.isEmpty {
                 pageTexts.append(pageText)
-                collectedCharacterCount += pageText.count
+                collectedUnicodeScalarCount += pageText.unicodeScalars.count
             }
             pagesRead += 1
         }
-        guard collectedCharacterCount > 0 else { throw .noTextLayer }
-        let collectedText = pageTexts.joined(separator: "\n")
+        guard collectedUnicodeScalarCount > 0 else { throw .noTextLayer }
+        let excerptText = UntrustedTextQuoting.wholeCharacterPrefix(of: pageTexts.joined(separator: "\n"), maximumUnicodeScalarCount: maximumExcerptUnicodeScalarCount)
         return DocumentExcerpt(
-            text: String(collectedText.prefix(maximumExcerptCharacterCount)),
-            isTruncated: collectedText.count > maximumExcerptCharacterCount || pagesRead < pdfDocument.pageCount,
+            text: excerptText.text,
+            isTruncated: excerptText.isTruncated || pagesRead < pdfDocument.pageCount,
             pageCount: pdfDocument.pageCount
         )
     }
@@ -137,11 +150,8 @@ public enum DocumentTextExtraction {
         } catch {
             throw .undecodable
         }
-        return DocumentExcerpt(
-            text: String(documentText.prefix(maximumExcerptCharacterCount)),
-            isTruncated: documentText.count > maximumExcerptCharacterCount,
-            pageCount: nil
-        )
+        let excerptText = UntrustedTextQuoting.wholeCharacterPrefix(of: documentText, maximumUnicodeScalarCount: maximumExcerptUnicodeScalarCount)
+        return DocumentExcerpt(text: excerptText.text, isTruncated: excerptText.isTruncated, pageCount: nil)
     }
 
     // UTF-8 first (with up to three trailing bytes dropped when the read stopped inside a
@@ -151,11 +161,8 @@ public enum DocumentTextExtraction {
         guard let decodedText = decodedText(from: leadingData, mayEndInsideCharacter: isFileLongerThanRead) else {
             throw .undecodable
         }
-        return DocumentExcerpt(
-            text: String(decodedText.prefix(maximumExcerptCharacterCount)),
-            isTruncated: isFileLongerThanRead || decodedText.count > maximumExcerptCharacterCount,
-            pageCount: nil
-        )
+        let excerptText = UntrustedTextQuoting.wholeCharacterPrefix(of: decodedText, maximumUnicodeScalarCount: maximumExcerptUnicodeScalarCount)
+        return DocumentExcerpt(text: excerptText.text, isTruncated: isFileLongerThanRead || excerptText.isTruncated, pageCount: nil)
     }
 
     private static func decodedText(from leadingData: Data, mayEndInsideCharacter: Bool) -> String? {
@@ -178,7 +185,7 @@ public enum DocumentTextExtraction {
 }
 
 public struct DocumentExcerpt: Hashable, Sendable {
-    // At most `DocumentTextExtraction.maximumExcerptCharacterCount` characters.
+    // At most `DocumentTextExtraction.maximumExcerptUnicodeScalarCount` Unicode scalars.
     public let text: String
     // More of the document exists than the excerpt holds, so the agent can offer a job
     // that reads the whole file.
@@ -230,45 +237,102 @@ public enum DocumentTextExtractionFailure: Error, Hashable, Sendable {
     }
 }
 
-// One cached excerpt (or lasting failure), for the file last read: asking twice about one
-// PDF parses it once, and a read that outlives a turn's wait (a large .docx, a folder
-// consent dialog) is ready for the next turn. Keyed by the file's identity and type, so an
-// edit, a replacement or a rename to another type misses the cache.
-public final class DocumentTextExtractionCache: Sendable {
+// The excerpt of the file last read, and the reads in progress, for every turn to share:
+// asking twice about one PDF parses it once, a turn asking while a read is under way joins
+// it, and a read that outlives a turn's wait (a large .docx, a folder-consent dialog) is
+// kept for the next turn. A parse can't be cancelled, so each file (by identity and type)
+// has at most one read in progress, however many turns ask. Keyed by the file's identity
+// and type, so an edit, a replacement or a rename to another type is a new read.
+public actor DocumentTextExtractionCache {
+    public typealias ExtractionResult = Result<DocumentExcerpt, DocumentTextExtractionFailure>
+    typealias Extraction = @Sendable (FocusedDocumentReference) throws(DocumentTextExtractionFailure) -> DocumentExcerpt
+
     private struct CacheKey: Hashable {
         let identity: DocumentFileIdentity
         let contentTypeIdentifier: String?
     }
 
-    private struct CachedEntry {
-        let key: CacheKey
-        let result: Result<DocumentExcerpt, DocumentTextExtractionFailure>
+    private let extraction: Extraction
+    private var latestFinishedKey: CacheKey?
+    private var latestFinishedResult: ExtractionResult?
+    private var readsInProgress: [CacheKey: Task<ExtractionResult, Never>] = [:]
+
+    public init() {
+        self.init(extraction: { documentReference throws(DocumentTextExtractionFailure) in
+            try DocumentTextExtraction.excerpt(of: documentReference)
+        })
     }
 
-    private let cachedEntry = OSAllocatedUnfairLock<CachedEntry?>(initialState: nil)
+    // Tests pass an extraction they control.
+    init(extraction: @escaping Extraction) {
+        self.extraction = extraction
+    }
 
-    public init() {}
-
-    // The cached result for this file, or a fresh extraction (which then replaces the
-    // cached one). A reference that isn't readable is never cached.
-    public func excerpt(of documentReference: FocusedDocumentReference) throws(DocumentTextExtractionFailure) -> DocumentExcerpt {
+    // The file's excerpt or why there is none, from the cache, a read in progress or a new
+    // read; nil when it isn't ready within `maximumWait` (or the caller is cancelled), in
+    // which case the read carries on and its result is kept for the next call. A reference
+    // that isn't readable fails at once and is never cached.
+    public func excerpt(of documentReference: FocusedDocumentReference, waitingAtMost maximumWait: Duration) async -> ExtractionResult? {
         guard case .readable(let checkedIdentity) = documentReference.readability else {
-            return try DocumentTextExtraction.excerpt(of: documentReference)
+            return Result { () throws(DocumentTextExtractionFailure) in try DocumentTextExtraction.excerpt(of: documentReference) }
         }
         let cacheKey = CacheKey(identity: checkedIdentity, contentTypeIdentifier: documentReference.contentType?.identifier)
-        if let cachedResult = cachedEntry.withLock({ $0?.key == cacheKey ? $0?.result : nil }) {
-            return try cachedResult.get()
+        if latestFinishedKey == cacheKey, let latestFinishedResult {
+            return latestFinishedResult
         }
-        let freshResult: Result<DocumentExcerpt, DocumentTextExtractionFailure>
-        do {
-            freshResult = .success(try DocumentTextExtraction.excerpt(of: documentReference))
-        } catch {
-            freshResult = .failure(error)
+        let read = readsInProgress[cacheKey] ?? startRead(of: documentReference, cacheKey: cacheKey)
+        return await Self.result(of: read, waitingAtMost: maximumWait)
+    }
+
+    private func startRead(of documentReference: FocusedDocumentReference, cacheKey: CacheKey) -> Task<ExtractionResult, Never> {
+        let extraction = self.extraction
+        // Detached: the parse is synchronous and may be slow, and belongs to no caller.
+        let read = Task.detached(priority: .userInitiated) { () -> ExtractionResult in
+            let result = Result { () throws(DocumentTextExtractionFailure) in try extraction(documentReference) }
+            await self.readFinished(cacheKey: cacheKey, result: result)
+            return result
         }
-        if case .failure(let failure) = freshResult, !failure.isSameForTheSameFile {
-            return try freshResult.get()
+        readsInProgress[cacheKey] = read
+        return read
+    }
+
+    private func readFinished(cacheKey: CacheKey, result: ExtractionResult) {
+        readsInProgress[cacheKey] = nil
+        // A failure that may not repeat (the file changed, a read error) is only returned.
+        if case .failure(let failure) = result, !failure.isSameForTheSameFile { return }
+        latestFinishedKey = cacheKey
+        latestFinishedResult = result
+    }
+
+    // Whichever comes first: the read's result, the deadline (nil) or the caller's
+    // cancellation (nil). Neither of the last two touches the read.
+    private static func result(of read: Task<ExtractionResult, Never>, waitingAtMost maximumWait: Duration) async -> ExtractionResult? {
+        let firstOutcome = OSAllocatedUnfairLock<CheckedContinuation<ExtractionResult?, Never>?>(initialState: nil)
+        @Sendable func finish(with outcome: ExtractionResult?) {
+            firstOutcome.withLock { continuation in
+                continuation?.resume(returning: outcome)
+                continuation = nil
+            }
         }
-        cachedEntry.withLock { $0 = CachedEntry(key: cacheKey, result: freshResult) }
-        return try freshResult.get()
+        var watchers: [Task<Void, Never>] = []
+        let outcome = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<ExtractionResult?, Never>) in
+                firstOutcome.withLock { $0 = continuation }
+                // A cancellation that came before the continuation was stored found nothing to resume.
+                if Task.isCancelled { finish(with: nil) }
+                watchers = [
+                    Task { finish(with: await read.value) },
+                    Task {
+                        // Cancelled once the result is in; either way it gives up.
+                        try? await Task.sleep(for: maximumWait)
+                        finish(with: nil)
+                    },
+                ]
+            }
+        } onCancel: {
+            finish(with: nil)
+        }
+        watchers.forEach { $0.cancel() }
+        return outcome
     }
 }

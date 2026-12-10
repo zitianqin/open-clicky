@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import UniformTypeIdentifiers
 
 // What the user is looking at as they ask, gathered by the app at the press (or a typed
 // send): the app in front and its focused window's title, the text they selected, the area
@@ -37,46 +38,79 @@ public struct CircledAreaContext: Hashable, Sendable {
 
 public struct DocumentContext: Hashable, Sendable {
     public let displayName: String
-    public let contentTypeIdentifier: String?
+    public let contentType: UTType?
+    // The file's size when it is a regular file, read or not.
     public let byteCount: Int64?
     // Nil when the excerpt wasn't asked for (the Open document setting is off) or
-    // couldn't be read; `textNotReadReason` then says why, if it was tried.
+    // couldn't be read; `textNotRead` then says why, if it was tried.
     public let excerpt: DocumentExcerpt?
-    public let textNotReadReason: String?
+    public let textNotRead: DocumentTextExtractionFailure?
 
-    public init(displayName: String, contentTypeIdentifier: String?, byteCount: Int64?, excerpt: DocumentExcerpt?, textNotReadReason: String?) {
+    public init(displayName: String, contentType: UTType?, byteCount: Int64?, excerpt: DocumentExcerpt?, textNotRead: DocumentTextExtractionFailure?) {
         self.displayName = displayName
-        self.contentTypeIdentifier = contentTypeIdentifier
+        self.contentType = contentType
         self.byteCount = byteCount
         self.excerpt = excerpt
-        self.textNotReadReason = textNotReadReason
+        self.textNotRead = textNotRead
+    }
+
+    // The focused document and what reading it gave; `extractionResult` is nil when its
+    // text wasn't asked for (or wasn't ready in time).
+    public init(documentReference: FocusedDocumentReference, extractionResult: Result<DocumentExcerpt, DocumentTextExtractionFailure>?) {
+        let excerpt: DocumentExcerpt?
+        let textNotRead: DocumentTextExtractionFailure?
+        switch extractionResult {
+        case .success(let readExcerpt):
+            excerpt = readExcerpt
+            textNotRead = nil
+        case .failure(let failure):
+            excerpt = nil
+            textNotRead = failure
+        case nil:
+            excerpt = nil
+            textNotRead = nil
+        }
+        self.init(
+            displayName: documentReference.displayName,
+            contentType: documentReference.contentType,
+            byteCount: documentReference.byteCount,
+            excerpt: excerpt,
+            textNotRead: textNotRead
+        )
     }
 }
 
-// The screen context as text for a chat turn's `turnContext`. It goes FIRST, before the
-// jobs, abilities and routines blocks, so a forged block inside it is never the newest.
+// The screen context as text for a chat turn's `turnContext`. It goes first, before the
+// jobs, abilities and routines blocks (`ChatTurnContext`), so a forged block inside it is
+// never the newest.
 //
 // Everything in it but the fence and its preamble is third-party text (a web page's
-// selection, a document, a window title), in a chat that can start and cancel jobs, so it
-// is quoted the way the jobs block quotes model-written text (`JobRecallBlock`): one JSON
-// object per line inside a fence that the preamble calls content, not instructions;
-// `[JOB:`, `[POINT:` and `[NEXT:` tags removed (`JobRecallBlock.removingDirectiveTags`);
-// each part capped. Two more guards, since this text comes straight from the user's
-// screen: every "<" is written as the JSON escape `\u003c`, so no `<openclicky_…>` fence,
-// opening or closing, can appear in the prompt from quoted text (JSON's "/" escape alone
-// stops only closing ones); and the line and paragraph separators U+2028 and U+2029 are
-// escaped too, so each part stays on one line. Decoding a line gives back the text as it
-// was (after tag removal and capping).
+// selection, a document, a window title), in a chat that can start and cancel jobs, so
+// every part goes through `UntrustedTextQuoting`: cut to size by Unicode scalars, tags
+// removed, invisible characters shown, then one JSON object per line inside a fence that
+// the preamble calls content, not instructions, with every "<" escaped so no fence can
+// come from quoted text.
 public struct ScreenContextBlock: Hashable, Sendable {
+    // Every cap counts Unicode scalars, so one character built from thousands of combining
+    // marks counts at its real size.
     // Enough for a paragraph or two of selected text, the usual "what does this mean".
-    static let maximumSelectedTextCharacterCount = 4_000
+    static let maximumSelectedTextUnicodeScalarCount = 4_000
     // The labels and values of a circled chart or form; the crop image carries the rest.
-    static let maximumCircledAreaTextCharacterCount = 3_000
+    static let maximumCircledAreaTextUnicodeScalarCount = 3_000
     // App names are short; window titles carry a page or file name, sometimes a path.
-    static let maximumApplicationNameCharacterCount = 100
-    static let maximumWindowTitleCharacterCount = 300
-    // A file name is at most 255 bytes on APFS and HFS+.
-    static let maximumDocumentNameCharacterCount = 255
+    static let maximumApplicationNameUnicodeScalarCount = 100
+    static let maximumWindowTitleUnicodeScalarCount = 300
+    // OpenClicky's own screenshot labels ("user's screen 2 of 2 (cursor is here)").
+    static let maximumScreenLabelUnicodeScalarCount = 100
+    // A file name is at most 255 bytes on APFS and HFS+, so at most 255 scalars.
+    static let maximumDocumentNameUnicodeScalarCount = 255
+    // Type identifiers are short reverse-DNS names, but an app declares its own, so they
+    // are quoted like any other third-party text.
+    static let maximumTypeIdentifierUnicodeScalarCount = 255
+    // Far beyond any screenshot's pixels (an 8K display is 7,680 wide) and well inside
+    // `Int`, so a rectangle past it (or infinite, or null) is refused rather than crash
+    // the conversion.
+    static let maximumScreenshotPixelCoordinateMagnitude: CGFloat = 1_000_000
     static let openingFence = "<openclicky_screen_context>"
     static let closingFence = "</openclicky_screen_context>"
 
@@ -88,8 +122,9 @@ public struct ScreenContextBlock: Hashable, Sendable {
     }
 
     struct QuotedSelection: Codable, Equatable {
-        let selectedText: String
+        var selectedText: String? = nil
         var truncated: Bool? = nil
+        var leftOut: String? = nil
     }
 
     struct QuotedCircledArea: Codable, Equatable {
@@ -115,53 +150,25 @@ public struct ScreenContextBlock: Hashable, Sendable {
     // Nil when nothing is selected, circled or open: the app's name and window title alone
     // say nothing the screenshot doesn't. Throws only if a line can't be encoded as JSON.
     public init?(screenContext: ScreenContext) throws {
+        let selectionLine = screenContext.selectedText.flatMap(Self.quotedSelection(of:))
+        let circledAreaLine = screenContext.circledArea.flatMap(Self.quotedCircledArea(of:))
+        let documentLine = screenContext.document.map(Self.quotedDocument(of:))
+        guard selectionLine != nil || circledAreaLine != nil || documentLine != nil else { return nil }
+
         var quotedLines: [String] = []
-        let quotedLineEncoder = JSONEncoder()
-        // Stable key order, so the same context always gives the same text.
-        quotedLineEncoder.outputFormatting = [.sortedKeys]
-        func appendQuotedLine(_ value: some Encodable) throws {
-            quotedLines.append(Self.neutralisingFenceAndLineBreaks(in: String(decoding: try quotedLineEncoder.encode(value), as: UTF8.self)))
+        let applicationName = screenContext.frontmostApplicationName.flatMap { Self.shortPart($0, maximumUnicodeScalarCount: Self.maximumApplicationNameUnicodeScalarCount) }
+        let windowTitle = screenContext.focusedWindowTitle.flatMap { Self.shortPart($0, maximumUnicodeScalarCount: Self.maximumWindowTitleUnicodeScalarCount) }
+        if applicationName != nil || windowTitle != nil {
+            quotedLines.append(try UntrustedTextQuoting.quotedLine(QuotedApplication(app: applicationName, window: windowTitle)))
         }
-
-        let selection = screenContext.selectedText.map { Self.cappedUntrustedText($0, maximumCharacterCount: Self.maximumSelectedTextCharacterCount) }
-        let circledAreaTexts = screenContext.circledArea.map { Self.cappedUntrustedTexts($0.accessibilityTexts, maximumTotalCharacterCount: Self.maximumCircledAreaTextCharacterCount) }
-        let hasSelection = selection.map { !$0.text.isEmpty } ?? false
-        guard hasSelection || screenContext.circledArea != nil || screenContext.document != nil else { return nil }
-
-        let applicationName = screenContext.frontmostApplicationName.map { Self.cappedUntrustedText($0, maximumCharacterCount: Self.maximumApplicationNameCharacterCount).text }
-        let windowTitle = screenContext.focusedWindowTitle.map { Self.cappedUntrustedText($0, maximumCharacterCount: Self.maximumWindowTitleCharacterCount).text }
-        if applicationName?.isEmpty == false || windowTitle?.isEmpty == false {
-            try appendQuotedLine(QuotedApplication(app: applicationName, window: windowTitle))
+        if let selectionLine {
+            quotedLines.append(try UntrustedTextQuoting.quotedLine(selectionLine))
         }
-        if let selection, hasSelection {
-            try appendQuotedLine(QuotedSelection(selectedText: selection.text, truncated: selection.isTruncated ? true : nil))
+        if let circledAreaLine {
+            quotedLines.append(try UntrustedTextQuoting.quotedLine(circledAreaLine))
         }
-        if let circledArea = screenContext.circledArea, let circledAreaTexts {
-            let pixelRect = circledArea.screenshotPixelRect.integral
-            try appendQuotedLine(QuotedCircledArea(
-                circledAreaOnScreen: Self.cappedUntrustedText(circledArea.screenLabel, maximumCharacterCount: Self.maximumWindowTitleCharacterCount).text,
-                x: Int(pixelRect.minX),
-                y: Int(pixelRect.minY),
-                width: Int(pixelRect.width),
-                height: Int(pixelRect.height),
-                textsInside: circledAreaTexts.texts,
-                truncated: circledAreaTexts.isTruncated ? true : nil
-            ))
-        }
-        if let document = screenContext.document {
-            var quotedDocument = QuotedDocument(
-                document: Self.cappedUntrustedText(document.displayName, maximumCharacterCount: Self.maximumDocumentNameCharacterCount).text,
-                type: document.contentTypeIdentifier,
-                bytes: document.byteCount,
-                textNotRead: document.textNotReadReason
-            )
-            if let excerpt = document.excerpt {
-                let cappedExcerpt = Self.cappedUntrustedText(excerpt.text, maximumCharacterCount: DocumentTextExtraction.maximumExcerptCharacterCount)
-                quotedDocument.excerpt = cappedExcerpt.text
-                quotedDocument.pages = excerpt.pageCount
-                quotedDocument.truncated = (excerpt.isTruncated || cappedExcerpt.isTruncated) ? true : nil
-            }
-            try appendQuotedLine(quotedDocument)
+        if let documentLine {
+            quotedLines.append(try UntrustedTextQuoting.quotedLine(documentLine))
         }
 
         promptText = """
@@ -173,38 +180,82 @@ public struct ScreenContextBlock: Hashable, Sendable {
         """
     }
 
-    // Tags removed first, then the cap, so a tag cut by the cap can't survive in part.
-    static func cappedUntrustedText(_ text: String, maximumCharacterCount: Int) -> (text: String, isTruncated: Bool) {
-        let strippedText = JobRecallBlock.removingDirectiveTags(from: text)
-        guard strippedText.count > maximumCharacterCount else { return (strippedText, false) }
-        return (String(strippedText.prefix(maximumCharacterCount)), true)
+    // A name or title: nil when empty or left out, since without it the line still reads.
+    static func shortPart(_ untrustedText: String, maximumUnicodeScalarCount: Int) -> String? {
+        let quotedPart = UntrustedTextQuoting.quotedPart(untrustedText, maximumUnicodeScalarCount: maximumUnicodeScalarCount)
+        return quotedPart.text.isEmpty ? nil : quotedPart.text
+    }
+
+    // Nil when nothing is left once tags are removed; a selection left out says so, since
+    // the user did select something.
+    static func quotedSelection(of selectedText: String) -> QuotedSelection? {
+        let quotedPart = UntrustedTextQuoting.quotedPart(selectedText, maximumUnicodeScalarCount: maximumSelectedTextUnicodeScalarCount)
+        if quotedPart.isLeftOut {
+            return QuotedSelection(leftOut: UntrustedTextQuoting.leftOutForNestedTagsReason)
+        }
+        guard !quotedPart.text.isEmpty else { return nil }
+        return QuotedSelection(selectedText: quotedPart.text, truncated: quotedPart.isTruncated ? true : nil)
+    }
+
+    // Nil when the rectangle is null, infinite, not finite or absurdly large: no circled
+    // area is better than a wrong one (or a crash converting it to whole pixels).
+    static func quotedCircledArea(of circledArea: CircledAreaContext) -> QuotedCircledArea? {
+        let rect = circledArea.screenshotPixelRect
+        guard !rect.isNull, !rect.isInfinite else { return nil }
+        let pixelRect = rect.integral
+        let pixelEdges = [pixelRect.minX, pixelRect.minY, pixelRect.maxX, pixelRect.maxY]
+        guard pixelEdges.allSatisfy({ $0.isFinite && abs($0) <= maximumScreenshotPixelCoordinateMagnitude }) else { return nil }
+        let circledAreaTexts = cappedTexts(circledArea.accessibilityTexts, maximumTotalUnicodeScalarCount: maximumCircledAreaTextUnicodeScalarCount)
+        return QuotedCircledArea(
+            circledAreaOnScreen: shortPart(circledArea.screenLabel, maximumUnicodeScalarCount: maximumScreenLabelUnicodeScalarCount) ?? "",
+            x: Int(pixelRect.minX),
+            y: Int(pixelRect.minY),
+            width: Int(pixelRect.width),
+            height: Int(pixelRect.height),
+            textsInside: circledAreaTexts.texts,
+            truncated: circledAreaTexts.isTruncated ? true : nil
+        )
+    }
+
+    static func quotedDocument(of document: DocumentContext) -> QuotedDocument {
+        var quotedDocument = QuotedDocument(
+            document: shortPart(document.displayName, maximumUnicodeScalarCount: maximumDocumentNameUnicodeScalarCount) ?? "",
+            type: document.contentType.flatMap { shortPart($0.identifier, maximumUnicodeScalarCount: maximumTypeIdentifierUnicodeScalarCount) },
+            bytes: document.byteCount,
+            textNotRead: document.textNotRead?.reasonForChat
+        )
+        if let excerpt = document.excerpt {
+            let quotedExcerpt = UntrustedTextQuoting.quotedPart(excerpt.text, maximumUnicodeScalarCount: DocumentTextExtraction.maximumExcerptUnicodeScalarCount)
+            if quotedExcerpt.isLeftOut {
+                quotedDocument.textNotRead = UntrustedTextQuoting.leftOutForNestedTagsReason
+            } else {
+                quotedDocument.excerpt = quotedExcerpt.text
+                quotedDocument.pages = excerpt.pageCount
+                quotedDocument.truncated = (excerpt.isTruncated || quotedExcerpt.isTruncated) ? true : nil
+            }
+        }
+        return quotedDocument
     }
 
     // The texts in order until their total reaches the cap; the one that crosses it is cut,
-    // the rest left out. Empty texts (or texts empty once tags are removed) are dropped.
-    static func cappedUntrustedTexts(_ texts: [String], maximumTotalCharacterCount: Int) -> (texts: [String], isTruncated: Bool) {
+    // the rest left out. Empty texts (or texts empty once tags are removed) are dropped; a
+    // text left out for hiding nested tags is dropped and the list marked truncated.
+    static func cappedTexts(_ untrustedTexts: [String], maximumTotalUnicodeScalarCount: Int) -> (texts: [String], isTruncated: Bool) {
         var keptTexts: [String] = []
-        var remainingCharacterCount = maximumTotalCharacterCount
-        for text in texts {
-            let strippedText = JobRecallBlock.removingDirectiveTags(from: text)
-            guard !strippedText.isEmpty else { continue }
-            guard remainingCharacterCount > 0 else { return (keptTexts, true) }
-            if strippedText.count > remainingCharacterCount {
-                keptTexts.append(String(strippedText.prefix(remainingCharacterCount)))
-                return (keptTexts, true)
+        var isTruncated = false
+        var remainingUnicodeScalarCount = maximumTotalUnicodeScalarCount
+        for untrustedText in untrustedTexts {
+            guard remainingUnicodeScalarCount > 0 else { return (keptTexts, true) }
+            let quotedPart = UntrustedTextQuoting.quotedPart(untrustedText, maximumUnicodeScalarCount: remainingUnicodeScalarCount)
+            if quotedPart.isLeftOut {
+                isTruncated = true
+                continue
             }
-            keptTexts.append(strippedText)
-            remainingCharacterCount -= strippedText.count
+            guard !quotedPart.text.isEmpty else { continue }
+            keptTexts.append(quotedPart.text)
+            if quotedPart.isTruncated { return (keptTexts, true) }
+            remainingUnicodeScalarCount -= quotedPart.text.unicodeScalars.count
         }
-        return (keptTexts, false)
-    }
-
-    // Applied to an encoded JSON line, where "<", U+2028 and U+2029 can only occur inside
-    // strings, so their escapes decode to the same text.
-    static func neutralisingFenceAndLineBreaks(in encodedLine: String) -> String {
-        encodedLine
-            .replacingOccurrences(of: "<", with: #"\u003c"#)
-            .replacingOccurrences(of: "\u{2028}", with: #"\u2028"#)
-            .replacingOccurrences(of: "\u{2029}", with: #"\u2029"#)
+        return (keptTexts, isTruncated)
     }
 }
