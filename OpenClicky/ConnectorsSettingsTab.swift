@@ -20,6 +20,11 @@ struct ConnectorsSettingsTab: View {
     @ObservedObject var macAppsConnectorSettings: MacAppsConnectorSettings
     @ObservedObject var jobsModel: JobsModel
 
+    /// Why new jobs get no connector, Mac apps included, while Jobs › Autonomy isn't
+    /// "Ask me each time" (`JobAutonomyLevel.canHaveConnectors`). One copy, shown by
+    /// both the Mac apps section and the user's connector list.
+    static let connectorsNeedAskingLine = "New jobs don't ask before each step (Jobs tab), so they don't get connectors."
+
     /// The connector being added or edited; nil shows the list.
     @State private var connectorDraft: ConnectorDraft?
     /// Why the last save, removal or switch didn't happen, until the next try.
@@ -46,7 +51,10 @@ struct ConnectorsSettingsTab: View {
                     remove: removeDraftConnector
                 )
             } else {
-                MacAppsConnectorSection(macAppsConnectorSettings: macAppsConnectorSettings)
+                MacAppsConnectorSection(
+                    macAppsConnectorSettings: macAppsConnectorSettings,
+                    canNewJobsHaveConnectors: jobsModel.autonomyLevelForNewJobs.canHaveConnectors
+                )
 
                 Divider()
                     .background(DS.Colors.borderSubtle)
@@ -123,7 +131,7 @@ struct ConnectorsSettingsTab: View {
             return savedConnectorsReadFailureDescription
         }
         if jobsModel.autonomyLevelForNewJobs != .askEachTime {
-            return "New jobs don't ask before each step (Jobs tab), so they don't get connectors."
+            return Self.connectorsNeedAskingLine
         }
         return "New jobs get the ones that are on, and ask you before every connector call."
     }
@@ -161,6 +169,8 @@ struct ConnectorsSettingsTab: View {
 /// Downloads.
 private struct MacAppsConnectorSection: View {
     @ObservedObject var macAppsConnectorSettings: MacAppsConnectorSettings
+    /// False while Jobs › Autonomy means new jobs get no connector, Mac apps included.
+    let canNewJobsHaveConnectors: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -174,6 +184,14 @@ private struct MacAppsConnectorSection: View {
                 Text("This copy of OpenClicky is missing the Mac apps helper, so jobs can't use it.")
                     .font(.system(size: 10))
                     .foregroundColor(DS.Colors.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 4)
+            }
+
+            if !canNewJobsHaveConnectors {
+                Text(ConnectorsSettingsTab.connectorsNeedAskingLine)
+                    .font(.system(size: 10))
+                    .foregroundColor(DS.Colors.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 4)
             }

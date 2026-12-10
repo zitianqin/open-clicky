@@ -17,9 +17,9 @@ public enum MacToolGroupAccessState: Hashable, Sendable {
 // The status of each group's permission, read fresh every time, and the one request per
 // permission, made only from the user's click on the group's switch in Settings (plan D5).
 // Files has no permission of its own: Spotlight reads its index without one, and the
-// consent-protected folders are asked about by `ConsentProtectedFolderAccess`.
+// consent-protected folders are asked about by `ConsentProtectedFolders`.
 public enum MacToolGroupAccess {
-    private static let logger = Logger(subsystem: "com.openclicky", category: "MacToolGroupAccess")
+    private static let logger = Logger(subsystem: "com.openclicky.core", category: "MacToolGroupAccess")
 
     // Nil for a group that needs no permission.
     public static func currentState(of toolGroup: MacToolGroup) -> MacToolGroupAccessState? {

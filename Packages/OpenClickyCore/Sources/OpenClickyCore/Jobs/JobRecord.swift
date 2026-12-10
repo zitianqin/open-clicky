@@ -231,10 +231,11 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // added later never reaches the job. Empty when it's missing from an older record.
     public let attachedConnectors: [JobAttachedConnector]
     // The Mac apps groups the chat's start directive asked for (`apps=…`, plan Revision 1
-    // item 8), in `MacToolGroup.allCases` order. Kept so every turn of the job, resumes
-    // and follow-ups included, offers the same groups: each turn narrows the built-in
-    // connector to these and to the switches on in Settings then
-    // (`MacAppsConnector.narrowed`). Empty for every job that didn't ask, so the built-in
+    // item 8) that were switched on when the job was created, in `MacToolGroup.allCases`
+    // order. Kept so every turn of the job, resumes and follow-ups included, offers no
+    // more than these: each turn narrows the built-in connector to them and to the
+    // switches on in Settings then (`MacAppsConnector.narrowed`), so one switched off
+    // since is left out and one switched on since never arrives. Empty for every job that didn't ask, so the built-in
     // connector is never attached to it; empty when it's missing from an older record.
     public let requestedMacAppGroups: [MacToolGroup]
     public private(set) var lifecycleState: JobLifecycleState

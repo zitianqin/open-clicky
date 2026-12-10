@@ -397,8 +397,8 @@ public actor JobCenter {
     //
     // It also decides the built-in Mac apps connector (plan Revision 1 item 8): only a job
     // whose start directive asked for groups (`requestedMacAppGroups`) gets it, narrowed to
-    // the asked groups that are switched on now (`MacAppsConnector.narrowed`); an asked
-    // group that's off is left out and logged. Routine runs never get it: a routine's brief
+    // the asked groups that are switched on now (`MacAppsConnector.narrowed`), and keeps
+    // only those; an asked group that's off is left out for good and logged. Routine runs never get it: a routine's brief
     // reruns unattended and its tag can't carry an apps field, and the levels routines
     // usually run at can't have connectors anyway. A job that doesn't get it keeps
     // `--safe-mode` and never starts the helper.
@@ -428,8 +428,11 @@ public actor JobCenter {
             removeUnusedWorkspace(workspace)
             return .refused(.couldNotStartJob(detail: error.description))
         }
-        let isMacAppsAttached = attachedConnectors.contains { MacAppsConnector.isReserved($0.id) }
-        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now, routineRun: routineRun, attachedSkills: attachedSkills, attachedConnectors: attachedConnectors, requestedMacAppGroups: isMacAppsAttached ? requestedMacAppGroups : [])
+        // The groups the job keeps are those it asked for that were switched on now (the
+        // narrowed definition's), so a group switched on later never reaches it and the
+        // recall block's `apps` is what it can really use.
+        let grantedMacAppGroups = usableConnectors.first { MacAppsConnector.isReserved($0.id) }.map(MacAppsConnector.offeredGroups(of:)) ?? []
+        let newJobRecord = JobRecord(id: jobID, title: title, brief: brief, agentKind: .claudeCode, modelIdentifier: modelIdentifier, autonomyLevel: autonomyLevel, createdAt: .now, routineRun: routineRun, attachedSkills: attachedSkills, attachedConnectors: attachedConnectors, requestedMacAppGroups: grantedMacAppGroups)
         do {
             try await store.create(newJobRecord)
         } catch {
@@ -490,7 +493,6 @@ public actor JobCenter {
         }
     }
 
-    // A job that was never created doesn't exist, so neither should its folder.
     // `connectors` with the built-in Mac apps connector kept only when the job asked for
     // groups, and then cut down to those of them that are switched on. Every other
     // connector is passed through unchanged.
@@ -511,6 +513,7 @@ public actor JobCenter {
         return [narrowedDefinition] + userConnectors
     }
 
+    // A job that was never created doesn't exist, so neither should its folder.
     private func removeUnusedWorkspace(_ workspace: JobWorkspace) {
         do {
             try FileManager.default.removeItem(at: workspace.folderURL)

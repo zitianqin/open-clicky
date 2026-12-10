@@ -18,6 +18,18 @@ public enum MacToolGroup: String, CaseIterable, Codable, Hashable, Sendable {
         }
     }
 
+    // What a job can do with the group, in a few lowercase words, for the chat prompt's
+    // description of the apps field. Kept here, next to the group, so a new group or tool
+    // changes the prompt with it.
+    public var chatPromptSummary: String {
+        switch self {
+        case .calendar: return "read events, add an event"
+        case .reminders: return "list, add and complete reminders"
+        case .contacts: return "look someone up"
+        case .files: return "spotlight search, copy a found file into the job's folder"
+        }
+    }
+
     public var toolNames: [MacToolName] {
         MacToolName.allCases.filter { $0.group == self }
     }

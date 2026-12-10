@@ -575,9 +575,14 @@ struct JobCenterTests {
         #expect(notAsking.attachedConnectors == [])
         #expect(notAsking.requestedMacAppGroups == [])
 
+        // Contacts was switched off when the job was created, so the record never keeps it:
+        // turning it on later can't reach this job, and the recall block says only calendar.
         let asking = try await startJob(asking: [.calendar, .contacts], at: .askEachTime)
         #expect(asking.attachedConnectors == [macAppsAttachment])
-        #expect(asking.requestedMacAppGroups == [.calendar, .contacts])
+        #expect(asking.requestedMacAppGroups == [.calendar])
+        let allSwitchedOn = try #require(MacAppsConnector.definition(helperExecutablePath: "/Applications/OpenClicky.app/Contents/MacOS/openclicky-mac-tools", enabledGroups: Set(MacToolGroup.allCases), grantedConsentFolderPaths: []))
+        #expect(ClaudeJobSession.turnDefinition(of: allSwitchedOn, requestedMacAppGroups: asking.requestedMacAppGroups)?.arguments == ["--group", "calendar"])
+        #expect(try JobRecallBlock(jobRecordsMostRecentFirst: [asking], newJobAutonomyLevel: .askEachTime).promptText.contains(#""apps":["calendar"]"#))
 
         let askingOnlyForAnOffGroup = try await startJob(asking: [.contacts], at: .askEachTime)
         #expect(askingOnlyForAnOffGroup.attachedConnectors == [])

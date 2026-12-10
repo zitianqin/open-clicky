@@ -72,7 +72,7 @@ final class MacAppsConnectorSettings: ObservableObject {
         let enabledGroups = readEnabledGroups()
         guard !enabledGroups.isEmpty else { return nil }
         guard let helperExecutableURL else {
-            logger.error("The Mac apps helper \(MacAppsConnector.helperExecutableName, privacy: .public) isn't in the app bundle, so the connector is left out")
+            logMissingHelperOnce
             return nil
         }
         let grantedConsentFolderPaths = UserDefaults.standard.bool(forKey: isConsentFolderReadingEnabledUserDefaultsKey)
@@ -80,6 +80,13 @@ final class MacAppsConnectorSettings: ObservableObject {
             : []
         return MacAppsConnector.definition(helperExecutablePath: helperExecutableURL.path, enabledGroups: enabledGroups, grantedConsentFolderPaths: grantedConsentFolderPaths)
     }
+
+    /// The helper can't appear while the app runs, so its absence is logged the
+    /// first time a definition is asked for, not on every chat turn and job turn.
+    /// A static `let` runs its initializer once, thread-safely.
+    nonisolated private static let logMissingHelperOnce: Void = {
+        logger.error("The Mac apps helper \(MacAppsConnector.helperExecutableName, privacy: .public) isn't in the app bundle, so the connector is left out")
+    }()
 
     /// A saved name this version doesn't know is left out (logged), never guessed.
     nonisolated private static func readEnabledGroups() -> Set<MacToolGroup> {
