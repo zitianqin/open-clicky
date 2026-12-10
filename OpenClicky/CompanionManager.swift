@@ -26,6 +26,19 @@ enum CompanionVoiceState {
     case dictating
 }
 
+/// Where a shortcut press, push to talk or dictation, has got to, for what
+/// it does to the answer OpenClicky is giving (see
+/// `updateAnswerInFlight(forShortcutPressStage:)`).
+enum ShortcutPressStage {
+    /// The press went down: it may still turn out to be another shortcut.
+    case began
+    /// The press is the user talking: it replaces the answer.
+    case confirmed
+    /// The press is thrown away (part of another shortcut, too short, or
+    /// refused): the answer carries on.
+    case discarded
+}
+
 @MainActor
 final class CompanionManager: ObservableObject {
     @Published private(set) var voiceState: CompanionVoiceState = .idle
@@ -99,11 +112,12 @@ final class CompanionManager: ObservableObject {
     )
     let globalShortcutMonitor = GlobalShortcutMonitor()
     /// Dictate anywhere: the dictation shortcut's presses, typed into the
-    /// focused field. Lazy so its press can end this manager's answer.
+    /// focused field. Lazy so its press can pause and end this manager's
+    /// answer.
     private(set) lazy var dictationController = DictationController(
         buddyDictationManager: buddyDictationManager,
-        prepareForDictationPress: { [weak self] in
-            self?.prepareForDictationPress()
+        updateAnswerInFlightForPress: { [weak self] shortcutPressStage in
+            self?.updateAnswerInFlight(forShortcutPressStage: shortcutPressStage)
         }
     )
     /// Lazy so it can subscribe to `isShownInScreenRecordings`, which isn't
@@ -621,13 +635,31 @@ final class CompanionManager: ObservableObject {
             }
     }
 
-    /// A dictation press steps the panel aside and ends whatever OpenClicky
-    /// was saying or working on, so the microphone doesn't type its voice,
-    /// and the rest of onboarding, which the user is past.
-    private func prepareForDictationPress() {
-        NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
-        endInFlightVoiceInteraction()
-        cancelOnboardingSequence()
+    /// What a push-to-talk or dictation press does to the answer in flight.
+    /// The press pauses speech so the microphone doesn't hear it. Once the
+    /// press is known to be the user talking, the answer ends, and with it
+    /// the panel and the rest of onboarding, which the user is past. A press
+    /// thrown away lets the answer play on from where it paused; if some of
+    /// its speech was dropped during the pause, carrying on would skip its
+    /// middle, so it ends instead.
+    private func updateAnswerInFlight(forShortcutPressStage shortcutPressStage: ShortcutPressStage) {
+        switch shortcutPressStage {
+        case .began:
+            localSpeechSynthesizer.pausePlayback()
+        case .confirmed:
+            // Dismiss the menu bar panel so it doesn't cover the screen
+            NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
+            // Cancel any in-progress agent response and speech from a previous question
+            endInFlightVoiceInteraction()
+            // Nothing is left to resume; this only lets the next answer play.
+            localSpeechSynthesizer.resumePlayback()
+            cancelOnboardingSequence()
+        case .discarded:
+            if localSpeechSynthesizer.wasQueuedSpeechDroppedWhilePaused {
+                endInFlightVoiceInteraction()
+            }
+            localSpeechSynthesizer.resumePlayback()
+        }
     }
 
     /// A push-to-talk press is only known to be one when it ends: holding
@@ -665,7 +697,7 @@ final class CompanionManager: ObservableObject {
             showCursorOverlay(playWelcomeAnimation: false)
         }
 
-        localSpeechSynthesizer.pausePlayback()
+        updateAnswerInFlight(forShortcutPressStage: .began)
 
         pendingKeyboardShortcutStartTask?.cancel()
         // Captures self weakly like the callbacks inside it, so a
@@ -724,25 +756,12 @@ final class CompanionManager: ObservableObject {
 
     private func endPushToTalkPressByReplacingTheAnswerInFlight() {
         isPushToTalkPressInProgress = false
-
-        // Dismiss the menu bar panel so it doesn't cover the screen
-        NotificationCenter.default.post(name: .openClickyDismissPanel, object: nil)
-
-        // Cancel any in-progress agent response and speech from a previous question
-        endInFlightVoiceInteraction()
-        // Nothing is left to resume; this only lets the next answer play.
-        localSpeechSynthesizer.resumePlayback()
-        // The user is already talking, so the rest of onboarding (demo
-        // request, pointing follow-up and "press <shortcut>" prompt) is
-        // no longer needed.
-        cancelOnboardingSequence()
+        updateAnswerInFlight(forShortcutPressStage: .confirmed)
     }
 
     /// The press was part of another shortcut: nothing heard is sent, a
     /// listening failure during it isn't spoken, and the answer that was
-    /// playing carries on from where it paused. If some of that answer's
-    /// speech was thrown away during the pause, carrying on would skip its
-    /// middle, so the answer ends instead.
+    /// playing carries on.
     private func cancelPushToTalkPress() {
         guard isPushToTalkPressInProgress else { return }
         isPushToTalkPressInProgress = false
@@ -751,10 +770,7 @@ final class CompanionManager: ObservableObject {
         pendingKeyboardShortcutStartTask?.cancel()
         pendingKeyboardShortcutStartTask = nil
         buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
-        if localSpeechSynthesizer.wasQueuedSpeechDroppedWhilePaused {
-            endInFlightVoiceInteraction()
-        }
-        localSpeechSynthesizer.resumePlayback()
+        updateAnswerInFlight(forShortcutPressStage: .discarded)
 
         // When listening had already failed no recording ends here, so
         // nothing else moves the cursor off listening.

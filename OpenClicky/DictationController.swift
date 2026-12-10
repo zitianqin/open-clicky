@@ -31,16 +31,18 @@ final class DictationController: ObservableObject {
 
     private let buddyDictationManager: BuddyDictationManager
     private let textInsertionService = TextInsertionService()
-    /// Ends OpenClicky's own speech and answer before the microphone
-    /// starts, so it doesn't hear itself (CompanionManager). CompanionManager
-    /// shows the cursor itself while `isBusy`.
-    private let prepareForDictationPress: () -> Void
+    /// Pauses OpenClicky's answer at the press, so the microphone doesn't
+    /// hear it, and ends or resumes it once the press is confirmed or thrown
+    /// away, the same way push to talk does (CompanionManager).
+    /// CompanionManager shows the cursor itself while `isBusy`.
+    private let updateAnswerInFlightForPress: (ShortcutPressStage) -> Void
 
-    /// What had focus at the press of the dictation in progress.
-    private var focusedFieldAtPress: FocusedFieldAtPress?
+    /// Reads what had focus at the press of the dictation in progress. It
+    /// runs alongside the recording, so the insertion waits for it.
+    private var focusedFieldAtPressTask: Task<FocusedFieldAtPress, Never>?
     /// True from a press that started dictating until it ends (held,
-    /// tapped or cancelled). A press that was refused, or ignored because a
-    /// recording was still finishing, leaves it false, so its end is ignored.
+    /// tapped or cancelled) or is refused. A press ignored because a
+    /// recording was still finishing leaves it false, so its end is ignored.
     private var isDictationPressInProgress = false
     /// Why listening failed during the press, kept until the press ends:
     /// only a hold shows it; a tap or a cancelled press drops it silently.
@@ -49,9 +51,9 @@ final class DictationController: ObservableObject {
     private var insertionTask: Task<Void, Never>?
     private var overlayNoticeDismissTask: Task<Void, Never>?
 
-    init(buddyDictationManager: BuddyDictationManager, prepareForDictationPress: @escaping () -> Void) {
+    init(buddyDictationManager: BuddyDictationManager, updateAnswerInFlightForPress: @escaping (ShortcutPressStage) -> Void) {
         self.buddyDictationManager = buddyDictationManager
-        self.prepareForDictationPress = prepareForDictationPress
+        self.updateAnswerInFlightForPress = updateAnswerInFlightForPress
     }
 
     /// True while dictating or while a notice is on screen: the cursor must
@@ -95,28 +97,24 @@ final class DictationController: ObservableObject {
         if isDictating {
             buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
         }
-        focusedFieldAtPress = nil
+        focusedFieldAtPressTask?.cancel()
+        focusedFieldAtPressTask = nil
         isDictating = false
     }
 
     // MARK: - The press
 
-    /// Reads what has focus, then starts listening at once (no delay before
-    /// a hold is heard). A password field is refused without listening.
+    /// Starts listening at once (no delay before a hold is heard), then
+    /// reads what has focus alongside it, so a slow app's Accessibility
+    /// answers can't cut off the first words. A password field throws the
+    /// recording away and is refused.
     private func beginDictationPress() {
         // Push to talk or an earlier dictation may still be finishing its
         // transcript; the microphone has one owner at a time.
         guard !isDictating, !buddyDictationManager.isDictationInProgress else { return }
         dismissOverlayNotice()
 
-        let focusedFieldAtPress = textInsertionService.focusedFieldAtPress()
-        if case .passwordField = focusedFieldAtPress {
-            showOverlayNotice("Can't dictate into password fields")
-            return
-        }
-
-        prepareForDictationPress()
-        self.focusedFieldAtPress = focusedFieldAtPress
+        updateAnswerInFlightForPress(.began)
         isDictationPressInProgress = true
         listeningFailureAwaitingPressEnd = nil
         isDictating = true
@@ -142,6 +140,14 @@ final class DictationController: ObservableObject {
                 }
             )
         }
+
+        focusedFieldAtPressTask = Task { [weak self, textInsertionService] in
+            let focusedFieldAtPress = await textInsertionService.readFocusedFieldAtPress()
+            if case .passwordField = focusedFieldAtPress, !Task.isCancelled {
+                self?.refuseDictationIntoPasswordField()
+            }
+            return focusedFieldAtPress
+        }
     }
 
     /// The user let go after holding: from now on a key press or a change
@@ -153,6 +159,7 @@ final class DictationController: ObservableObject {
         let listeningFailureDuringPress = listeningFailureAwaitingPressEnd
         listeningFailureAwaitingPressEnd = nil
 
+        updateAnswerInFlightForPress(.confirmed)
         textInsertionService.startWatchingKeyboard()
         // A release before recording began (still asking for permission)
         // leaves no session to finish.
@@ -174,10 +181,31 @@ final class DictationController: ObservableObject {
     /// was recorded is thrown away without a word.
     private func discardDictationPress() {
         guard isDictationPressInProgress else { return }
-        isDictationPressInProgress = false
+        throwAwayRecording()
+    }
+
+    /// The field focused at the press is a password field, which may only
+    /// be known after the release: whatever was recorded is thrown away, and
+    /// the user is told why.
+    private func refuseDictationIntoPasswordField() {
+        guard isDictating else { return }
+        throwAwayRecording()
+        showOverlayNotice("Can't dictate into password fields")
+    }
+
+    /// Ends the dictation without typing anything. During the press, the
+    /// answer it paused carries on; after the release, that answer has
+    /// already ended.
+    private func throwAwayRecording() {
+        if isDictationPressInProgress {
+            isDictationPressInProgress = false
+            updateAnswerInFlightForPress(.discarded)
+        }
         listeningFailureAwaitingPressEnd = nil
         pendingDictationStartTask?.cancel()
         pendingDictationStartTask = nil
+        insertionTask?.cancel()
+        insertionTask = nil
         buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
         endDictation()
     }
@@ -200,8 +228,12 @@ final class DictationController: ObservableObject {
     // MARK: - Typing the transcript
 
     private func insertFinalTranscript(_ finalTranscript: String) {
-        guard isDictating, let focusedFieldAtPress else { return }
+        guard isDictating, let focusedFieldAtPressTask else { return }
         insertionTask = Task { [weak self, textInsertionService] in
+            let focusedFieldAtPress = await focusedFieldAtPressTask.value
+            // A password field was refused when it was read.
+            if case .passwordField = focusedFieldAtPress { return }
+            guard !Task.isCancelled else { return }
             let dictationInsertionOutcome = await textInsertionService.insert(finalTranscript, into: focusedFieldAtPress)
             guard let self, !Task.isCancelled else { return }
             self.showNotice(for: dictationInsertionOutcome)
@@ -227,7 +259,8 @@ final class DictationController: ObservableObject {
 
     private func endDictation() {
         textInsertionService.cancel()
-        focusedFieldAtPress = nil
+        focusedFieldAtPressTask?.cancel()
+        focusedFieldAtPressTask = nil
         if isDictating {
             isDictating = false
         }
