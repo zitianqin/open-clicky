@@ -92,6 +92,23 @@ struct ShelfView: View {
 
     @Environment(\.accessibilityReduceMotion) private var isReduceMotionEnabled
 
+    /// Whether the shelf keeps the bottom of the conversation (the newest
+    /// text, and the composer when expanded) in view as the last answer
+    /// grows. True until the user scrolls it out of view; true again once
+    /// they scroll back down. See `followConversationBottomIfScrolledThere`.
+    @State private var isFollowingConversationBottom = true
+    /// The bottom of the conversation in the scrolled content's own
+    /// coordinates (it moves only as the content grows, never with scrolling).
+    @State private var conversationBottomInContent: CGFloat = 0
+    /// The height of the shelf's scroll view: what can be seen at once.
+    @State private var scrollViewportHeight: CGFloat = 0
+    /// Layout rounds fractional points, so "at the bottom" allows this much.
+    private static let conversationBottomTolerance: CGFloat = 2
+    private static let scrollViewCoordinateSpaceName = "shelfScrollView"
+    private static let scrolledContentCoordinateSpaceName = "shelfScrolledContent"
+    /// The bottom edge of the conversation, scrolled to while following it.
+    private static let conversationBottomScrollIdentifier = "conversationBottom"
+
     private var shelfAnimation: Animation? {
         isReduceMotionEnabled ? nil : .spring(duration: 0.35, bounce: 0.2)
     }
@@ -145,15 +162,41 @@ struct ShelfView: View {
                 }
                 .padding(shelfState.isNotchAnchored ? Self.notchShelfContentPadding : 0)
                 .fixedSize(horizontal: true, vertical: true)
+                .coordinateSpace(.named(Self.scrolledContentCoordinateSpaceName))
                 .onGeometryChange(for: ShelfOpenContentMeasurement.self) { [measuredMode, isMeasuredNotchAnchored] geometry in
                     ShelfOpenContentMeasurement(mode: measuredMode, isNotchAnchored: isMeasuredNotchAnchored, size: geometry.size)
                 } action: { openContentMeasurement in
                     actions.reportOpenContentMeasurement(openContentMeasurement)
                 }
+                // The content's top in the scroll view moves only when it
+                // scrolls (the content grows downwards), so this is where
+                // the user scrolling away from the bottom, or back to it, is
+                // seen; growth alone never stops the following.
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.frame(in: .named(Self.scrollViewCoordinateSpaceName)).minY
+                } action: { scrolledContentTop in
+                    followConversationBottomIfScrolledThere(scrolledContentTop: scrolledContentTop)
+                }
+            }
+            .coordinateSpace(.named(Self.scrollViewCoordinateSpaceName))
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.size.height
+            } action: { newScrollViewportHeight in
+                scrollViewportHeight = newScrollViewportHeight
             }
             // A legacy scroll bar (a mouse attached, or "Show scroll bars:
             // Always") would cover the cards' right edge; the wheel scrolls.
             .scrollIndicators(.never)
+            // The last answer growing (streaming text, its suggestions, a JOB
+            // line) keeps the newest text in view while the user is at the
+            // bottom; scrolled up, they're left where they are. No
+            // `defaultScrollAnchor(.bottom)`: the job cards sit below the
+            // conversation in the same scroll view, so a bottom anchor
+            // would hold the cards in view, not the newest text.
+            .onChange(of: shelfState.conversationTranscript.entries.last) {
+                guard isFollowingConversationBottom, shelfState.mode != .collapsed else { return }
+                scrollViewProxy.scrollTo(Self.conversationBottomScrollIdentifier, anchor: .bottom)
+            }
         }
         .background {
             if shelfState.isNotchAnchored {
@@ -165,6 +208,17 @@ struct ShelfView: View {
                 .fill(Color.black)
             }
         }
+    }
+
+    /// Follows the conversation's bottom when it's within the visible part of
+    /// the scroll view (the user scrolled down to it, or it never left), and
+    /// stops when the user scrolled it out of view. Telling "at the bottom"
+    /// from the scroll offset needs `onScrollGeometryChange` (macOS 15), so
+    /// it's derived from geometry macOS 14 reports: the content's top in the
+    /// scroll view plus the conversation's bottom within the content.
+    private func followConversationBottomIfScrolledThere(scrolledContentTop: CGFloat) {
+        let conversationBottomInScrollView = scrolledContentTop + conversationBottomInContent
+        isFollowingConversationBottom = conversationBottomInScrollView <= scrollViewportHeight + Self.conversationBottomTolerance
     }
 
     /// The composer's place in the scrolling shelf, scrolled to when the user
@@ -223,6 +277,20 @@ struct ShelfView: View {
                 RoundedRectangle(cornerRadius: DS.CornerRadius.extraLarge, style: .continuous)
                     .stroke(DS.Colors.borderSubtle, lineWidth: 1)
             )
+            // The conversation's bottom edge: where the shelf scrolls to while
+            // following the newest text, and how far down it reaches.
+            .overlay(alignment: .bottom) {
+                Color.clear
+                    .frame(height: 1)
+                    .id(Self.conversationBottomScrollIdentifier)
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        geometry.frame(in: .named(Self.scrolledContentCoordinateSpaceName)).maxY
+                    } action: { newConversationBottomInContent in
+                        conversationBottomInContent = newConversationBottomInContent
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             // A click on the peek (not on one of its buttons) opens the whole
             // shelf. Only the peek has the gesture: in the expanded shelf it
             // would take the clicks meant for the composer's field.
