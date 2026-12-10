@@ -424,6 +424,11 @@ final class CompanionManager: ObservableObject {
         answerSpeechRouter.stopSaying()
         voiceState = .idle
         clearDetectedElementLocation()
+        // A cancelled turn never reaches `finishCurrentResponse`, and a typed
+        // one queued no speech whose end would start the fade, so this ends
+        // the transient cursor's interaction (it checks again before fading,
+        // in case a new turn starts meanwhile).
+        scheduleTransientHideIfNeeded()
     }
 
     /// Cancels the running turn (the agent is interrupted) and marks its

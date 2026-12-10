@@ -308,12 +308,18 @@ final class ShelfPanelManager {
 
     /// Esc or a click outside. A silent (typed) answer still streaming stays
     /// as a peek, since it's never spoken and would otherwise go on with
-    /// nothing on screen.
+    /// nothing on screen. Dismissing always gives the keyboard back: a peek
+    /// left behind is ordered out first, so the app the user was in takes
+    /// their typing again, and `placePanel` brings it back without making it
+    /// key (it does that only for a shelf that is closing, and a peek is open).
     private func dismissShelf() {
         let latestConversationEntry = shelfState.conversationTranscript.entries.last
         let isUnspokenAnswerStreaming = latestConversationEntry.map { conversationEntry in
             conversationEntry.state == .streaming && !conversationEntry.isAnswerSpoken
         } ?? false
+        if isUnspokenAnswerStreaming, let panel, panel.isKeyWindow {
+            panel.orderOut(nil)
+        }
         handle(.dismissRequested(isUnspokenAnswerStreaming: isUnspokenAnswerStreaming))
     }
 
