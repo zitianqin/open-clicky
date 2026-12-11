@@ -102,7 +102,7 @@ struct CodexAppServerConnection<RequestPurpose: Sendable>: Sendable {
                 workingDirectoryURL: launch.workingDirectoryURL,
                 generation: generation,
                 // A job's commands run in process groups of their own, which a signal to
-                // app-server's group misses (FINDINGS §37, §41).
+                // app-server's group misses (FINDINGS §37, §42).
                 endsDescendantProcessGroupsWhenSignalled: launch.lockdownProfile == .job
             )
         } catch {

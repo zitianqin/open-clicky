@@ -21,7 +21,7 @@ import os
 // settings, or a turn that ends without exactly one passing report, fails the turn.
 // Codex never asks a job anything (approval policy `never`): any request it makes is
 // declined, and all but a sign-in refresh fail the turn. A failed turn's process is
-// shut down, which ends its commands (FINDINGS §37, §41); the next turn starts a new
+// shut down, which ends its commands (FINDINGS §37, §42); the next turn starts a new
 // thread, so nothing of the stopped one is kept.
 //
 // The turn stays the record's `unansweredTurn` until it completes with its final
@@ -168,7 +168,7 @@ public actor CodexJobSession: JobSessionRecording {
     // which ends it and the commands it started (FINDINGS §37); if it doesn't go,
     // `AgentProcess.shutDown()` sends SIGTERM, then SIGKILL, each after SIGKILL to the
     // process groups of its commands, which a signal to app-server alone would leave
-    // running (§41). The job finishes as cancelled when the process exits. A job that
+    // running (§42). The job finishes as cancelled when the process exits. A job that
     // hasn't started yet is cancelled at once.
     public func cancel() async throws(JobSessionError) {
         guard let cancellingJobRecord = try await applyLifecycleEventFailingJobIfUnsaved(.cancelRequested),

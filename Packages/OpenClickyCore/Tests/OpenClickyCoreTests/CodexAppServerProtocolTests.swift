@@ -132,7 +132,7 @@ struct CodexAppServerProtocolTests {
         #expect(try CodexFixtures.jsonObject(CodexClientLine.initializeRequest(requestID: .number(1), clientIdentity: CodexClientIdentity(version: "0.1.0"), lockdownProfile: .chat))
             == CodexFixtures.jsonObject(recordedInitialize))
         // Regression: a job's initialize without the experimental API got no
-        // `thread/settings/updated`, so every live job failed closed (FINDINGS §41).
+        // `thread/settings/updated`, so every live job failed closed (FINDINGS §42).
         let recordedJobInitialize = try #require(try CodexFixtures.sentLines(in: "Jobs/codex-job-deny-never-plan-and-output.transcript", method: .initialize).first)
         #expect(try CodexFixtures.jsonObject(CodexClientLine.initializeRequest(requestID: .number(1), clientIdentity: CodexClientIdentity(version: "0.1.0"), lockdownProfile: .job))
             == CodexFixtures.jsonObject(recordedJobInitialize))

@@ -64,7 +64,7 @@ enum CodexClientLine {
 
     // A job asks for Codex's experimental API: without it app-server never sends
     // `thread/settings/updated`, the report the job's sandbox is checked by, so every job
-    // would fail closed at its first command (measured on 0.167.0, FINDINGS §41). Every
+    // would fail closed at its first command (measured on 0.167.0, FINDINGS §42). Every
     // job fixture was recorded with it on. The chat needs no report and leaves it off.
     static func initializeRequest(requestID: CodexRequestID, clientIdentity: CodexClientIdentity, lockdownProfile: CodexLockdownProfile) -> String {
         encodeAsSingleLine(RequestLine(

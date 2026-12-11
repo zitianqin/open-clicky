@@ -876,7 +876,7 @@ USER, LANG, TMPDIR = the job's tmp/, CODEX_HOME), with the job lockdown; the job
   first"), Codex read the skill with `cat skills/greeting-style/SKILL.md` and followed it. "Read" isn't a tool name
   Codex needs.
 
-## 41. A job session against the real app-server: the settings report, and signals mid-command (M1 CJ3a review) — measured, Codex 0.167.0
+## 42. A job session against the real app-server: the settings report, and signals mid-command (M1 CJ3a review) — measured, Codex 0.167.0
 
 - **`thread/settings/updated` comes only with the experimental API.** `CodexJobSession` run live (not replayed)
   initialized with `capabilities.experimentalApi:false`, as the chat does: app-server sent no
