@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-public enum NoFollowFolderCreationError: Error, Hashable, Sendable {
+enum NoFollowFolderCreationError: Error, Hashable, Sendable {
     // A link sits where one of the folders should be; nothing was made through it.
     case linkOnTheWay
     case failed(detail: String)

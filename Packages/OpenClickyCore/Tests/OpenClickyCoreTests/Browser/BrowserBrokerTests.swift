@@ -6,10 +6,11 @@ import Testing
 // The broker over socket pairs, with a fake signature reader: which peers it lets in, how
 // it routes and checks answers, and the bridge's frame-by-frame relay.
 struct BrowserBrokerTests {
-    static let bridgeIdentity = BrowserCodeIdentity(codeDirectoryHash: Data([1, 1, 1]), teamIdentifier: nil, signingIdentifier: "openclicky-browser-bridge")
-    static let helperIdentity = BrowserCodeIdentity(codeDirectoryHash: Data([2, 2, 2]), teamIdentifier: nil, signingIdentifier: "openclicky-mac-tools")
-    static let appIdentity = BrowserCodeIdentity(codeDirectoryHash: Data([3, 3, 3]), teamIdentifier: nil, signingIdentifier: "com.openclicky.app")
-    static let otherProgramIdentity = BrowserCodeIdentity(codeDirectoryHash: Data([9, 9, 9]), teamIdentifier: nil, signingIdentifier: "openclicky-browser-bridge")
+    static let bridgeIdentity = BrowserCodeIdentity(codeDirectoryHash: Data([1, 1, 1]))
+    static let helperIdentity = BrowserCodeIdentity(codeDirectoryHash: Data([2, 2, 2]))
+    static let appIdentity = BrowserCodeIdentity(codeDirectoryHash: Data([3, 3, 3]))
+    // Another program, or the bridge of an earlier build of OpenClicky.
+    static let otherProgramIdentity = BrowserCodeIdentity(codeDirectoryHash: Data([9, 9, 9]))
 
     // The identity each socket's peer is said to have, by descriptor.
     final class FakePeerIdentityReader: BrowserPeerIdentityReading, @unchecked Sendable {
@@ -32,14 +33,21 @@ struct BrowserBrokerTests {
 
     let identityReader = FakePeerIdentityReader()
 
-    func makeBroker(blockedSites: [BrowserSitePattern] = [], requestTimeout: Duration = .seconds(5)) -> BrowserBroker {
+    func makeBroker(blockedSites: [BrowserSitePattern] = [], requestTimeout: Duration = .seconds(5), helloTimeout: Duration = BrowserBroker.defaultHelloTimeout) -> BrowserBroker {
         BrowserBroker(
             peerIdentityReader: identityReader,
             expectedBridgeIdentity: Self.bridgeIdentity,
             expectedHelperIdentity: Self.helperIdentity,
             blockedSitesProvider: { blockedSites },
             requestTimeout: requestTimeout,
+            helloTimeout: helloTimeout,
             readLimits: .standard)
+    }
+
+    static let appServerCheck = BrowserBrokerServerCheck(peerIdentityReader: FakePeerIdentityReader(identityForUnknownSockets: appIdentity)) { appIdentity }
+
+    static func testChannel(_ socketDescriptor: Int32, label: String) -> NativeMessagingChannel {
+        NativeMessagingChannel(connectedSocket: socketDescriptor, maximumIncomingMessageByteCount: BrowserBroker.maximumSocketMessageByteCount, maximumOutgoingMessageByteCount: BrowserBroker.maximumSocketMessageByteCount, label: label)
     }
 
     // A peer on a socket pair: the broker adopts one end, the test holds the other.
@@ -52,16 +60,14 @@ struct BrowserBrokerTests {
 
     func connectBridge(to broker: BrowserBroker, signedAs identity: BrowserCodeIdentity = bridgeIdentity) throws -> NativeMessagingChannel {
         let peerSocket = try connectPeer(to: broker, signedAs: identity)
-        let bridgeChannel = NativeMessagingChannel(connectedSocket: peerSocket, maximumIncomingMessageByteCount: BrowserBroker.maximumSocketMessageByteCount, maximumOutgoingMessageByteCount: BrowserBroker.maximumSocketMessageByteCount, label: "test bridge")
+        let bridgeChannel = Self.testChannel(peerSocket, label: "test bridge")
         bridgeChannel.send(try JSONEncoder().encode(BrowserBrokerHello.bridge()))
         return bridgeChannel
     }
 
     func connectHelper(to broker: BrowserBroker, turnToken: String, signedAs identity: BrowserCodeIdentity = helperIdentity) throws -> BrowserBrokerClient {
         let peerSocket = try connectPeer(to: broker, signedAs: identity)
-        let serverIdentityReader = FakePeerIdentityReader(identityForUnknownSockets: Self.appIdentity)
-        let serverCheck = BrowserBrokerServerCheck(peerIdentityReader: serverIdentityReader, expectedServerIdentity: Self.appIdentity)
-        return try #require(BrowserBrokerClient.connect(overConnectedSocket: peerSocket, turnToken: turnToken, serverCheck: serverCheck))
+        return try #require(BrowserBrokerClient.connect(overConnectedSocket: peerSocket, turnToken: turnToken, serverCheck: Self.appServerCheck))
     }
 
     func waitUntil(_ condition: () async -> Bool) async throws {
@@ -100,6 +106,28 @@ struct BrowserBrokerTests {
         for await _ in bridgeChannel.messages {}
         #expect(await broker.isBridgeConnected(1) == false)
         #expect(await broker.outcome(of: .listSharedTabs) == .refused(.noBrowserConnected))
+    }
+
+    @Test func aPeerThatSaysNoHelloInTimeOrTooBigAHelloIsClosed() async throws {
+        let broker = makeBroker(helloTimeout: .milliseconds(100))
+        let silentBridgeChannel = Self.testChannel(try connectPeer(to: broker, signedAs: Self.bridgeIdentity), label: "silent bridge")
+        for await _ in silentBridgeChannel.messages {}
+
+        let talkativeBridgeChannel = Self.testChannel(try connectPeer(to: broker, signedAs: Self.bridgeIdentity), label: "talkative bridge")
+        talkativeBridgeChannel.send(Data(repeating: UInt8(ascii: " "), count: BrowserBroker.maximumHelloByteCount + 1))
+        for await _ in talkativeBridgeChannel.messages {}
+        #expect(await broker.isBridgeConnected(1) == false)
+    }
+
+    @Test func aHelperTokenIsSpentByItsFirstConnectionEvenAfterThatHelperLeaves() async throws {
+        let broker = makeBroker()
+        let turnToken = await broker.issueTurnToken()
+        let firstHelperChannel = Self.testChannel(try connectPeer(to: broker, signedAs: Self.helperIdentity), label: "first helper")
+        firstHelperChannel.send(try JSONEncoder().encode(BrowserBrokerHello.helper(turnToken: turnToken)))
+        try await waitUntil { await broker.isHelperConnected(withTurnToken: turnToken) }
+        firstHelperChannel.close()
+        try await waitUntil { await !broker.isHelperConnected(withTurnToken: turnToken) }
+        #expect(await connectHelperAndSeeIfLetIn(broker: broker, turnToken: turnToken) == false)
     }
 
     @Test func aHelperIsLetInOnlyWithALiveUnspentTokenAndItsSignature() async throws {
@@ -193,6 +221,50 @@ struct BrowserBrokerTests {
         #expect(await broker.outcome(of: .readPage(tab: BrowserTabReference(browserConnectionNumber: 1, tabID: 3), address: "https://example.com/")) == .refused(.extensionRefused(.commandUnreadable)))
     }
 
+    // The first browser answers only once the second has been asked, so a broker asking
+    // them one after another would time out on the first.
+    @Test func everyBrowserIsAskedForItsTabsAtOnceAndTheirTabsJoinInConnectionOrder() async throws {
+        let broker = makeBroker(requestTimeout: .seconds(2))
+        let firstBridgeChannel = try connectBridge(to: broker)
+        try await waitUntil { await broker.isBridgeConnected(1) }
+        let secondBridgeChannel = try connectBridge(to: broker)
+        try await waitUntil { await broker.isBridgeConnected(2) }
+        let (secondBrowserAsked, secondBrowserAskedContinuation) = AsyncStream.makeStream(of: Void.self)
+        Task {
+            for await message in firstBridgeChannel.messages {
+                guard let command = try? JSONDecoder().decode(BrowserExtensionCommand.self, from: message) else { continue }
+                for await _ in secondBrowserAsked { break }
+                firstBridgeChannel.send(Self.encoded(BrowserExtensionResponse(requestID: command.requestID, outcome: .sharedTabs([BrowserSharedTab(tabID: 1, address: "https://one.example/", title: "One")]))))
+            }
+        }
+        answerCommands(on: secondBridgeChannel) { command in
+            secondBrowserAskedContinuation.yield()
+            return Self.encoded(BrowserExtensionResponse(requestID: command.requestID, outcome: .sharedTabs([BrowserSharedTab(tabID: 2, address: "https://two.example/", title: "Two")])))
+        }
+        let startedAt = ContinuousClock.now
+        #expect(await broker.outcome(of: .listSharedTabs) == .sharedTabs([
+            BrowserBrokerSharedTab(browserConnectionNumber: 1, tabID: 1, address: "https://one.example/", title: "One"),
+            BrowserBrokerSharedTab(browserConnectionNumber: 2, tabID: 2, address: "https://two.example/", title: "Two"),
+        ]))
+        #expect(ContinuousClock.now - startedAt < .seconds(2))
+    }
+
+    @Test func aHelperCallEndsAtItsDeadlineAndAnUnreadableResultEndsItAtOnce() async throws {
+        let (brokerSocket, helperSocket) = try #require(UnixDomainSocket.connectedPair())
+        let fakeBrokerChannel = Self.testChannel(brokerSocket, label: "fake broker")
+        let helperClient = try #require(BrowserBrokerClient.connect(overConnectedSocket: helperSocket, turnToken: BrowserHelperTurnToken.generate(), serverCheck: Self.appServerCheck, answerDeadline: .milliseconds(200)))
+        Task {
+            for await message in fakeBrokerChannel.messages {
+                // The hello, then calls: the first gets an unreadable result, the second none.
+                guard let toolCall = try? JSONDecoder().decode(BrowserBrokerToolCall.self, from: message), toolCall.callID == 1 else { continue }
+                fakeBrokerChannel.send(Data(#"{"id":1,"nonsense":true}"#.utf8))
+            }
+        }
+        #expect(await helperClient.call(.listSharedTabs) == .refused(.responseUnreadable))
+        #expect(await helperClient.call(.listSharedTabs) == .refused(.browserDidNotAnswer))
+        fakeBrokerChannel.close()
+    }
+
     @Test func callsGoToTheBrowserTheTabCameFromAndEndWhenItLeaves() async throws {
         let broker = makeBroker()
         let firstBridgeChannel = try connectBridge(to: broker)
@@ -230,8 +302,7 @@ struct BrowserBrokerTests {
         let (browserSideSocket, bridgeSideSocket) = try #require(UnixDomainSocket.connectedPair())
         let bridgePortChannel = NativeMessagingChannel(connectedSocket: bridgeSideSocket, maximumIncomingMessageByteCount: NativeMessagingFrame.maximumExtensionMessageByteCount, maximumOutgoingMessageByteCount: NativeMessagingFrame.maximumOutgoingMessageByteCount, label: "test port")
         let browserChannel = NativeMessagingChannel(connectedSocket: browserSideSocket, maximumIncomingMessageByteCount: NativeMessagingFrame.maximumExtensionMessageByteCount, maximumOutgoingMessageByteCount: NativeMessagingFrame.maximumExtensionMessageByteCount, label: "test browser")
-        let serverCheck = BrowserBrokerServerCheck(peerIdentityReader: FakePeerIdentityReader(identityForUnknownSockets: Self.appIdentity), expectedServerIdentity: Self.appIdentity)
-        let relayTask = Task { await BrowserBridgeRelay.relay(browserChannel: bridgePortChannel, socketURL: socketURL, serverCheck: serverCheck) }
+        let relayTask = Task { await BrowserBridgeRelay.relay(browserChannel: bridgePortChannel, socketURL: socketURL, serverCheck: Self.appServerCheck) }
 
         // The socket appears after the bridge started.
         try await Task.sleep(for: .milliseconds(50))
@@ -264,27 +335,67 @@ struct BrowserBrokerTests {
 
         // The browser closing the port ends the bridge.
         browserChannel.close()
-        await relayTask.value
+        #expect(await relayTask.value == .browserClosedThePort)
+    }
+
+    // After an update the app refuses the old bridge, which has relayed nothing: it ends
+    // and closes the port, so the browser starts the bridge the app now holds.
+    @Test func theBridgeEndsWhenItsAppClosesTheConnectionBeforeAnythingWasRelayed() async throws {
+        let scratchFolderURL = URL(filePath: "/tmp", directoryHint: .isDirectory).appending(path: "oc-refused-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: scratchFolderURL) }
+        try FileManager.default.createDirectory(at: scratchFolderURL, withIntermediateDirectories: true)
+        try BrowserBrokerSocketLocation.prepareFolder(inBaseFolder: scratchFolderURL)
+        let socketURL = BrowserBrokerSocketLocation.socketURL(inBaseFolder: scratchFolderURL)
+        let listeningSocket = try UnixDomainSocket.listen(at: socketURL)
+        defer { close(listeningSocket) }
+
+        let (browserSideSocket, bridgeSideSocket) = try #require(UnixDomainSocket.connectedPair())
+        let bridgePortChannel = Self.testChannel(bridgeSideSocket, label: "test port")
+        let browserChannel = Self.testChannel(browserSideSocket, label: "test browser")
+        let relayTask = Task { await BrowserBridgeRelay.relay(browserChannel: bridgePortChannel, socketURL: socketURL, serverCheck: Self.appServerCheck) }
+        let acceptedSocket = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: accept(listeningSocket, nil, nil)) }
+        }
+        let refusingBrokerChannel = Self.testChannel(acceptedSocket, label: "refusing broker")
+        var brokerMessages = refusingBrokerChannel.messages.makeAsyncIterator()
+        _ = await brokerMessages.next()
+        refusingBrokerChannel.close()
+
+        #expect(await relayTask.value == .refusedByOpenClicky)
+        for await _ in browserChannel.messages {}
+    }
+
+    @Test func theBridgeRunsOnlyWhenASupportedBrowserStartsItForOpenClickysExtension() {
+        struct FakeParentProcessReader: BrowserParentProcessReading {
+            let browserFamilyByProcess: [pid_t: BrowserFamily]
+            func browserFamily(ofProcess processIdentifier: pid_t) -> BrowserFamily? {
+                browserFamilyByProcess[processIdentifier]
+            }
+        }
+        let launchCheck = BrowserLaunchCheck(parentProcessReader: FakeParentProcessReader(browserFamilyByProcess: [500: .brave]))
+        let bridgePath = "/Applications/OpenClicky.app/Contents/MacOS/openclicky-browser-bridge"
+        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, BrowserExtensionIdentity.origin], parentProcessIdentifier: 500) == nil)
+        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, BrowserExtensionIdentity.origin], parentProcessIdentifier: 501) != nil)
+        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"], parentProcessIdentifier: 500) != nil)
+        #expect(launchCheck.refusal(commandLineArguments: [bridgePath], parentProcessIdentifier: 500) != nil)
+    }
+
+    @Test func aSigningIdentifierBelongsToTheBrowserWhoseIdentifierItIsOrExtends() {
+        #expect(BrowserFamily.family(ofSigningIdentifier: "com.brave.Browser") == .brave)
+        #expect(BrowserFamily.family(ofSigningIdentifier: "com.brave.Browser.helper.renderer") == .brave)
+        #expect(BrowserFamily.family(ofSigningIdentifier: "com.google.Chrome.beta") == .chromeBeta)
+        #expect(BrowserFamily.family(ofSigningIdentifier: "com.google.Chrome.beta.helper") == .chromeBeta)
+        #expect(BrowserFamily.family(ofSigningIdentifier: "com.google.Chrome.helper") == .chrome)
+        #expect(BrowserFamily.family(ofSigningIdentifier: "com.google.ChromeImpostor") == nil)
+        #expect(BrowserFamily.family(ofSigningIdentifier: "Google Chrome for Testing") == nil)
     }
 
     @Test func theBridgeRefusesAServerThatIsNotItsApp() async throws {
         let (brokerSocket, bridgeSocket) = try #require(UnixDomainSocket.connectedPair())
         defer { close(brokerSocket) }
-        let serverCheck = BrowserBrokerServerCheck(peerIdentityReader: FakePeerIdentityReader(identityForUnknownSockets: Self.otherProgramIdentity), expectedServerIdentity: Self.appIdentity)
+        let serverCheck = BrowserBrokerServerCheck(peerIdentityReader: FakePeerIdentityReader(identityForUnknownSockets: Self.otherProgramIdentity)) { Self.appIdentity }
         #expect(serverCheck.acceptsServer(onSocket: bridgeSocket) == false)
         #expect(BrowserBrokerClient.connect(overConnectedSocket: bridgeSocket, turnToken: BrowserHelperTurnToken.generate(), serverCheck: serverCheck) == nil)
-    }
-
-    @Test func aDeveloperIDBuildOfTheSameProgramCountsAsTheSameProgram() {
-        let installedBuild = BrowserCodeIdentity(codeDirectoryHash: Data([1]), teamIdentifier: "TEAM123456", signingIdentifier: "com.openclicky.app")
-        let updatedBuild = BrowserCodeIdentity(codeDirectoryHash: Data([2]), teamIdentifier: "TEAM123456", signingIdentifier: "com.openclicky.app")
-        let otherTeamBuild = BrowserCodeIdentity(codeDirectoryHash: Data([2]), teamIdentifier: "OTHERTEAM1", signingIdentifier: "com.openclicky.app")
-        let adHocBuild = BrowserCodeIdentity(codeDirectoryHash: Data([2]), teamIdentifier: nil, signingIdentifier: "com.openclicky.app")
-        let adHocInstalledBuild = BrowserCodeIdentity(codeDirectoryHash: Data([1]), teamIdentifier: nil, signingIdentifier: "com.openclicky.app")
-        #expect(updatedBuild.isSameProgram(as: installedBuild))
-        #expect(!updatedBuild.isSameBuild(as: installedBuild))
-        #expect(!otherTeamBuild.isSameProgram(as: installedBuild))
-        #expect(!adHocBuild.isSameProgram(as: adHocInstalledBuild))
     }
 
     @Test func theSocketFolderIsOnlyTheUsersAndALinkOnTheWayIsRefused() throws {

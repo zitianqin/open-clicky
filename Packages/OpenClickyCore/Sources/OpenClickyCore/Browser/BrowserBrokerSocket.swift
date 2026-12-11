@@ -22,15 +22,19 @@ public enum BrowserBrokerSocketError: Error, Hashable, Sendable, CustomStringCon
 // Where the broker listens and the bridge and helper connect: one socket in
 // `~/Library/Application Support/OpenClicky/Browser`, a folder only the user can enter
 // (0700), made without following a link on the way. The folder's permissions keep other
-// users out; the peer's code signature (checked on every connection) keeps the user's
-// other programs from posing as the bridge or the helper.
-public enum BrowserBrokerSocketLocation {
+// users out. Each side checks the other's exact build (code directory hash) on every
+// connection, so the user's other programs can't connect as the bridge or the helper,
+// and the bridge runs only when a supported browser starts it for OpenClicky's
+// extension (`BrowserLaunchCheck`). What that doesn't stop: another program that gets a
+// real browser to launch the bridge (a profile it controls with an extension of
+// OpenClicky's id loaded) can feed it tabs; a helper needs a live turn's token.
+enum BrowserBrokerSocketLocation {
     static let folderBaseURL = URL.applicationSupportDirectory
     static let folderRelativePathComponents = ["OpenClicky", "Browser"]
     static let socketFileName = "broker.sock"
     static let folderPermissions: mode_t = 0o700
 
-    public static var socketURL: URL {
+    static var socketURL: URL {
         socketURL(inBaseFolder: folderBaseURL)
     }
 
@@ -74,8 +78,18 @@ enum UnixDomainSocket {
         let bindResult = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(socketDescriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard bindResult == 0, Darwin.listen(socketDescriptor, SOMAXCONN) == 0, rename(temporarySocketURL.path, socketURL.path) == 0 else {
-            let failure = BrowserBrokerSocketError.socketCallFailed(call: "bind", detail: String(cString: strerror(errno)))
+        let failedCall: String?
+        if bindResult != 0 {
+            failedCall = "bind"
+        } else if Darwin.listen(socketDescriptor, SOMAXCONN) != 0 {
+            failedCall = "listen"
+        } else if rename(temporarySocketURL.path, socketURL.path) != 0 {
+            failedCall = "rename"
+        } else {
+            failedCall = nil
+        }
+        if let failedCall {
+            let failure = BrowserBrokerSocketError.socketCallFailed(call: failedCall, detail: String(cString: strerror(errno)))
             close(socketDescriptor)
             unlink(temporarySocketURL.path)
             throw failure

@@ -37,6 +37,46 @@ public enum BrowserFamily: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    // The code-signing identifier of the browser's app (its bundle identifier); its
+    // helper processes' identifiers start with it and a dot. And the Developer ID team
+    // that signs it. What the bridge requires of the process that started it
+    // (`BrowserLaunchCheck`). Sources:
+    // - Brave: measured on Brave 159 (`codesign -dv`: com.brave.Browser, KL8N8XSYF4).
+    // - Chrome and Edge: not measured (neither is installed on the Mac this was written
+    //   on) and not checked against a published source: the bundle identifiers and
+    //   team ids widely reported for them (Google LLC EQHXZ8M8AV, Microsoft Corporation
+    //   UBF8T346G9). A wrong value only makes the bridge refuse that browser, never
+    //   accept another. To be confirmed with `codesign -dv` in the M7 QA (follow-up).
+    var signingIdentifier: String {
+        switch self {
+        case .chrome: return "com.google.Chrome"
+        case .chromeBeta: return "com.google.Chrome.beta"
+        case .chromeDev: return "com.google.Chrome.dev"
+        case .chromeCanary: return "com.google.Chrome.canary"
+        case .edge: return "com.microsoft.edgemac"
+        case .edgeBeta: return "com.microsoft.edgemac.Beta"
+        case .edgeDev: return "com.microsoft.edgemac.Dev"
+        case .edgeCanary: return "com.microsoft.edgemac.Canary"
+        case .brave: return "com.brave.Browser"
+        }
+    }
+
+    var developerTeamIdentifier: String {
+        switch self {
+        case .chrome, .chromeBeta, .chromeDev, .chromeCanary: return "EQHXZ8M8AV"
+        case .edge, .edgeBeta, .edgeDev, .edgeCanary: return "UBF8T346G9"
+        case .brave: return "KL8N8XSYF4"
+        }
+    }
+
+    // The family whose app or helper a signing identifier belongs to. The longest
+    // matching identifier wins, so a beta's helper isn't read as the stable channel's.
+    static func family(ofSigningIdentifier signingIdentifier: String) -> BrowserFamily? {
+        allCases
+            .filter { signingIdentifier == $0.signingIdentifier || signingIdentifier.hasPrefix($0.signingIdentifier + ".") }
+            .max { $0.signingIdentifier.count < $1.signingIdentifier.count }
+    }
+
     // The browser's default user data folder, relative to Application Support.
     var userDataFolderRelativePath: String {
         switch self {

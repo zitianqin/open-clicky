@@ -2,31 +2,14 @@ import Darwin
 import Foundation
 import Security
 
-// Who signed a program, as the broker and the bridge compare it (plan Revision 1 items 1
-// and 6, FINDINGS §33 A8): the code directory hash, which identifies one build exactly
-// whether it is signed ad hoc or with Developer ID, plus the team and signing identifier,
-// which only Developer ID builds carry meaningfully (an ad-hoc or linker-signed build has
-// no team, and its identifier can be just its file name).
+// Which build of a program is running, as the broker, the bridge and the helper compare
+// it (plan Revision 1 items 1 and 6, FINDINGS §33 A8): the code directory hash, which
+// identifies one build exactly whether it is signed ad hoc or with Developer ID. Every
+// side reads the expected hash from the app's own bundle at the moment it checks, so an
+// app updated in place expects the new copies, and an old bridge or helper left running
+// is refused (the bridge then exits, so the browser starts the new one).
 struct BrowserCodeIdentity: Hashable, Sendable {
     let codeDirectoryHash: Data
-    let teamIdentifier: String?
-    let signingIdentifier: String
-
-    // The same build: what the broker requires of the bridge and of the helper, both read
-    // from the app's own bundle at runtime, so nothing is fixed at build time.
-    func isSameBuild(as expectedIdentity: BrowserCodeIdentity) -> Bool {
-        codeDirectoryHash == expectedIdentity.codeDirectoryHash
-    }
-
-    // The same build, or a build of the same program by the same Developer ID team: what
-    // the bridge requires of the app it connects to, so an app updated in place while the
-    // browser kept an old bridge running is still accepted. Without a team (ad hoc), only
-    // the hash counts.
-    func isSameProgram(as expectedIdentity: BrowserCodeIdentity) -> Bool {
-        if isSameBuild(as: expectedIdentity) { return true }
-        guard let teamIdentifier, !teamIdentifier.isEmpty else { return false }
-        return teamIdentifier == expectedIdentity.teamIdentifier && signingIdentifier == expectedIdentity.signingIdentifier
-    }
 }
 
 // Reads the signing identity of whatever is at the other end of a connected Unix socket.
@@ -38,7 +21,7 @@ protocol BrowserPeerIdentityReading: Sendable {
 
 // The real reader: `LOCAL_PEERTOKEN` gives the peer's audit token (pinned to the process
 // that connected, so a reused pid can't stand in), Security turns it into the running
-// code, checks that it is validly signed, and reads its signing information.
+// code, checks that it is validly signed, and reads its code directory hash.
 struct SecurityFrameworkPeerIdentityReader: BrowserPeerIdentityReading {
     func identityOfPeer(onSocket socketDescriptor: Int32) -> BrowserCodeIdentity? {
         var auditToken = audit_token_t()
@@ -48,12 +31,7 @@ struct SecurityFrameworkPeerIdentityReader: BrowserPeerIdentityReading {
             return nil
         }
         let auditTokenData = withUnsafeBytes(of: &auditToken) { Data($0) }
-        var runningCode: SecCode?
-        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: auditTokenData] as CFDictionary, [], &runningCode) == errSecSuccess,
-              let runningCode,
-              SecCodeCheckValidity(runningCode, [], nil) == errSecSuccess else {
-            return nil
-        }
+        guard let runningCode = BrowserCodeIdentity.validRunningCode(guestAttributes: [kSecGuestAttributeAudit: auditTokenData]) else { return nil }
         var staticCode: SecStaticCode?
         guard SecCodeCopyStaticCode(runningCode, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
         return BrowserCodeIdentity.reading(staticCode)
@@ -70,17 +48,31 @@ extension BrowserCodeIdentity {
     }
 
     fileprivate static func reading(_ staticCode: SecStaticCode) -> BrowserCodeIdentity? {
-        var signingInformation: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &signingInformation) == errSecSuccess,
-              let signingInformation = signingInformation as? [String: Any],
-              let codeDirectoryHash = signingInformation[kSecCodeInfoUnique as String] as? Data,
-              let signingIdentifier = signingInformation[kSecCodeInfoIdentifier as String] as? String else {
+        guard let signingInformation = signingInformation(of: staticCode),
+              let codeDirectoryHash = signingInformation[kSecCodeInfoUnique as String] as? Data else {
             return nil
         }
-        return BrowserCodeIdentity(
-            codeDirectoryHash: codeDirectoryHash,
-            teamIdentifier: signingInformation[kSecCodeInfoTeamIdentifier as String] as? String,
-            signingIdentifier: signingIdentifier)
+        return BrowserCodeIdentity(codeDirectoryHash: codeDirectoryHash)
+    }
+
+    static func signingInformation(of staticCode: SecStaticCode) -> [String: Any]? {
+        var signingInformation: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &signingInformation) == errSecSuccess else {
+            return nil
+        }
+        return signingInformation as? [String: Any]
+    }
+
+    // The running code a guest attribute (an audit token or a pid) names, if it is
+    // validly signed.
+    static func validRunningCode(guestAttributes: [CFString: Any]) -> SecCode? {
+        var runningCode: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, guestAttributes as CFDictionary, [], &runningCode) == errSecSuccess,
+              let runningCode,
+              SecCodeCheckValidity(runningCode, [], nil) == errSecSuccess else {
+            return nil
+        }
+        return runningCode
     }
 
     // The main executable of the app whose `Contents/MacOS` holds the running program:

@@ -207,8 +207,8 @@ struct BrowserMessageIDEnvelope: Decodable {
 // random bytes, written in hex into the helper's environment entry of the turn's
 // `--mcp-config` (fd 3, never argv or a file), spent by the helper's first connection and
 // dropped when the turn ends.
-public enum BrowserHelperTurnToken {
-    public static let environmentVariableName = "OPENCLICKY_BROWSER_TURN_TOKEN"
+enum BrowserHelperTurnToken {
+    static let environmentVariableName = "OPENCLICKY_BROWSER_TURN_TOKEN"
     static let randomByteCount = 32
 
     static func generate() -> String {

@@ -40,37 +40,46 @@ enum NativeMessagingFrameError: Error, Hashable, Sendable {
 // next call.
 struct NativeMessagingFrameReader: Sendable {
     let maximumIncomingMessageByteCount: Int
+    // A smaller cap for the very first message, when given: the broker's hello, which
+    // comes before the peer is known (a few KiB rather than 4 MiB).
+    let maximumFirstMessageByteCount: Int?
+    private var hasCompletedFirstMessage = false
+    private var refusedMaximumByteCount = 0
     private var bufferedBytes: [UInt8] = []
     // Where the next unread byte is; consumed bytes are dropped once they're half the
     // buffer, so reading many small messages stays linear.
     private var readOffset = 0
     private var refusedLength: Int?
 
-    init(maximumIncomingMessageByteCount: Int = NativeMessagingFrame.maximumExtensionMessageByteCount) {
+    init(maximumIncomingMessageByteCount: Int = NativeMessagingFrame.maximumExtensionMessageByteCount, maximumFirstMessageByteCount: Int? = nil) {
         self.maximumIncomingMessageByteCount = maximumIncomingMessageByteCount
+        self.maximumFirstMessageByteCount = maximumFirstMessageByteCount
     }
 
     // Every message completed by these bytes, in order.
     mutating func messages(appending receivedBytes: Data) throws(NativeMessagingFrameError) -> [Data] {
         if let refusedLength {
-            throw .messageTooLong(byteCount: refusedLength, maximumByteCount: maximumIncomingMessageByteCount)
+            throw .messageTooLong(byteCount: refusedLength, maximumByteCount: refusedMaximumByteCount)
         }
         bufferedBytes.append(contentsOf: receivedBytes)
         var completedMessages: [Data] = []
         while bufferedBytes.count - readOffset >= NativeMessagingFrame.lengthPrefixByteCount {
             let lengthEndOffset = readOffset + NativeMessagingFrame.lengthPrefixByteCount
             let messageByteCount = Int(bufferedBytes[readOffset..<lengthEndOffset].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
-            guard messageByteCount <= maximumIncomingMessageByteCount else {
+            let maximumByteCount = hasCompletedFirstMessage ? maximumIncomingMessageByteCount : (maximumFirstMessageByteCount ?? maximumIncomingMessageByteCount)
+            guard messageByteCount <= maximumByteCount else {
                 refusedLength = messageByteCount
+                refusedMaximumByteCount = maximumByteCount
                 bufferedBytes = []
                 readOffset = 0
                 guard !completedMessages.isEmpty else {
-                    throw .messageTooLong(byteCount: messageByteCount, maximumByteCount: maximumIncomingMessageByteCount)
+                    throw .messageTooLong(byteCount: messageByteCount, maximumByteCount: maximumByteCount)
                 }
                 return completedMessages
             }
             guard bufferedBytes.count - lengthEndOffset >= messageByteCount else { break }
             completedMessages.append(Data(bufferedBytes[lengthEndOffset..<(lengthEndOffset + messageByteCount)]))
+            hasCompletedFirstMessage = true
             readOffset = lengthEndOffset + messageByteCount
         }
         if readOffset * 2 >= bufferedBytes.count {

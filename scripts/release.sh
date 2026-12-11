@@ -14,7 +14,6 @@ CORE_PACKAGE_DIR="Packages/OpenClickyCore"
 # entitlements it is signed with (Calendars and Contacts, see the file).
 MAC_TOOLS_HELPER_NAME="openclicky-mac-tools"
 MAC_TOOLS_HELPER_ENTITLEMENTS="OpenClickyMacTools/openclicky-mac-tools.entitlements"
-MAC_TOOLS_HELPER_ENTITLEMENT_KEYS=(com.apple.security.personal-information.calendars com.apple.security.personal-information.addressbook)
 # The browser extension's native-messaging host, also in Contents/MacOS, signed with
 # the hardened runtime and no entitlements (it reads nothing of the user's).
 BROWSER_BRIDGE_NAME="openclicky-browser-bridge"
@@ -193,8 +192,22 @@ sign_nested_executables_then_app() {
     --preserve-metadata=identifier,entitlements,requirements,flags,runtime "$signed_app_path"
 
   # Check what was signed rather than trusting the commands.
-  verify_nested_executable "$helper_path" "${MAC_TOOLS_HELPER_ENTITLEMENT_KEYS[@]}"
+  # The helper's expected keys are read from its entitlements file, so the check follows
+  # the file; the bridge has none.
+  local helper_entitlement_keys=()
+  local entitlement_key
+  while IFS= read -r entitlement_key; do
+    helper_entitlement_keys+=("$entitlement_key")
+  done < <(top_level_plist_keys "$MAC_TOOLS_HELPER_ENTITLEMENTS")
+  [[ ${#helper_entitlement_keys[@]} -gt 0 ]] || die "no entitlements read from $MAC_TOOLS_HELPER_ENTITLEMENTS"
+  verify_nested_executable "$helper_path" "${helper_entitlement_keys[@]}"
   verify_nested_executable "$bridge_path"
+}
+
+# Prints the top-level keys of the property list at $1, one per line. plutil reads any
+# plist format and writes XML with each top-level key on its own line, one tab in.
+top_level_plist_keys() {
+  plutil -convert xml1 -o - "$1" | sed -n $'s/^\t<key>\\(.*\\)<\\/key>$/\\1/p'
 }
 
 # Stops unless the executable at $1 verifies, has the hardened runtime, and is signed

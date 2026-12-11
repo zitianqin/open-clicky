@@ -143,19 +143,7 @@ public enum MCPStdioTransport {
 
     // Writes the line and its newline in full; the errno of a failed write, else nil.
     static func writeLine(_ line: String, to outputFileDescriptor: Int32) -> Int32? {
-        let lineBytes = Array((line + "\n").utf8)
-        var writtenByteCount = 0
-        while writtenByteCount < lineBytes.count {
-            let result = lineBytes[writtenByteCount...].withUnsafeBytes { unwrittenBytes in
-                Darwin.write(outputFileDescriptor, unwrittenBytes.baseAddress, unwrittenBytes.count)
-            }
-            if result < 0 {
-                if errno == EINTR { continue }
-                return errno
-            }
-            writtenByteCount += result
-        }
-        return nil
+        FileDescriptorWriting.writeFully(Array((line + "\n").utf8), to: outputFileDescriptor)
     }
 
     private final class InputEndReason: @unchecked Sendable {

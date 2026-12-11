@@ -14,7 +14,6 @@ final class NativeMessagingChannel: @unchecked Sendable {
     private let messagesContinuation: AsyncStream<Data>.Continuation
     private let readDescriptor: Int32
     private let writeDescriptor: Int32
-    private let closesDescriptorsWhenDone: Bool
     private let maximumOutgoingMessageByteCount: Int
     private let readSource: DispatchSourceRead
     private let writeQueue: DispatchQueue
@@ -23,12 +22,13 @@ final class NativeMessagingChannel: @unchecked Sendable {
     private let stateLock = NSLock()
     private var isClosed = false
 
-    init(readDescriptor: Int32, writeDescriptor: Int32, closesDescriptorsWhenDone: Bool, maximumIncomingMessageByteCount: Int, maximumOutgoingMessageByteCount: Int, label: String) {
+    // `maximumFirstIncomingMessageByteCount` caps only the first frame read (the broker's
+    // hello, before it knows who is talking).
+    init(readDescriptor: Int32, writeDescriptor: Int32, closesDescriptorsWhenDone: Bool, maximumIncomingMessageByteCount: Int, maximumFirstIncomingMessageByteCount: Int? = nil, maximumOutgoingMessageByteCount: Int, label: String) {
         self.readDescriptor = readDescriptor
         self.writeDescriptor = writeDescriptor
-        self.closesDescriptorsWhenDone = closesDescriptorsWhenDone
         self.maximumOutgoingMessageByteCount = maximumOutgoingMessageByteCount
-        self.frameReader = NativeMessagingFrameReader(maximumIncomingMessageByteCount: maximumIncomingMessageByteCount)
+        self.frameReader = NativeMessagingFrameReader(maximumIncomingMessageByteCount: maximumIncomingMessageByteCount, maximumFirstMessageByteCount: maximumFirstIncomingMessageByteCount)
         (messages, messagesContinuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .unbounded)
         let readQueue = DispatchQueue(label: "OpenClicky \(label) read")
         writeQueue = DispatchQueue(label: "OpenClicky \(label) write")
@@ -38,14 +38,19 @@ final class NativeMessagingChannel: @unchecked Sendable {
         // even when the channel is released before the cancel is carried out.
         let writeQueue = writeQueue
         readSource.setCancelHandler {
-            Self.closeDescriptors(readDescriptor: readDescriptor, writeDescriptor: writeDescriptor, closesDescriptorsWhenDone: closesDescriptorsWhenDone, writeQueue: writeQueue)
+            // Writes already queued run first (each fails at once after `close()`'s
+            // shutdown), so nothing is written to a closed number.
+            writeQueue.sync {}
+            guard closesDescriptorsWhenDone else { return }
+            Darwin.close(readDescriptor)
+            if writeDescriptor != readDescriptor { Darwin.close(writeDescriptor) }
         }
         readSource.resume()
     }
 
     // A connected Unix socket, used both ways and closed with the channel.
-    convenience init(connectedSocket socketDescriptor: Int32, maximumIncomingMessageByteCount: Int, maximumOutgoingMessageByteCount: Int, label: String) {
-        self.init(readDescriptor: socketDescriptor, writeDescriptor: socketDescriptor, closesDescriptorsWhenDone: true, maximumIncomingMessageByteCount: maximumIncomingMessageByteCount, maximumOutgoingMessageByteCount: maximumOutgoingMessageByteCount, label: label)
+    convenience init(connectedSocket socketDescriptor: Int32, maximumIncomingMessageByteCount: Int, maximumFirstIncomingMessageByteCount: Int? = nil, maximumOutgoingMessageByteCount: Int, label: String) {
+        self.init(readDescriptor: socketDescriptor, writeDescriptor: socketDescriptor, closesDescriptorsWhenDone: true, maximumIncomingMessageByteCount: maximumIncomingMessageByteCount, maximumFirstIncomingMessageByteCount: maximumFirstIncomingMessageByteCount, maximumOutgoingMessageByteCount: maximumOutgoingMessageByteCount, label: label)
     }
 
     deinit {
@@ -65,7 +70,7 @@ final class NativeMessagingChannel: @unchecked Sendable {
         }
         writeQueue.async { [self] in
             guard !stateLock.withLock({ isClosed }) else { return }
-            if !Self.writeFully(frame, to: writeDescriptor) { close() }
+            if FileDescriptorWriting.writeFully(frame, to: writeDescriptor) != nil { close() }
         }
         return true
     }
@@ -76,6 +81,11 @@ final class NativeMessagingChannel: @unchecked Sendable {
             return !isClosed
         }
         guard wasOpen else { return }
+        // A socket is shut down first, so a write blocked on a peer that stopped reading
+        // fails at once instead of holding the write queue, which the cancel handler waits
+        // for. On a pipe (the bridge's stdin and stdout) this fails harmlessly.
+        shutdown(readDescriptor, SHUT_RDWR)
+        if writeDescriptor != readDescriptor { shutdown(writeDescriptor, SHUT_RDWR) }
         messagesContinuation.finish()
         readSource.cancel()
     }
@@ -97,28 +107,5 @@ final class NativeMessagingChannel: @unchecked Sendable {
         } catch {
             close()
         }
-    }
-
-    private static func closeDescriptors(readDescriptor: Int32, writeDescriptor: Int32, closesDescriptorsWhenDone: Bool, writeQueue: DispatchQueue) {
-        // Writes already queued run first, so nothing is written to a closed number.
-        writeQueue.sync {}
-        guard closesDescriptorsWhenDone else { return }
-        Darwin.close(readDescriptor)
-        if writeDescriptor != readDescriptor { Darwin.close(writeDescriptor) }
-    }
-
-    static func writeFully(_ bytes: Data, to fileDescriptor: Int32) -> Bool {
-        var writtenByteCount = 0
-        while writtenByteCount < bytes.count {
-            let result = bytes[(bytes.startIndex + writtenByteCount)...].withUnsafeBytes { unwrittenBytes in
-                Darwin.write(fileDescriptor, unwrittenBytes.baseAddress, unwrittenBytes.count)
-            }
-            if result < 0 {
-                if errno == EINTR { continue }
-                return false
-            }
-            writtenByteCount += result
-        }
-        return true
     }
 }
