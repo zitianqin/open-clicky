@@ -1,0 +1,281 @@
+{
+  "comment": "Site policy cases both BrowserSitePolicyTests (Swift) and tests/site-policy.test.js read. blockedSite is the pattern as typed in Settings, blockedHostName the host name it is stored and sent as; refusal names BrowserSiteRefusal's case, null when the page may be read.",
+  "cases": [
+    {
+      "address": "https://example.com/",
+      "blockedSite": "example.com",
+      "blockedHostName": "example.com",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://mail.example.com/inbox",
+      "blockedSite": "example.com",
+      "blockedHostName": "example.com",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://a.b.example.com:8443/",
+      "blockedSite": "example.com",
+      "blockedHostName": "example.com",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://evil-example.com/",
+      "blockedSite": "example.com",
+      "blockedHostName": "example.com",
+      "refusal": null
+    },
+    {
+      "address": "https://example.com.evil.test/",
+      "blockedSite": "example.com",
+      "blockedHostName": "example.com",
+      "refusal": null
+    },
+    {
+      "address": "https://notexample.com/",
+      "blockedSite": "example.com",
+      "blockedHostName": "example.com",
+      "refusal": null
+    },
+    {
+      "address": "https://example.co/",
+      "blockedSite": "example.com",
+      "blockedHostName": "example.com",
+      "refusal": null
+    },
+    {
+      "address": "HTTPS://MAIL.EXAMPLE.COM/",
+      "blockedSite": "example.com",
+      "blockedHostName": "example.com",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://example.com./",
+      "blockedSite": "example.com",
+      "blockedHostName": "example.com",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://example.com/",
+      "blockedSite": "Example.COM.",
+      "blockedHostName": "example.com",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://xn--bnk-qla.example/",
+      "blockedSite": "xn--bnk-qla.example",
+      "blockedHostName": "xn--bnk-qla.example",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://login.xn--bnk-qla.example/",
+      "blockedSite": "xn--bnk-qla.example",
+      "blockedHostName": "xn--bnk-qla.example",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://bank.example/",
+      "blockedSite": "xn--bnk-qla.example",
+      "blockedHostName": "xn--bnk-qla.example",
+      "refusal": null
+    },
+    {
+      "address": "https://xn--bcher-kva.de/",
+      "blockedSite": "bücher.de",
+      "blockedHostName": "xn--bcher-kva.de",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://shop.xn--bcher-kva.de/",
+      "blockedSite": "BÜCHER.de",
+      "blockedHostName": "xn--bcher-kva.de",
+      "refusal": "blocked"
+    },
+    {
+      "address": "https://bucher.de/",
+      "blockedSite": "bücher.de",
+      "blockedHostName": "xn--bcher-kva.de",
+      "refusal": null
+    },
+    {
+      "address": "https://example.com/",
+      "blockedSite": "mail.example.com",
+      "blockedHostName": "mail.example.com",
+      "refusal": null
+    },
+    {
+      "address": "file:///etc/hosts",
+      "refusal": "schemeNotAllowed"
+    },
+    {
+      "address": "chrome://settings/",
+      "refusal": "schemeNotAllowed"
+    },
+    {
+      "address": "javascript:alert(1)",
+      "refusal": "schemeNotAllowed"
+    },
+    {
+      "address": "ftp://example.com/",
+      "refusal": "schemeNotAllowed"
+    },
+    {
+      "address": "not an address",
+      "refusal": "schemeNotAllowed"
+    },
+    {
+      "address": "https://example.org@example.com/",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "https://user:secret@example.com/",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "https://example.org\\@example.com/",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "https:example.com",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "https://ex%61mple.com/",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "https://exämple.com/",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "https://example.com../",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "https://93.184.215.14/",
+      "refusal": "ipAddress"
+    },
+    {
+      "address": "http://127.0.0.1:8080/",
+      "refusal": "ipAddress"
+    },
+    {
+      "address": "http://10.0.0.1/",
+      "refusal": "ipAddress"
+    },
+    {
+      "address": "http://192.168.1.1./",
+      "refusal": "ipAddress"
+    },
+    {
+      "address": "http://0x7f.1/",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "http://2130706433/",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "http://127.1/",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "http://[::1]/",
+      "refusal": "ipAddress"
+    },
+    {
+      "address": "http://[fe80::1]/",
+      "refusal": "ipAddress"
+    },
+    {
+      "address": "http://[::ffff:127.0.0.1]/",
+      "refusal": "hostUnreadable"
+    },
+    {
+      "address": "http://localhost:3000/",
+      "refusal": "localNetwork"
+    },
+    {
+      "address": "http://LOCALHOST./",
+      "refusal": "localNetwork"
+    },
+    {
+      "address": "http://app.localhost/",
+      "refusal": "localNetwork"
+    },
+    {
+      "address": "http://printer.local/",
+      "refusal": "localNetwork"
+    },
+    {
+      "address": "http://intranet/",
+      "refusal": "localNetwork"
+    },
+    {
+      "address": "http://router.home.arpa/",
+      "refusal": "localNetwork"
+    },
+    {
+      "address": "http://home.arpa./",
+      "refusal": "localNetwork"
+    },
+    {
+      "address": "http://wiki.corp.internal/",
+      "refusal": "localNetwork"
+    },
+    {
+      "address": "http://internal/",
+      "refusal": "localNetwork"
+    },
+    {
+      "address": "https://example.com/",
+      "blockedSite": "example.test",
+      "blockedHostName": "example.test",
+      "refusal": null
+    },
+    {
+      "address": "https://myhome.arpa/",
+      "blockedSite": "example.test",
+      "blockedHostName": "example.test",
+      "refusal": null
+    },
+    {
+      "address": "https://notinternal.example/",
+      "blockedSite": "example.test",
+      "blockedHostName": "example.test",
+      "refusal": null
+    },
+    {
+      "address": "https://local.example/",
+      "blockedSite": "example.test",
+      "blockedHostName": "example.test",
+      "refusal": null
+    },
+    {
+      "address": "http://www.example.org/path?q=1#top",
+      "blockedSite": "example.test",
+      "blockedHostName": "example.test",
+      "refusal": null
+    },
+    {
+      "address": "https://a_b.example.net/",
+      "blockedSite": "example.test",
+      "blockedHostName": "example.test",
+      "refusal": null
+    },
+    {
+      "address": "https://xn--bnk-qla.example/",
+      "blockedSite": "example.test",
+      "blockedHostName": "example.test",
+      "refusal": null
+    },
+    {
+      "address": "https://example.com?q=1",
+      "refusal": null
+    },
+    {
+      "address": "https://example.com:8443",
+      "refusal": null
+    }
+  ]
+}

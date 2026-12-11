@@ -49,14 +49,7 @@ struct BrowserWireProtocolTests {
     }
 
     private func wireProtocolFile() throws -> WireProtocolFile {
-        let repositoryRootURL = URL(filePath: #filePath)
-            .deletingLastPathComponent() // Browser
-            .deletingLastPathComponent() // OpenClickyCoreTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // OpenClickyCore
-            .deletingLastPathComponent() // Packages
-            .deletingLastPathComponent()
-        let fileURL = repositoryRootURL.appending(path: "BrowserExtension/wire-protocol.json")
+        let fileURL = BrowserExtensionFolder.fileURL("wire-protocol.json")
         return try JSONDecoder().decode(WireProtocolFile.self, from: Data(contentsOf: fileURL))
     }
 

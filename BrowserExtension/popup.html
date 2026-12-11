@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>OpenClicky</title>
+  <style>
+    body { font: 13px system-ui, sans-serif; margin: 12px; width: 240px; }
+    p { margin: 0 0 10px; }
+    p:empty { display: none; }
+    .buttons { display: flex; gap: 8px; }
+    button { flex: 1; padding: 6px; cursor: pointer; }
+    button:disabled { cursor: default; }
+  </style>
+</head>
+<body>
+  <p id="tab-state" role="status"></p>
+  <div class="buttons">
+    <button id="share-button" type="button" disabled>Share</button>
+    <button id="pause-button" type="button" disabled>Pause</button>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

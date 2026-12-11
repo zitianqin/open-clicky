@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "OpenClicky",
+  "description": "Lets OpenClicky's background jobs read the tabs you share.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "123",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArOpMhfAUsIsvWb7CcJuu5OfzFlxtqt08mKvVLt8toK4d9nL+fFAh6eEt3aoB+Ogd2szdvtMi7zU0UDg2OSvVIW+EkpSdRUlSVKrONbRTtDhvb6ujeLx71oBpE8Yg0V0F3LK1WZad3iA6/CoWMCONghuA1knIwnT198qFKXLUzDvPipZKjjshtFUzBqETYrTLxJbHPrGjPV8LRFVibLlsj1hr8dKw/At/CtBIz3vJoNXVcBQlavcC3SCaUmS/H1l5VtNoot9amjCEKjGBHyTMvTyoBnuTja5u42V/JfKpLFHHoVKaWVya2TBLb+UkCQXxh+YLCZNbGPn/E2PwJt0aLQIDAQAB",
+  "permissions": ["activeTab", "scripting", "nativeMessaging", "storage"],
+  "incognito": "not_allowed",
+  "externally_connectable": { "ids": [], "matches": [] },
+  "background": { "service_worker": "service-worker.js", "type": "module" },
+  "action": { "default_title": "OpenClicky", "default_popup": "popup.html" }
+}
