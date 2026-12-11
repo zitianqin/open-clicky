@@ -29,13 +29,14 @@ const characterCrossingTheCapCodeUnitCount = 256;
 // `pageCollectionLimits(limits)`. Returns `{ title, url, text, isTextCut, elements }`, each
 // element `{ role, label, url }` with `url` null except for http and https links.
 //
-// It reads the page's rendered text (`innerText`, which leaves out hidden elements and the
-// contents of form fields) and the visible headings, links, buttons and form fields in
-// document order, each by its label. It never reads what a field holds: inputs, text areas,
-// selects and editable regions are told apart by tag and type alone (a `role` attribute
-// can't turn a password field into a "button" whose text is its value), the only `value`
-// read is that of an `<input>` whose type makes it a button (its caption), and no field's
-// text is ever read, its own or as another element's label.
+// It reads the page's rendered text (`innerText`, which leaves out hidden elements and what
+// form fields hold, but keeps the text of editable regions: on many sites an editor is the
+// page's content, and the user shared the tab) and the visible headings, links, buttons and
+// form fields in document order, each by its label. It never reads what an input, text area
+// or select holds: fields, editable regions included, are told apart by tag and type alone
+// (a `role` attribute can't turn a password field into a "button" whose text is its value),
+// the only `value` read is that of an `<input>` whose type makes it a button (its caption),
+// and no field's own text is used as a label, its own or another element's.
 export function readVisibleTextAndElements(collectionLimits) {
   const { roleNames } = collectionLimits;
   const buttonInputTypes = new Set(["button", "submit", "reset", "image"]);

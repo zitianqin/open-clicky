@@ -1,6 +1,6 @@
 # OpenClicky browser extension
 
-Lets OpenClicky's background jobs read the tabs you share, and nothing else. It is read-only: it can list your shared tabs and read a shared tab's visible text, headings, links, buttons and form-field labels. It never reads what is typed into a field, never acts on a page, and never sees a tab you didn't share.
+Lets OpenClicky's background jobs read the tabs you share, and nothing else. It is read-only: it can list your shared tabs and read a shared tab's visible text, headings, links, buttons and form-field labels. It never reads what is typed into a form field (the text of an editor on the page, like a draft, is part of the page's text), never acts on a page, and never sees a tab you didn't share.
 
 ## Load it (Developer mode)
 

@@ -28,10 +28,10 @@ function fakeElement({ localName, attributes = {}, type, value = "", innerText =
   };
 }
 
-function readFakePage(pageElements, elementsById = {}) {
+function readFakePage(pageElements, elementsById = {}, bodyText = "") {
   globalThis.document = {
     title: "Fake page",
-    body: { innerText: "" },
+    body: { innerText: bodyText },
     querySelectorAll: () => pageElements,
     getElementById: (elementId) => elementsById[elementId] ?? null,
   };
@@ -46,17 +46,20 @@ function readFakePage(pageElements, elementsById = {}) {
 }
 
 const secret = "hunter2-4111111111111111";
+const editorText = "Draft paragraph in the editor";
 
 for (const pageRole of ["button", "link", "heading"]) {
-  test(`a field the page gives role=${pageRole} is still a field, and what it holds is never read`, () => {
+  test(`a field the page gives role=${pageRole} is still a field, and what an input holds is never read`, () => {
     const fields = [
       fakeElement({ localName: "input", type: "password", value: secret, attributes: { role: pageRole, placeholder: "Password" } }),
       fakeElement({ localName: "input", type: "text", value: secret, attributes: { role: pageRole, autocomplete: "cc-number", placeholder: "Card number" } }),
       fakeElement({ localName: "textarea", value: secret, innerText: secret, attributes: { role: pageRole, placeholder: "Notes" } }),
-      fakeElement({ localName: "div", innerText: secret, isContentEditable: true, attributes: { role: pageRole, title: "Editor" } }),
+      fakeElement({ localName: "div", innerText: editorText, isContentEditable: true, attributes: { role: pageRole, title: "Editor" } }),
       fakeElement({ localName: "select", value: secret, innerText: secret, attributes: { role: pageRole, title: "Expiry" } }),
     ];
-    const collectedPage = readFakePage(fields);
+    // As in a browser, the body's `innerText` holds an editable region's text but not what
+    // inputs, text areas and selects hold.
+    const collectedPage = readFakePage(fields, {}, `Heading\n${editorText}`);
     assert.deepEqual(collectedPage.elements.map(({ role, label }) => [role, label]), [
       [elementRoleNames.field, "Password"],
       [elementRoleNames.field, "Card number"],
@@ -65,6 +68,9 @@ for (const pageRole of ["button", "link", "heading"]) {
       [elementRoleNames.field, "Expiry"],
     ]);
     assert.ok(!JSON.stringify(collectedPage).includes(secret));
+    // An editor's text is the page's content, so it is in the page text, but never a label.
+    assert.ok(collectedPage.text.includes(editorText));
+    assert.ok(!collectedPage.elements.some(({ label }) => label.includes(editorText)));
   });
 }
 
