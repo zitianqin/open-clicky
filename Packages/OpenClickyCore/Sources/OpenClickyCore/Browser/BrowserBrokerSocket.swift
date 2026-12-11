@@ -68,10 +68,11 @@ enum UnixDomainSocket {
     // and listening under a temporary name first, then renamed into place, so a bridge
     // that sees the name appear can always connect (bound but not yet listening would
     // refuse it, and it would wait for a change that had already happened).
+    // The temporary name is new for each start, so two starts (the switch turned off and on
+    // while the old broker still starts) can't remove each other's socket.
     static func listen(at socketURL: URL) throws(BrowserBrokerSocketError) -> Int32 {
-        let temporarySocketURL = socketURL.deletingLastPathComponent().appending(path: temporarySocketFileName, directoryHint: .notDirectory)
+        let temporarySocketURL = socketURL.deletingLastPathComponent().appending(path: temporarySocketFileName(), directoryHint: .notDirectory)
         try removeLeftoverSocket(at: socketURL)
-        try removeLeftoverSocket(at: temporarySocketURL)
         var address = try socketAddress(for: temporarySocketURL)
         _ = try socketAddress(for: socketURL)
         let socketDescriptor = try newSocket()
@@ -97,7 +98,15 @@ enum UnixDomainSocket {
         return socketDescriptor
     }
 
-    static let temporarySocketFileName = "listening.new"
+    static let temporarySocketFileNamePrefix = "listening.new."
+    // Eight random hex digits keep the path well inside `sockaddr_un`'s limit.
+    static let temporarySocketRandomHexadecimalDigitCount = 8
+
+    static func temporarySocketFileName() -> String {
+        let randomValue = UInt32.random(in: .min ... .max)
+        let hexadecimalValue = String(randomValue, radix: 16)
+        return temporarySocketFileNamePrefix + String(repeating: "0", count: temporarySocketRandomHexadecimalDigitCount - hexadecimalValue.count) + hexadecimalValue
+    }
 
     private static func removeLeftoverSocket(at socketURL: URL) throws(BrowserBrokerSocketError) {
         var existingItemStatus = stat()

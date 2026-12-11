@@ -387,8 +387,11 @@ public actor ClaudeJobSession {
         // the turn resumably: its card says what to fix in Settings, and Resume reads it
         // all again.
         var mcpConfigurationData: Data?
+        // Only a turn whose helper offers the browser tools gets a token, so a helper
+        // without them can't reach the broker at all.
         if let browserTurnTokenIssuer = configuration.browserTurnTokenIssuer,
-           let macAppsConnectorIndex = turnConnectors.firstIndex(where: { MacAppsConnector.isReserved($0.definition.id) }) {
+           let macAppsConnectorIndex = turnConnectors.firstIndex(where: { MacAppsConnector.isReserved($0.definition.id) }),
+           MacAppsConnector.offeredGroups(of: turnConnectors[macAppsConnectorIndex].definition).contains(.browserRead) {
             let turnToken = await browserTurnTokenIssuer.issueTurnToken()
             browserTurnToken = turnToken
             let macAppsConnector = turnConnectors[macAppsConnectorIndex]

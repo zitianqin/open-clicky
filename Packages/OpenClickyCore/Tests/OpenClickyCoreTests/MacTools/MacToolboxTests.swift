@@ -19,7 +19,9 @@ struct MacToolboxTests {
     @Test func listsOnlyTheEnabledGroupsTools() throws {
         let toolbox = try MacToolbox(enabledGroups: [.reminders, .contacts], backends: MacToolBackends(reminders: FakeRemindersAccess(), contacts: FakeContactsAccess()), jobFolderURL: URL(filePath: "/nonexistent"), timeZone: timeZone)
         #expect(toolbox.toolDefinitions.map(\.name) == ["reminders_list", "reminders_create", "reminders_complete", "contacts_search"])
-        #expect(Set(MacToolName.allCases.map(\.group)) == Set(MacToolGroup.allCases))
+        // Every group has tools: the Mac apps' own, or the browser's (`BrowserToolName`).
+        #expect(Set(MacToolName.allCases.map(\.group)).union([.browserRead]) == Set(MacToolGroup.allCases))
+        #expect(MacToolGroup.allCases.allSatisfy { !$0.listedToolNames.isEmpty })
     }
 
     @Test func refusesAnEnabledGroupWithoutItsBackend() {

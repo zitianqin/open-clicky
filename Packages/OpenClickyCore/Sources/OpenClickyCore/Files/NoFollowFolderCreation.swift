@@ -12,38 +12,18 @@ enum NoFollowFolderCreationError: Error, Hashable, Sendable {
 // on the way stops it with nothing made through the link. A folder already there is used
 // as it is, except that the last one gets `lastFolderPermissions` when given (the
 // browser's socket folder must be 0700 however it was made). Used for the user's skills
-// folder and the browser socket folder.
+// folder and the browser socket folder; the walk is `NoFollowOpenFolder.open`'s.
 enum NoFollowFolderCreation {
     // The permissions `mkdir` gives a user's folder (before the umask).
     static let ordinaryFolderPermissions: mode_t = 0o755
 
     static func createFolder(at relativePathComponents: [String], in baseFolderURL: URL, lastFolderPermissions: mode_t? = nil) throws(NoFollowFolderCreationError) {
-        var currentFolderDescriptor = open(baseFolderURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard currentFolderDescriptor >= 0 else {
-            throw .failed(detail: String(cString: strerror(errno)))
-        }
-        defer { close(currentFolderDescriptor) }
-        for (componentIndex, pathComponent) in relativePathComponents.enumerated() {
-            let isLastFolder = componentIndex == relativePathComponents.count - 1
-            let newFolderPermissions = isLastFolder ? (lastFolderPermissions ?? ordinaryFolderPermissions) : ordinaryFolderPermissions
-            if mkdirat(currentFolderDescriptor, pathComponent, newFolderPermissions) != 0 && errno != EEXIST {
-                throw .failed(detail: String(cString: strerror(errno)))
-            }
-            let childFolderDescriptor = openat(currentFolderDescriptor, pathComponent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard childFolderDescriptor >= 0 else {
-                // With O_DIRECTORY, O_NOFOLLOW on a link fails with ENOTDIR on macOS
-                // (measured), not ELOOP, so the item is looked at to say which it was.
-                let openFailureDetail = String(cString: strerror(errno))
-                var childStatus = stat()
-                if fstatat(currentFolderDescriptor, pathComponent, &childStatus, AT_SYMLINK_NOFOLLOW) == 0, childStatus.st_mode & S_IFMT == S_IFLNK {
-                    throw .linkOnTheWay
-                }
-                throw .failed(detail: openFailureDetail)
-            }
-            close(currentFolderDescriptor)
-            currentFolderDescriptor = childFolderDescriptor
-            if isLastFolder, let lastFolderPermissions, fchmod(currentFolderDescriptor, lastFolderPermissions) != 0 {
-                throw .failed(detail: String(cString: strerror(errno)))
+        do throws(NoFollowFolderFilesError) {
+            _ = try NoFollowOpenFolder.open(relativePathComponents, in: baseFolderURL, creating: .everyFolder, lastFolderPermissions: lastFolderPermissions)
+        } catch {
+            switch error {
+            case .linkOnTheWay: throw .linkOnTheWay
+            case .folderMissing, .failed: throw .failed(detail: error.description)
             }
         }
     }

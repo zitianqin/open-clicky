@@ -11,6 +11,8 @@ public struct MacToolBackends: Sendable {
     public var contacts: (any MacContactsAccess)?
     public var fileSearch: (any MacFileSearch)?
     public var attachmentCopy: JobAttachmentCopy?
+    // The browser group's way to OpenClicky's broker; set by the helper (`MacAppsHelper`).
+    var browser: (any BrowserToolCalling)?
 
     public init(calendarReader: CalendarAgendaReader? = nil, calendarWriter: (any CalendarEventWriting)? = nil, reminders: (any MacRemindersAccess)? = nil, contacts: (any MacContactsAccess)? = nil, fileSearch: (any MacFileSearch)? = nil, attachmentCopy: JobAttachmentCopy? = nil) {
         self.calendarReader = calendarReader
@@ -40,7 +42,8 @@ public enum MacToolboxConfigurationError: Error, Hashable, Sendable, CustomStrin
 //
 // `copy_file_into_job` takes only a path `spotlight_search` returned in this turn
 // (Revision 1 item 6), and the search shows only paths the copier would accept, so the
-// model can't name an arbitrary file. Every result carries `dataNotice` (D12).
+// model can't name an arbitrary file. Every result carries `dataNotice` (D12). The
+// browser group's two tools are `BrowserToolbox`'s, with its own notice.
 public actor MacToolbox: MCPToolProvider {
     public nonisolated let toolDefinitions: [MCPToolDefinition]
     private let enabledToolNames: Set<MacToolName>
@@ -49,6 +52,8 @@ public actor MacToolbox: MCPToolProvider {
     private let jobFolderURL: URL
     private let timeZone: TimeZone
     private var pathsFoundBySpotlight: Set<String> = []
+    // The browser group's tools, when it is enabled.
+    private let browserToolbox: BrowserToolbox?
     // The search's filtering and the copy read the disk: off the cooperative pool.
     private let fileQueue = DispatchQueue(label: "OpenClicky Mac apps files")
 
@@ -60,12 +65,19 @@ public actor MacToolbox: MCPToolProvider {
             case .reminders: hasBackend = backends.reminders != nil
             case .contacts: hasBackend = backends.contacts != nil
             case .files: hasBackend = backends.fileSearch != nil && backends.attachmentCopy != nil
+            case .browserRead: hasBackend = backends.browser != nil
             }
             guard hasBackend else { throw .missingBackend(toolGroup) }
         }
         let enabledToolNames = MacToolName.allCases.filter { enabledGroups.contains($0.group) }
         self.enabledToolNames = Set(enabledToolNames)
-        self.toolDefinitions = enabledToolNames.map(MacToolCatalog.definition(of:))
+        if enabledGroups.contains(.browserRead), let browser = backends.browser {
+            browserToolbox = BrowserToolbox(browser: browser)
+            self.toolDefinitions = enabledToolNames.map(MacToolCatalog.definition(of:)) + BrowserToolName.allCases.map(BrowserToolCatalog.definition(of:))
+        } else {
+            browserToolbox = nil
+            self.toolDefinitions = enabledToolNames.map(MacToolCatalog.definition(of:))
+        }
         self.backends = backends
         self.input = MacToolInput(timeZone: timeZone)
         self.jobFolderURL = jobFolderURL
@@ -73,6 +85,9 @@ public actor MacToolbox: MCPToolProvider {
     }
 
     public func callTool(named toolName: String, arguments: [String: JobJSONValue]) async -> MCPToolCallResult? {
+        if let browserToolName = BrowserToolName(rawValue: toolName) {
+            return await browserToolbox?.callTool(browserToolName, arguments: arguments)
+        }
         guard let macToolName = MacToolName(rawValue: toolName), enabledToolNames.contains(macToolName) else { return nil }
         let request: MacToolRequest
         do {

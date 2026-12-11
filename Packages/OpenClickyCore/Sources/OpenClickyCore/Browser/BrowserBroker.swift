@@ -93,7 +93,8 @@ public actor BrowserBroker: BrowserTurnTokenIssuing {
     }
 
     func startListening(inBaseFolder baseFolderURL: URL) throws(BrowserBrokerSocketError) {
-        guard acceptSource == nil else { return }
+        // A broker shut down before it got to listen (the switch turned off at once) stays off.
+        guard acceptSource == nil, !isShutDown else { return }
         try BrowserBrokerSocketLocation.prepareFolder(inBaseFolder: baseFolderURL)
         let listeningSocket = try UnixDomainSocket.listen(at: BrowserBrokerSocketLocation.socketURL(inBaseFolder: baseFolderURL))
         let acceptQueue = DispatchQueue(label: "OpenClicky browser broker accept")

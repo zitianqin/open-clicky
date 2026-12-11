@@ -3,10 +3,11 @@
 //  OpenClicky
 //
 //  Settings › Connectors › Mac apps: which groups of the built-in connector
-//  (Calendar, Reminders, Contacts, Files) background jobs get, each
-//  permission's status, and whether Files may read Desktop, Documents and
-//  Downloads. The connector itself is made from these at each lookup
-//  (`currentDefinition()`), never saved.
+//  (Calendar, Reminders, Contacts, Files, and the browser, whose switch is
+//  Settings › Browser › Read pages) background jobs get, each permission's
+//  status, and whether Files may read Desktop, Documents and Downloads. The
+//  connector itself is made from these at each lookup (`currentDefinition()`),
+//  never saved.
 //
 
 import AppKit
@@ -183,6 +184,7 @@ final class MacAppsConnectorSettings: ObservableObject {
         case .reminders: paneAnchor = "Privacy_Reminders"
         case .contacts: paneAnchor = "Privacy_Contacts"
         case .files: paneAnchor = "Privacy_FilesAndFolders"
+        case .browserRead: return nil
         }
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(paneAnchor)")
     }

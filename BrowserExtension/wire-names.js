@@ -1,7 +1,8 @@
-import wireProtocol from "./wire-protocol.json" with { type: "json" };
+import wireProtocol from "./wire-protocol.js";
 
 // The names and keys of the messages between the extension and OpenClicky, read from
-// wire-protocol.json, the one list the Swift side (`BrowserWireProtocol`) is held to by a
+// wire-protocol.js, generated from wire-protocol.json (a JSON module import fails a service
+// worker's restart), the one list the Swift side (`BrowserWireProtocol`) is held to by a
 // test. Use them as `commandKeys.blockedSites` or `refusalNames.tabNotShared`: a name the
 // file doesn't list throws when it is read, so a typo or a key renamed in the file fails
 // at once instead of sending a message OpenClicky can't read.

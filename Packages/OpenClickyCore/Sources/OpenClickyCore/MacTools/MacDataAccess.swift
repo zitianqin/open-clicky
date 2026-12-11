@@ -173,7 +173,7 @@ public enum MacDataAccessError: Error, Hashable, Sendable, CustomStringConvertib
         switch toolGroup {
         case .calendar: return "The event may still be created."
         case .reminders: return "The reminder may still be added or completed."
-        case .contacts, .files: return "The change may still be applied."
+        case .contacts, .files, .browserRead: return "The change may still be applied."
         }
     }
 

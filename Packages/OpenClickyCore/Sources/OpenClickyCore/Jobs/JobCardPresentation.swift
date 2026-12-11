@@ -225,7 +225,7 @@ public struct JobApprovalCardText: Hashable, Sendable {
 
     // Replaces every format (Cf), control (Cc), line separator (Zl) and paragraph
     // separator (Zp) scalar in `text`, other than those in `keptScalars`, with
-    // `\u{XXXX}` (uppercase hex, at least four digits).
+    // `\u{XXXX}` (`escaped(_:)`).
     public static func showingInvisibleScalars(in text: String, keeping keptScalars: Set<Unicode.Scalar> = []) -> String {
         var shownText = ""
         for unicodeScalar in text.unicodeScalars {
@@ -234,15 +234,20 @@ public struct JobApprovalCardText: Hashable, Sendable {
                 || generalCategory == .control
                 || generalCategory == .lineSeparator
                 || generalCategory == .paragraphSeparator
-            guard isHiddenOrLineBreakingScalar, !keptScalars.contains(unicodeScalar) else {
+            if isHiddenOrLineBreakingScalar && !keptScalars.contains(unicodeScalar) {
+                shownText += escaped(unicodeScalar)
+            } else {
                 shownText.unicodeScalars.append(unicodeScalar)
-                continue
             }
-            let hexadecimalValue = String(unicodeScalar.value, radix: 16, uppercase: true)
-            let zeroPadding = String(repeating: "0", count: max(0, minimumEscapeHexadecimalDigitCount - hexadecimalValue.count))
-            shownText += "\\u{\(zeroPadding)\(hexadecimalValue)}"
         }
         return shownText
+    }
+
+    // `\u{XXXX}`: uppercase hex, at least four digits, the way Unicode writes code points.
+    static func escaped(_ unicodeScalar: Unicode.Scalar) -> String {
+        let hexadecimalValue = String(unicodeScalar.value, radix: 16, uppercase: true)
+        let zeroPadding = String(repeating: "0", count: max(0, minimumEscapeHexadecimalDigitCount - hexadecimalValue.count))
+        return "\\u{\(zeroPadding)\(hexadecimalValue)}"
     }
 
     static func unescapedTargetLines(for approvalTarget: JobApprovalTarget) -> [String] {
@@ -255,9 +260,27 @@ public struct JobApprovalCardText: Hashable, Sendable {
             return [hostLine(for: address), address]
         case .connectorTool(let connectorName, let toolName):
             return ["Connector: \(connectorName)", "Tool: \(toolName)"]
+        case .browserTabList:
+            return ["List the browser tabs you shared with OpenClicky"]
+        case .browserPageRead(let pageTitle, let address):
+            return browserReadLines(pageTitle: pageTitle, address: address)
         case .unspecified:
             return []
         }
+    }
+
+    // "Read a page on <host>", then "Title: <title>" on its own line (the page's own words,
+    // never quoted inline, so nothing in them can pass for the card's text), then the
+    // address. The host comes from the one host reader; without one the card says to
+    // check the full address. Each line goes through `showingInvisibleScalars`.
+    private static func browserReadLines(pageTitle: String?, address: String) -> [String] {
+        let readLine: String
+        if let host = WebAddressHost.unambiguousHost(of: address) {
+            readLine = "Read a page on \(host)"
+        } else {
+            readLine = "Read a page (check the full address below)"
+        }
+        return [readLine] + (pageTitle.map { ["Title: \($0)"] } ?? []) + [address]
     }
 
     private static func hostLine(for address: String) -> String {

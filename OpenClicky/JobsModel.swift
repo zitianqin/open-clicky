@@ -156,7 +156,9 @@ final class JobsModel: ObservableObject {
 
     private nonisolated static let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "JobsModel")
 
-    init(skillsSettings: SkillsSettings, connectorsSettings: ConnectorsSettings) {
+    /// `browserTurnTokenIssuer` gives the running browser broker, read when
+    /// each job starts, so a turn whose job asked for the browser can reach it.
+    init(skillsSettings: SkillsSettings, connectorsSettings: ConnectorsSettings, browserTurnTokenIssuer: @escaping @Sendable () -> (any BrowserTurnTokenIssuing)?) {
         self.skillsSettings = skillsSettings
         self.connectorsSettings = connectorsSettings
         let agentFolderURL = JobWorkspaceLayout.defaultAgentFolderURL(homeDirectoryURL: URL.homeDirectory)
@@ -168,7 +170,7 @@ final class JobsModel: ObservableObject {
             storeRootDirectoryURL: Self.jobsStoreFolderURL,
             agentFolderURL: agentFolderURL,
             skillsFolderURLs: SkillLibrary.foldersJobsMustNotHold,
-            resolveClaudeJobConfiguration: Self.resolveClaudeJobConfiguration,
+            resolveClaudeJobConfiguration: { await Self.resolveClaudeJobConfiguration(browserTurnTokenIssuer: browserTurnTokenIssuer()) },
             anyJobRunningChanged: Self.makeAnyJobRunningChangeHandler(yieldingInto: anyJobRunningChangesContinuation)
         )
     }
@@ -743,7 +745,7 @@ final class JobsModel: ObservableObject {
     /// actor: it runs the CLI and the user's login shell. The time it took
     /// is logged, since every job start waits for it.
     @concurrent
-    private nonisolated static func resolveClaudeJobConfiguration() async -> Result<ClaudeJobSession.Configuration, JobAgentUnavailableError> {
+    private nonisolated static func resolveClaudeJobConfiguration(browserTurnTokenIssuer: (any BrowserTurnTokenIssuing)?) async -> Result<ClaudeJobSession.Configuration, JobAgentUnavailableError> {
         let resolutionStartInstant = ContinuousClock.now
         defer {
             logger.notice("Finding Claude Code for a job took \(String(describing: ContinuousClock.now - resolutionStartInstant), privacy: .public)")
@@ -755,7 +757,7 @@ final class JobsModel: ObservableObject {
         do {
             switch try await claudeCode.checkSetup(executableURL: executableURL, environment: environment) {
             case .ready:
-                return .success(ClaudeJobSession.Configuration(executableURL: executableURL, resolvedEnvironment: environment, connectorLookup: SavedConnectorLookup(), connectorSecretReader: ConnectorSecretKeychain()))
+                return .success(ClaudeJobSession.Configuration(executableURL: executableURL, resolvedEnvironment: environment, connectorLookup: SavedConnectorLookup(), connectorSecretReader: ConnectorSecretKeychain(), browserTurnTokenIssuer: browserTurnTokenIssuer))
             case .notLoggedIn:
                 return .failure(JobAgentUnavailableError(detail: "\(claudeCode.displayName) isn't logged in. \(claudeCode.loginHint)"))
             case .needsUpdate(let installedVersion, let minimumTestedVersion):

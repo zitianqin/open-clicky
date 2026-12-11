@@ -173,6 +173,12 @@ final class CompanionManager: ObservableObject {
     /// Settings › Connectors › Mac apps: which groups of the built-in
     /// connector new jobs get, and their permissions.
     let macAppsConnectorSettings = MacAppsConnectorSettings()
+    /// Settings › Browser: blocked sites, browsers set up and the extension
+    /// copy for Load unpacked (Read pages is `macAppsConnectorSettings`'s).
+    let browserSettings = BrowserSettings()
+    /// The browser connection, running only while Read pages is on. Lazy so
+    /// it can be given `macAppsConnectorSettings`.
+    private(set) lazy var browserBrokerController = BrowserBrokerController(macAppsConnectorSettings: macAppsConnectorSettings)
     /// Whether OpenClicky may read the calendars: the one status Calendar in
     /// chat and Meeting heads-up share, and the one request.
     let calendarAccessState = CalendarAccessState()
@@ -192,7 +198,11 @@ final class CompanionManager: ObservableObject {
     /// JOB tag; their cards and the panel's Jobs list read it. Lazy so it can
     /// be given `skillsSettings` and `connectorsSettings`, which a stored
     /// property's initial value can't use.
-    private(set) lazy var jobsModel = JobsModel(skillsSettings: skillsSettings, connectorsSettings: connectorsSettings)
+    private(set) lazy var jobsModel = JobsModel(
+        skillsSettings: skillsSettings,
+        connectorsSettings: connectorsSettings,
+        browserTurnTokenIssuer: { [browserBrokerController] in browserBrokerController.currentTurnTokenIssuer() }
+    )
     /// Starts routines' runs on their schedule while OpenClicky is open and
     /// the Mac is awake, with Claude Code's saved model, the one new jobs
     /// from chat use. Lazy, like `jobsModel`, which it is given.
@@ -429,6 +439,9 @@ final class CompanionManager: ObservableObject {
         // Recovers jobs an earlier launch left (ending leftover processes)
         // and starts the ones still waiting.
         jobsModel.start()
+        // Rewrites browser manifests naming another copy of the app, and an
+        // older copy of the extension.
+        browserSettings.refreshAtLaunch()
 
         // If the user already completed onboarding AND all permissions are
         // still granted, show the cursor overlay immediately. If permissions
@@ -634,6 +647,8 @@ final class CompanionManager: ObservableObject {
         async let agentShutdown: Void = agentSetupManager.shutDown()
         async let jobsShutdown: Void = jobsModel.shutDown()
         _ = await (agentShutdown, jobsShutdown)
+        // After the jobs, whose helpers may still be reading a page.
+        await browserBrokerController.shutDown()
     }
 
     func clearDetectedElementLocation() {

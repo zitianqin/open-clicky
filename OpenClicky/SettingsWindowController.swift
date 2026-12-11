@@ -160,6 +160,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         companionManager.macAppsConnectorSettings.refreshAccessStates()
         companionManager.speechRecognitionSettings.refreshOnDeviceListeningLanguages()
         companionManager.skillsSettings.refreshSkillLibrary()
+        companionManager.browserSettings.refresh()
     }
 
     /// A shortcut recording only captures keys while this window is key, so

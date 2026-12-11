@@ -54,6 +54,23 @@ struct BrowserWireProtocolTests {
         return try JSONDecoder().decode(WireProtocolFile.self, from: Data(contentsOf: fileURL))
     }
 
+    // The extension imports wire-protocol.js, generated from the JSON (a service worker
+    // can't import JSON, FINDINGS §40); nothing but this test and the extension's own runs
+    // that check, so `swift test` (which every release runs) holds them equal too. The
+    // module is its generator's comment lines, then `export default <JSON>;`.
+    @Test func theExtensionsGeneratedModuleHoldsTheSameJSON() throws {
+        let moduleText = try String(contentsOf: BrowserExtensionFolder.fileURL("wire-protocol.js"), encoding: .utf8)
+        let exportPrefix = "export default "
+        let codeLines = moduleText.split(separator: "\n", omittingEmptySubsequences: false).drop { $0.hasPrefix("//") }
+        let code = codeLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(code.hasPrefix(exportPrefix) && code.hasSuffix(";"))
+        let moduleJSONText = code.dropFirst(exportPrefix.count).dropLast()
+        let moduleValue = try JSONSerialization.jsonObject(with: Data(moduleJSONText.utf8)) as? NSDictionary
+        let fileValue = try JSONSerialization.jsonObject(with: Data(contentsOf: BrowserExtensionFolder.fileURL("wire-protocol.json"))) as? NSDictionary
+        #expect(moduleValue != nil)
+        #expect(moduleValue == fileValue)
+    }
+
     // The extension clamps every limit to the file's ceiling, so the limits OpenClicky sends
     // must sit within them, or the extension would quietly read less than asked.
     @Test func theStandardLimitsSitWithinTheExtensionsCeilings() throws {

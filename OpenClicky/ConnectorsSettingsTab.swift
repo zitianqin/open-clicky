@@ -190,7 +190,8 @@ private struct MacAppsConnectorSection: View {
                     .padding(.bottom, 4)
             }
 
-            ForEach(MacToolGroup.allCases, id: \.self) { toolGroup in
+            // The browser group's switch is on the Browser tab.
+            ForEach(MacToolGroup.allCases.filter { !$0.isBrowserGroup }, id: \.self) { toolGroup in
                 groupRow(toolGroup)
                 if toolGroup == .files && macAppsConnectorSettings.enabledGroups.contains(.files) {
                     consentFoldersRow
@@ -213,13 +214,13 @@ private struct MacAppsConnectorSection: View {
         let accessLine = accessStatusLine(for: toolGroup)
         return VStack(alignment: .leading, spacing: 0) {
             SettingsToggleRow(
-                systemImageName: Self.systemImageName(for: toolGroup),
+                systemImageName: toolGroup.settingsSystemImageName,
                 title: toolGroup.displayName,
                 isOn: Binding(
                     get: { macAppsConnectorSettings.enabledGroups.contains(toolGroup) },
                     set: { macAppsConnectorSettings.setGroup(toolGroup, enabled: $0) }
                 ),
-                hintText: accessLine ?? Self.whatJobsCanDo(with: toolGroup),
+                hintText: accessLine ?? toolGroup.whatJobsCanDo,
                 isHintAFailure: accessLine != nil && macAppsConnectorSettings.groupBeingAskedAbout != toolGroup
             )
             if let accessFixLink = accessFixLink(for: toolGroup) {
@@ -227,26 +228,6 @@ private struct MacAppsConnectorSection: View {
                     .padding(.leading, SettingsRowLayout.hintLeadingInset)
                     .padding(.bottom, 4)
             }
-        }
-    }
-
-    /// Calendar's says it adds events: its permission prompt only mentions
-    /// reading, and macOS doesn't ask again before a write (M5 S4 review).
-    private static func whatJobsCanDo(with toolGroup: MacToolGroup) -> String {
-        switch toolGroup {
-        case .calendar: return "Jobs can read your events and add new ones."
-        case .reminders: return "Jobs can list, add and complete reminders."
-        case .contacts: return "Jobs can look up names, emails and phone numbers."
-        case .files: return "Jobs can search with Spotlight and copy a file they found."
-        }
-    }
-
-    private static func systemImageName(for toolGroup: MacToolGroup) -> String {
-        switch toolGroup {
-        case .calendar: return "calendar"
-        case .reminders: return "checklist"
-        case .contacts: return "person.crop.circle"
-        case .files: return "doc.text.magnifyingglass"
         }
     }
 
