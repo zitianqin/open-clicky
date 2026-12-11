@@ -82,6 +82,12 @@ final class AnswerSpeechRouter: ObservableObject {
     /// which words of a sentence are used; `isKeepingQuiet` only decides
     /// whether they're spoken or shown.
     private var mayAnotherAppHear = false
+    /// The last sentence posted to VoiceOver, while it was posted with words
+    /// another app mustn't hear (a meeting heads-up's title); nil once
+    /// anything else is posted. VoiceOver may still be reading it when a call
+    /// starts, and no speech stop reaches it, so a call starting cuts it off
+    /// with the line for a call.
+    private var titledSentenceLastPostedToVoiceOver: SaidSentence?
     /// True once the current answer went silent; see the class comment.
     private var isCurrentAnswerSilent = false
     /// True while the current "answer" is job announcements
@@ -161,6 +167,7 @@ final class AnswerSpeechRouter: ObservableObject {
         // Nothing reads the caption to a VoiceOver user, so each sentence is
         // announced as it arrives.
         announceToVoiceOver(trimmedSentence, priority: .medium)
+        titledSentenceLastPostedToVoiceOver = nil
     }
 
     /// Stops speech and takes the silent answer off screen: the next
@@ -221,6 +228,7 @@ final class AnswerSpeechRouter: ObservableObject {
         let usableText = mayAnotherAppHear ? saidSentence.textWhileAnotherAppMayHear : saidSentence.fullText
         guard let usableText else { return }
         announceToVoiceOver(usableText, priority: voiceOverPriority)
+        titledSentenceLastPostedToVoiceOver = usableText == saidSentence.textWhileAnotherAppMayHear ? nil : saidSentence
         if isCurrentAnswerSilent {
             showSilentAnswerSoFar()
         } else if !NSWorkspace.shared.isVoiceOverEnabled {
@@ -248,6 +256,15 @@ final class AnswerSpeechRouter: ObservableObject {
         }
         let didAnotherAppStartHearing = newMayAnotherAppHear && !mayAnotherAppHear
         mayAnotherAppHear = newMayAnotherAppHear
+        // A titled line goes to VoiceOver, not the synthesizer, while
+        // VoiceOver runs, so the speech stops below can't reach it: a
+        // high-priority post of the line for a call interrupts the read.
+        if didAnotherAppStartHearing, NSWorkspace.shared.isVoiceOverEnabled, let titledSentence = titledSentenceLastPostedToVoiceOver {
+            titledSentenceLastPostedToVoiceOver = nil
+            if let textWhileAnotherAppMayHear = titledSentence.textWhileAnotherAppMayHear {
+                announceToVoiceOver(textWhileAnotherAppMayHear, priority: .high)
+            }
+        }
         guard newIsKeepingQuiet != isKeepingQuiet else {
             // Not going quiet (the setting is off, the overlay can't show
             // the caption, or only the monitor failed), but a meeting's

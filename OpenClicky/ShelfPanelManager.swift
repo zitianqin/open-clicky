@@ -60,11 +60,15 @@ final class ShelfState: ObservableObject {
     @Published fileprivate(set) var isMicrophoneBusy = false
     /// `MeetingHeadsUpScheduler.cards`, soonest first.
     @Published fileprivate(set) var meetingHeadsUpCards: [MeetingHeadsUpGroup] = []
-    /// Another app is using the microphone (or OpenClicky can't tell) while
-    /// windows show in screen recordings: the user may be sharing their
-    /// screen, so meeting cards hide titles and locations (Revision 1 item
-    /// 7). Follows all three live.
-    @Published fileprivate(set) var areMeetingDetailsHidden = false
+    /// `MicrophoneUseMonitor.mayAnotherAppHearPublisher`: another app is
+    /// using the microphone, or OpenClicky can't tell. VoiceOver's voice
+    /// reaches a call's microphone whatever windows show, so meeting cards
+    /// hide titles and locations from VoiceOver while this holds.
+    @Published fileprivate(set) var mayAnotherAppHear = false
+    /// `mayAnotherAppHear` while windows show in screen recordings: the user
+    /// may be sharing their screen, so meeting cards also hide titles and
+    /// locations from view (Revision 1 item 7). Follows both live.
+    @Published fileprivate(set) var areMeetingDetailsHiddenOnScreen = false
 }
 
 /// The composer's draft and focus, apart from `ShelfState` so typing
@@ -177,15 +181,19 @@ final class ShelfPanelManager {
             .store(in: &cancellables)
         // Fails closed: while the monitor can't tell, the user may still be
         // in a call, so details stay hidden. Only windows that show in
-        // screen recordings can reach the call.
+        // screen recordings can reach the call's screen share; VoiceOver's
+        // voice reaches its microphone either way.
         companionManager.microphoneUseMonitor.mayAnotherAppHearPublisher
             .combineLatest(companionManager.$isShownInScreenRecordings)
-            .map { mayAnotherAppHear, isShownInScreenRecordings in
-                mayAnotherAppHear && isShownInScreenRecordings
-            }
-            .removeDuplicates()
-            .sink { [weak self] areMeetingDetailsHidden in
-                self?.shelfState.areMeetingDetailsHidden = areMeetingDetailsHidden
+            .sink { [weak self] mayAnotherAppHear, isShownInScreenRecordings in
+                guard let self else { return }
+                if shelfState.mayAnotherAppHear != mayAnotherAppHear {
+                    shelfState.mayAnotherAppHear = mayAnotherAppHear
+                }
+                let areMeetingDetailsHiddenOnScreen = mayAnotherAppHear && isShownInScreenRecordings
+                if shelfState.areMeetingDetailsHiddenOnScreen != areMeetingDetailsHiddenOnScreen {
+                    shelfState.areMeetingDetailsHiddenOnScreen = areMeetingDetailsHiddenOnScreen
+                }
             }
             .store(in: &cancellables)
         companionManager.isMicrophoneBusyForShelfInteractionsPublisher

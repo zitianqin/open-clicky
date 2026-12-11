@@ -341,7 +341,8 @@ struct ShelfView: View {
         ForEach(shelfState.meetingHeadsUpCards) { meetingHeadsUpGroup in
             MeetingHeadsUpCardView(
                 group: meetingHeadsUpGroup,
-                areDetailsHidden: shelfState.areMeetingDetailsHidden,
+                areDetailsHiddenOnScreen: shelfState.areMeetingDetailsHiddenOnScreen,
+                areDetailsHiddenFromVoiceOver: shelfState.mayAnotherAppHear,
                 dismiss: { actions.dismissMeetingHeadsUp(meetingHeadsUpGroup.id) }
             )
             .transition(isReduceMotionEnabled ? .opacity : .move(edge: .trailing).combined(with: .opacity))
