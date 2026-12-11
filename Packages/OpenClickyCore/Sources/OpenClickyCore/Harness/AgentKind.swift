@@ -2,8 +2,9 @@ import Foundation
 
 // The agent CLIs OpenClicky can drive. Everything that differs between them (the
 // executable, how to check it's ready, what to tell the user, which harness runs it)
-// is answered here, so the app never switches on the agent itself.
-public enum AgentKind: String, Sendable, CaseIterable, Identifiable {
+// is answered here, so the app never switches on the agent itself. Also the agent a
+// background job runs on (`JobRecord.agentKind`), stored by its raw value.
+public enum AgentKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case claudeCode
     case codex
 

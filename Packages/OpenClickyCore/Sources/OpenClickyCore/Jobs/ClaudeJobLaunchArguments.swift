@@ -1,18 +1,5 @@
 import Foundation
 
-// What one turn of a job sends its agent. Agent-neutral: a Claude job and a Codex job
-// run the same kinds of turn.
-public enum JobTurn: Codable, Sendable, Hashable {
-    // The job's first turn: the brief.
-    case initialBrief
-    // A later turn in the job's existing conversation: the user's follow-up.
-    case followUp(message: String)
-    // Resume of a job whose last turn the agent had answered (it was cancelled,
-    // interrupted or failed partway): there is no message of the user's to send, so the
-    // agent is told to carry on. A follow-up queued with it replaces it.
-    case continueWhereItStopped
-}
-
 // The tools a Claude job's session has. Each is named in `--tools` one by one:
 // `--tools default` brings subagents, skills, cron and worktree tools, and leaves the
 // plan tools out (FINDINGS §1).
@@ -112,18 +99,6 @@ enum ClaudeJobSessionChoice: Sendable, Equatable {
     }
 }
 
-enum ClaudeJobLaunchError: Error, Hashable, Sendable, CustomStringConvertible {
-    // The environment the CLI was found with lacks a variable a job can't run without.
-    case missingEnvironmentVariable(name: String)
-
-    var description: String {
-        switch self {
-        case .missingEnvironmentVariable(let name):
-            return "\(name) isn't set in the environment Claude Code was found with"
-        }
-    }
-}
-
 // How a job's `claude -p` process is launched: its arguments and its environment. Pure,
 // so every flag can be tested without a CLI. Each flag below was measured on Claude Code
 // 2.1.340 in stage 0 (Tests/OpenClickyCoreTests/Fixtures/Jobs/FINDINGS.md).
@@ -173,13 +148,6 @@ enum ClaudeJobLaunchArguments {
         return ["--max-budget-usd", spendLimit.commandLineValue]
     }
 
-    // The only variables passed on. USER is needed for the keychain lookup, or the CLI
-    // reports "Not logged in" (FINDINGS, probe layout). Nothing else from the user's
-    // shell (tokens, proxies, tool configuration) reaches a job.
-    static let requiredInheritedEnvironmentVariableNames = ["PATH", "HOME", "USER"]
-    static let optionalInheritedEnvironmentVariableNames = ["LANG"]
-    static let temporaryDirectoryEnvironmentVariableName = "TMPDIR"
-
     // The turn's command line, in the session `sessionChoice` names, with the connectors
     // this turn starts (the record's, less any removed or switched off since). A turn with
     // none runs like a job that never had any, `--safe-mode` included.
@@ -199,7 +167,7 @@ enum ClaudeJobLaunchArguments {
             "--permission-mode", permissionMode,
         ] + permissionPromptArguments(for: jobRecord.autonomyLevel) + [
             // Passed again on every turn: it holds every turn and after a resume (FINDINGS §5).
-            "--json-schema", finalMessageSchemaJSON,
+            "--json-schema", JobFinalMessageSchema.json,
             "--append-system-prompt", jobInstructions(attachedSkills: jobRecord.attachedSkills, turnConnectors: turnConnectors),
         ] + connectorArguments(turnConnectors: turnConnectors) + sessionArguments + modelArguments + spendLimitArguments(for: jobRecord)
     }
@@ -216,24 +184,14 @@ enum ClaudeJobLaunchArguments {
         ]
     }
 
-    // The job's environment: the allowlisted variables from the environment the CLI was
-    // found with, and the job's own tmp/ as TMPDIR.
+    // The job's environment (`JobProcessEnvironment`), plus the connectors' startup bound
+    // when the turn starts any.
     static func environment(
         inheritingFrom resolvedEnvironment: [String: String],
         workspace: JobWorkspace,
         hasConnectors: Bool
-    ) throws(ClaudeJobLaunchError) -> [String: String] {
-        var jobEnvironment: [String: String] = [:]
-        for variableName in requiredInheritedEnvironmentVariableNames {
-            guard let value = resolvedEnvironment[variableName], !value.isEmpty else {
-                throw .missingEnvironmentVariable(name: variableName)
-            }
-            jobEnvironment[variableName] = value
-        }
-        for variableName in optionalInheritedEnvironmentVariableNames {
-            jobEnvironment[variableName] = resolvedEnvironment[variableName]
-        }
-        jobEnvironment[temporaryDirectoryEnvironmentVariableName] = workspace.temporaryFolderURL.path
+    ) throws(JobProcessEnvironmentError) -> [String: String] {
+        var jobEnvironment = try JobProcessEnvironment.environment(inheritingFrom: resolvedEnvironment, workspace: workspace, agentKind: .claudeCode)
         // Every connector inherits this environment (FINDINGS M2 §17), so only the startup
         // bound goes in it, never a connector's own values.
         if hasConnectors {
@@ -242,69 +200,21 @@ enum ClaudeJobLaunchArguments {
         return jobEnvironment
     }
 
-    // What a Resume with no message of the user's tells the agent.
-    static let continueWhereItStoppedTurnText = "You were stopped before you finished. Carry on with the job from where you stopped; what you did so far is in the job folder."
-
-    // The text the turn sends: the brief on the first turn, the user's message (or the
-    // carry-on line) after. A later turn in a new session (no earlier turn's model
-    // answered, or the CLI lost the conversation) carries the brief too, since this
-    // conversation has never seen it.
+    // The turn's text (`JobTurn.text`) in the session `sessionChoice` names: a new session
+    // has never seen the brief.
     static func turnText(for turn: JobTurn, of jobRecord: JobRecord, sessionChoice: ClaudeJobSessionChoice) -> String {
-        let laterTurnText: String
-        switch turn {
-        case .initialBrief:
-            return jobRecord.brief
-        case .followUp(let message):
-            laterTurnText = message
-        case .continueWhereItStopped:
-            laterTurnText = continueWhereItStoppedTurnText
+        let isNewConversation = switch sessionChoice {
+        case .startNewSession: true
+        case .resumeEstablishedSession: false
         }
-        switch sessionChoice {
-        case .startNewSession:
-            return jobRecord.brief + "\n\n" + laterTurnText
-        case .resumeEstablishedSession:
-            return laterTurnText
-        }
+        return turn.text(of: jobRecord, isNewConversation: isNewConversation)
     }
-
-    // The `--json-schema` for the turn's final message: exactly `JobFinalMessage`'s
-    // fields, all required, nothing else. The descriptions tell the model what each is for.
-    static let finalMessageSchemaJSON: String = {
-        let stringType = "string"
-        let finalMessageSchema: [String: Any] = [
-            "type": "object",
-            "properties": [
-                "spokenSummary": [
-                    "type": stringType,
-                    "description": "One or two plain sentences for OpenClicky to read aloud: what you did or found.",
-                ],
-                "details": [
-                    "type": stringType,
-                    "description": "Everything the user should know: results, assumptions, anything left undone.",
-                ],
-                "outputFiles": [
-                    "type": "array",
-                    "items": ["type": stringType],
-                    "description": "The files you wrote for the user, as paths relative to the job folder.",
-                ],
-            ],
-            "required": ["spokenSummary", "details", "outputFiles"],
-            "additionalProperties": false,
-        ]
-        do {
-            let schemaData = try JSONSerialization.data(withJSONObject: finalMessageSchema, options: [.sortedKeys, .withoutEscapingSlashes])
-            return String(decoding: schemaData, as: UTF8.self)
-        } catch {
-            // The dictionary above holds only strings, arrays and booleans.
-            preconditionFailure("Encoding the final message schema failed: \(error)")
-        }
-    }()
 
     // Appended to Claude Code's own system prompt (which describes its tools): the base
     // instructions, then the job's skills and the connectors this turn starts, if any. Sent
     // on every turn, the skills from the record, so every turn lists the same ones.
     static func jobInstructions(attachedSkills: [JobAttachedSkill], turnConnectors: [JobAttachedConnector]) -> String {
-        var instructionLines = [skillsInstructionLines(attachedSkills: attachedSkills)]
+        var instructionLines = [JobInstructions.instructions(agentSpecificLines: claudeInstructionLines, attachedSkills: attachedSkills)]
         if !turnConnectors.isEmpty {
             instructionLines.append(connectorsInstructions)
             instructionLines.append(contentsOf: turnConnectors.map { attachedConnector in
@@ -321,30 +231,13 @@ enum ClaudeJobLaunchArguments {
         so call one only when the job needs it, and never just to look around.
         """
 
-    private static func skillsInstructionLines(attachedSkills: [JobAttachedSkill]) -> String {
-        guard !attachedSkills.isEmpty else { return baseJobInstructions }
-        let skillIndexLines = attachedSkills.map { attachedSkill in
-            "- \(attachedSkill.name) (\(attachedSkill.skillFileRelativePath)): \(attachedSkill.description)"
-        }
-        return ([baseJobInstructions, skillsInstructions] + skillIndexLines).joined(separator: "\n")
-    }
+    // Claude's own lines in the instructions every job gets: its file tools are confined
+    // by `--restricted`, and the card's plan comes from TaskCreate and TaskUpdate.
+    static let claudeInstructionLines = JobInstructions.AgentSpecificLines(
+        workingFolderLine: "Your working folder is this job's own folder. Your file tools can't reach outside it, so don't try.",
+        planningLine: "For work with several steps, plan it with TaskCreate and keep each task's status current with TaskUpdate."
+    )
 
-    // How a job uses the skills copied into its folder (`JobSkillSnapshot`). They aren't
-    // Claude Code skills (no Skill tool, nothing pre-allowed): the job reads one like any
-    // file. Skills written for other agents name tools a job doesn't have.
-    static let skillsInstructions = """
-        Skills: the user enabled these instructions for jobs, and a copy of each is in \(JobWorkspace.skillsFolderName)/ in your folder. \
-        When one fits the job, Read its SKILL.md first and follow it. \
-        A skill may name tools or other skills you don't have: use the tools you have, and say which steps you skipped.
-        """
-
-    static let baseJobInstructions = """
-        You are working on a background job for the user of OpenClicky, a voice assistant. \
-        Nobody is watching you work and you can't ask questions: make reasonable assumptions and say what they were.
-        - Your working folder is this job's own folder. Your file tools can't reach outside it, so don't try.
-        - Put everything you make for the user in \(JobWorkspace.outputFolderName)/. Use \(JobWorkspace.temporaryFolderName)/ for scratch files.
-        - Read \(JobWorkspace.memoryFileName) before you start. Before you finish, update it with what you did, what you learned and what is left, so a later turn can carry on.
-        - For work with several steps, plan it with TaskCreate and keep each task's status current with TaskUpdate.
-        - End every turn with the structured final message: spokenSummary is read aloud, so keep it short and plain.
-        """
+    // The instructions a Claude job with no skills or connectors gets.
+    static let baseJobInstructions = JobInstructions.instructions(agentSpecificLines: claudeInstructionLines, attachedSkills: [])
 }

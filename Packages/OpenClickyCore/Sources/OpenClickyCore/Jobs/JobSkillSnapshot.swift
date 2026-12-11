@@ -1,7 +1,7 @@
 import Foundation
 
 // A skill copied into a job's folder when the job was created: what the job's
-// instructions list for it on every turn (`ClaudeJobLaunchArguments.jobInstructions`).
+// instructions list for it on every turn (`JobInstructions.instructions`).
 // Kept on the record, out of the job's reach, rather than read back from the copy: the
 // job can edit files in its folder, so a copy it rewrote could otherwise change what
 // every later turn's system prompt says the skill is.

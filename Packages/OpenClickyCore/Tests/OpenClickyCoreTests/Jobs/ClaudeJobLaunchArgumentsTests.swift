@@ -52,7 +52,7 @@ struct ClaudeJobLaunchArgumentsTests {
         let arguments = ClaudeJobLaunchArguments.arguments(for: establishedJobRecord, sessionChoice: sessionChoice, turnConnectors: [])
         #expect(value(of: "--resume", in: arguments) == establishedClaudeSessionID)
         #expect(!arguments.contains("--session-id"))
-        #expect(value(of: "--json-schema", in: arguments) == ClaudeJobLaunchArguments.finalMessageSchemaJSON)
+        #expect(value(of: "--json-schema", in: arguments) == JobFinalMessageSchema.json)
     }
 
     // The measured lockdown: restricted file tools, named tools only (never `default`,
@@ -85,7 +85,7 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(newSessionInstructions == resumedInstructions)
         #expect(newSessionInstructions == [
             ClaudeJobLaunchArguments.baseJobInstructions,
-            ClaudeJobLaunchArguments.skillsInstructions,
+            JobInstructions.skillsInstructions,
             "- humanizer (skills/humanizer/SKILL.md): Humanize text: strip AI-isms and add real voice.",
             "- meeting-action-items (skills/meeting-action-items/SKILL.md): Turn meeting notes into cited decisions, owners, tickets.",
         ].joined(separator: "\n"))
@@ -110,7 +110,7 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(ClaudeJobLaunchArguments.turnText(for: .initialBrief, of: jobRecord, sessionChoice: newSession) == jobRecord.brief)
         #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: establishedJobRecord, sessionChoice: establishedSession) == "More.")
         #expect(ClaudeJobLaunchArguments.turnText(for: .followUp(message: "More."), of: jobRecord, sessionChoice: newSession) == jobRecord.brief + "\n\nMore.")
-        let carryOnTurnText = ClaudeJobLaunchArguments.continueWhereItStoppedTurnText
+        let carryOnTurnText = JobTurn.continueWhereItStoppedText
         #expect(ClaudeJobLaunchArguments.turnText(for: .continueWhereItStopped, of: establishedJobRecord, sessionChoice: establishedSession) == carryOnTurnText)
         #expect(ClaudeJobLaunchArguments.turnText(for: .continueWhereItStopped, of: jobRecord, sessionChoice: newSession) == jobRecord.brief + "\n\n" + carryOnTurnText)
     }
@@ -129,7 +129,7 @@ struct ClaudeJobLaunchArgumentsTests {
 
     // Measured: without USER the CLI reports "Not logged in".
     @Test func missingUserFailsBeforeSpawning() {
-        #expect(throws: ClaudeJobLaunchError.missingEnvironmentVariable(name: "USER")) {
+        #expect(throws: JobProcessEnvironmentError.missingEnvironmentVariable(name: "USER", agentKind: .claudeCode)) {
             try ClaudeJobLaunchArguments.environment(inheritingFrom: ["PATH": "/usr/bin", "HOME": "/Users/someone"], workspace: JobWorkspace(folderURL: URL(fileURLWithPath: "/tmp/job")), hasConnectors: false)
         }
     }
@@ -137,7 +137,7 @@ struct ClaudeJobLaunchArgumentsTests {
     // The schema names exactly `JobFinalMessage`'s fields, all required, so whatever the
     // CLI returns decodes as the final message.
     @Test func schemaMatchesTheFinalMessageType() throws {
-        let schema = try JSONDecoder().decode(JobJSONValue.self, from: Data(ClaudeJobLaunchArguments.finalMessageSchemaJSON.utf8))
+        let schema = try JSONDecoder().decode(JobJSONValue.self, from: Data(JobFinalMessageSchema.json.utf8))
         let encodedFinalMessage = try JSONDecoder().decode(
             JobJSONValue.self,
             from: JSONEncoder().encode(JobFinalMessage(spokenSummary: "s", details: "d", outputFiles: []))

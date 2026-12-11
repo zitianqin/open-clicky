@@ -1,10 +1,5 @@
 import Foundation
 
-public enum JobAgentKind: String, Codable, Hashable, Sendable {
-    case claudeCode
-    case codex
-}
-
 // One step of the plan the job's agent keeps (Claude's TaskCreate/TaskUpdate tools,
 // Codex's `turn/plan/updated`).
 public struct JobPlanStep: Codable, Hashable, Sendable {
@@ -42,6 +37,23 @@ public struct JobUsage: Codable, Hashable, Sendable {
         self.outputTokens = outputTokens
         self.cachedInputTokens = cachedInputTokens
         self.estimatedCostUSD = estimatedCostUSD
+    }
+
+    // This usage plus a later turn's. The cost is summed when both have one; otherwise
+    // whichever has one is kept, so one turn without an estimate doesn't erase the rest.
+    func adding(_ turnUsage: JobUsage) -> JobUsage {
+        let summedEstimatedCostUSD: Decimal?
+        if let earlierCostUSD = estimatedCostUSD, let turnCostUSD = turnUsage.estimatedCostUSD {
+            summedEstimatedCostUSD = earlierCostUSD + turnCostUSD
+        } else {
+            summedEstimatedCostUSD = estimatedCostUSD ?? turnUsage.estimatedCostUSD
+        }
+        return JobUsage(
+            inputTokens: inputTokens + turnUsage.inputTokens,
+            outputTokens: outputTokens + turnUsage.outputTokens,
+            cachedInputTokens: cachedInputTokens + turnUsage.cachedInputTokens,
+            estimatedCostUSD: summedEstimatedCostUSD
+        )
     }
 }
 
@@ -207,7 +219,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public let title: String
     // The full instructions the chat agent wrote; the card shows all of it.
     public let brief: String
-    public let agentKind: JobAgentKind
+    public let agentKind: AgentKind
     // The model value passed to the CLI.
     public let modelIdentifier: String
     // The autonomy setting when the job was created. Every turn of the job uses it, so a
@@ -294,7 +306,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         id: JobID,
         title: String,
         brief: String,
-        agentKind: JobAgentKind,
+        agentKind: AgentKind,
         modelIdentifier: String,
         autonomyLevel: JobAutonomyLevel,
         createdAt: Date,
@@ -374,7 +386,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
     // Sets the follow-up the next turn sends. A turn restored from `unansweredTurn` is
     // kept ahead of it, so neither message is lost. A restored brief needs no merging:
     // it was never answered, so the job has no session yet, and a follow-up in a new
-    // session carries the brief anyway (`ClaudeJobLaunchArguments.turnText`). A Resume's
+    // session carries the brief anyway (`JobTurn.text`). A Resume's
     // carry-on turn is replaced: the user's message says what to do next. Only a queued
     // job takes a follow-up (after `resumeRequested`, which restores the turn). Brings a
     // dismissed card back: a follow-up can come from the chat agent alone, so its card
@@ -449,7 +461,7 @@ extension JobRecord {
         id = try container.decode(JobID.self, forKey: .id)
         title = try container.decode(String.self, forKey: .title)
         brief = try container.decode(String.self, forKey: .brief)
-        agentKind = try container.decode(JobAgentKind.self, forKey: .agentKind)
+        agentKind = try container.decode(AgentKind.self, forKey: .agentKind)
         modelIdentifier = try container.decode(String.self, forKey: .modelIdentifier)
         // Added with the autonomy setting. Records from before it ran every job asking.
         autonomyLevel = try container.decodeIfPresent(JobAutonomyLevel.self, forKey: .autonomyLevel) ?? .askEachTime
