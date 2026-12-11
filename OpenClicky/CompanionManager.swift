@@ -212,7 +212,7 @@ final class CompanionManager: ObservableObject {
         jobsModel.runRoutineNow(routineID, modelIdentifier: modelIdentifierForNewJobs)
     }
     /// Plays a sound and says a line when a job starts, finishes, fails,
-    /// waits for approval or is cancelled, holding back while the user or a chat
+    /// waits for approval or is cancelled, or a meeting starts soon, holding back while the user or a chat
     /// answer has the floor (`isChatOrPressBusyForJobAnnouncements`).
     private(set) lazy var jobAnnouncer = JobAnnouncer(
         answerSpeechRouter: answerSpeechRouter,
@@ -268,6 +268,7 @@ final class CompanionManager: ObservableObject {
     private var speechSynthesizerSpeakingCancellable: AnyCancellable?
     private var silentAnswerCancellable: AnyCancellable?
     private var jobAnnouncementFeedCancellable: AnyCancellable?
+    private var meetingAnnouncementFeedCancellable: AnyCancellable?
     private var screenParametersCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
     private var pendingKeyboardShortcutStartTask: Task<Void, Never>?
@@ -415,6 +416,10 @@ final class CompanionManager: ObservableObject {
                 self?.clearConversationTranscript(startingConversationWith: newAgentKind)
             }
         jobAnnouncementFeedCancellable = jobsModel.jobAnnouncementFeed
+            .sink { [weak self] jobAnnouncementFeedEvent in
+                self?.jobAnnouncer.apply(jobAnnouncementFeedEvent)
+            }
+        meetingAnnouncementFeedCancellable = meetingHeadsUpScheduler.jobAnnouncementFeed
             .sink { [weak self] jobAnnouncementFeedEvent in
                 self?.jobAnnouncer.apply(jobAnnouncementFeedEvent)
             }
@@ -670,6 +675,7 @@ final class CompanionManager: ObservableObject {
         speechSynthesizerSpeakingCancellable?.cancel()
         silentAnswerCancellable?.cancel()
         jobAnnouncementFeedCancellable?.cancel()
+        meetingAnnouncementFeedCancellable?.cancel()
         screenParametersCancellable?.cancel()
         accessibilityCheckTimer?.invalidate()
         accessibilityCheckTimer = nil

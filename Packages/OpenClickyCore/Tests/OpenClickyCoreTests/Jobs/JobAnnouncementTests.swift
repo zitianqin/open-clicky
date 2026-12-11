@@ -103,7 +103,7 @@ struct JobAnnouncementTests {
     // The user cancelled, so only the close sound plays.
     @Test func aCancelGetsNoSpokenLine() throws {
         let cancelledWhileQueued = try announcements(for: [.cancelRequested])
-        #expect(cancelledWhileQueued == [JobAnnouncement(kind: .stoppedByUser, subject: cancelledWhileQueued[0]!.subject, spokenLine: nil, isAboutRoutine: false)])
+        #expect(cancelledWhileQueued == [JobAnnouncement(kind: .stoppedByUser, subject: cancelledWhileQueued[0]!.subject, spokenLine: nil, isHeldWhileUserIsAway: false)])
 
         let cancelledWhileRunning = try announcements(for: [.slotGranted, .sessionStarted, .cancelRequested, .forceStopRequested, .turnFinished(.cancelled)])
         #expect(cancelledWhileRunning[2] == nil)
@@ -182,9 +182,9 @@ struct JobAnnouncementQueueTests {
         var announcementQueue = JobAnnouncementQueue()
         announcementQueue.add(announcement(.started, for: firstJobID))
         announcementQueue.add(announcement(.started, for: secondJobID))
-        #expect(announcementQueue.takeNext() == announcement(.started, for: firstJobID))
-        #expect(announcementQueue.takeNext() == announcement(.started, for: secondJobID))
-        #expect(announcementQueue.takeNext() == nil)
+        #expect(announcementQueue.takeNext(at: .now) == announcement(.started, for: firstJobID))
+        #expect(announcementQueue.takeNext(at: .now) == announcement(.started, for: secondJobID))
+        #expect(announcementQueue.takeNext(at: .now) == nil)
         #expect(announcementQueue.isEmpty)
     }
 
@@ -217,14 +217,14 @@ struct JobAnnouncementQueueTests {
         var announcementQueue = JobAnnouncementQueue()
         announcementQueue.add(announcement(.awaitingApproval, for: firstJobID))
         announcementQueue.add(announcement(.started, for: secondJobID))
-        #expect(announcementQueue.takeNext() == announcement(.awaitingApproval, for: firstJobID))
+        #expect(announcementQueue.takeNext(at: .now) == announcement(.awaitingApproval, for: firstJobID))
         announcementQueue.putBackAnnouncementBeingPlayed()
         #expect(announcementQueue.announcementBeingPlayed == nil)
         #expect(announcementQueue.waitingAnnouncements == [announcement(.awaitingApproval, for: firstJobID), announcement(.started, for: secondJobID)])
 
         // A newer announcement for the job, waiting or arriving while its sound plays,
         // makes it stale.
-        #expect(announcementQueue.takeNext() == announcement(.awaitingApproval, for: firstJobID))
+        #expect(announcementQueue.takeNext(at: .now) == announcement(.awaitingApproval, for: firstJobID))
         announcementQueue.add(announcement(.done, for: firstJobID))
         announcementQueue.putBackAnnouncementBeingPlayed()
         #expect(announcementQueue.waitingAnnouncements == [announcement(.started, for: secondJobID), announcement(.done, for: firstJobID)])
@@ -232,12 +232,12 @@ struct JobAnnouncementQueueTests {
         // An unsaid ending survives the next turn starting, and goes first.
         var endingQueue = JobAnnouncementQueue()
         endingQueue.add(announcement(.failed, for: secondJobID))
-        #expect(endingQueue.takeNext() == announcement(.failed, for: secondJobID))
+        #expect(endingQueue.takeNext(at: .now) == announcement(.failed, for: secondJobID))
         endingQueue.add(announcement(.started, for: secondJobID))
         endingQueue.putBackAnnouncementBeingPlayed()
-        #expect(endingQueue.takeNext() == announcement(.failed, for: secondJobID))
-        #expect(endingQueue.finishPlaying() == announcement(.failed, for: secondJobID))
-        #expect(endingQueue.finishPlaying() == nil)
+        #expect(endingQueue.takeNext(at: .now) == announcement(.failed, for: secondJobID))
+        #expect(endingQueue.finishPlaying(at: .now) == announcement(.failed, for: secondJobID))
+        #expect(endingQueue.finishPlaying(at: .now) == nil)
     }
 
     // The user answered the approval while its sound played: no "waiting for you" line.
@@ -248,15 +248,15 @@ struct JobAnnouncementQueueTests {
 
         var announcementQueue = JobAnnouncementQueue()
         announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.awaitingApproval, for: firstJobID)))
-        #expect(announcementQueue.takeNext() == announcement(.awaitingApproval, for: firstJobID))
+        #expect(announcementQueue.takeNext(at: .now) == announcement(.awaitingApproval, for: firstJobID))
         try firstJobRecord.applyLifecycleEvent(.approvalAnswered(requestID: "first"), at: firstJobRecord.createdAt)
         announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: nil))
-        #expect(announcementQueue.finishPlaying() == nil)
+        #expect(announcementQueue.finishPlaying(at: .now) == nil)
 
         // Withdrawn while a press had cut its sound short: it doesn't come back.
         try firstJobRecord.applyLifecycleEvent(.approvalRequested(approvalRequest), at: firstJobRecord.createdAt)
         announcementQueue.apply(.jobRecordChanged(firstJobRecord, newAnnouncement: announcement(.awaitingApproval, for: firstJobID)))
-        #expect(announcementQueue.takeNext() == announcement(.awaitingApproval, for: firstJobID))
+        #expect(announcementQueue.takeNext(at: .now) == announcement(.awaitingApproval, for: firstJobID))
         announcementQueue.apply(.jobRecordRemoved(firstJobID))
         announcementQueue.putBackAnnouncementBeingPlayed()
         #expect(announcementQueue.isEmpty)

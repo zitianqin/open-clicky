@@ -12,14 +12,20 @@ import SwiftUI
 
 /// Hosted by `ShelfView` above the job cards, in the job cards' style.
 ///
-/// `areDetailsHidden` is read on every render (`ShelfState`): while another
-/// app uses the microphone and windows show in screen recordings, the user
-/// may be sharing their screen, and the titles and locations are someone
-/// else's text, so the card shows only the line without details. The card
-/// changes back as soon as the call ends, with nothing said again.
+/// Both flags are read on every render (`ShelfState`); the titles and
+/// locations are someone else's text, so during a call:
+/// - `areDetailsHiddenOnScreen` (another app may hear and windows show in
+///   screen recordings: the user may be sharing their screen): the card shows
+///   only the line without details;
+/// - `areDetailsHiddenFromVoiceOver` (another app may hear, whatever windows
+///   show: VoiceOver's voice reaches the call's microphone): VoiceOver gets
+///   only the line without details, and the title and location rows are
+///   hidden from it.
+/// The card changes back as soon as the call ends, with nothing said again.
 struct MeetingHeadsUpCardView: View {
     let group: MeetingHeadsUpGroup
-    let areDetailsHidden: Bool
+    let areDetailsHiddenOnScreen: Bool
+    let areDetailsHiddenFromVoiceOver: Bool
     let dismiss: () -> Void
 
     var body: some View {
@@ -28,7 +34,7 @@ struct MeetingHeadsUpCardView: View {
         let card = MeetingHeadsUpText.card(for: group, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
         let lineWithoutDetails = MeetingHeadsUpText.lineWithoutDetails(for: group, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
         VStack(alignment: .leading, spacing: 8) {
-            if areDetailsHidden {
+            if areDetailsHiddenOnScreen {
                 Text(lineWithoutDetails)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(DS.Colors.textPrimary)
@@ -37,6 +43,7 @@ struct MeetingHeadsUpCardView: View {
             } else {
                 ForEach(Array(card.meetings.enumerated()), id: \.offset) { _, cardMeeting in
                     meetingRow(cardMeeting)
+                        .accessibilityHidden(areDetailsHiddenFromVoiceOver)
                 }
                 if let moreMeetingsText = card.moreMeetingsText {
                     Text(moreMeetingsText)
@@ -57,8 +64,9 @@ struct MeetingHeadsUpCardView: View {
         }
         .shelfCardChrome()
         .accessibilityElement(children: .contain)
-        // Labelled by its title, or by the line without details while they're hidden.
-        .accessibilityLabel(areDetailsHidden ? lineWithoutDetails : card.meetings[0].title)
+        // Labelled by its title, or by the line without details while they're
+        // hidden from VoiceOver.
+        .accessibilityLabel(areDetailsHiddenFromVoiceOver ? lineWithoutDetails : card.meetings[0].title)
         // Escape on a focused card dismisses it.
         .onExitCommand(perform: dismiss)
     }

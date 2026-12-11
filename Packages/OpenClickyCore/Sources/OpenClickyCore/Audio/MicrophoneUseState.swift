@@ -48,6 +48,16 @@ public struct MicrophoneUseState: Equatable, Sendable {
         !otherProcessesUsingMicrophone.isEmpty
     }
 
+    /// Whether another app may hear what OpenClicky says or shows: another
+    /// process is using the microphone, or the monitor can't tell
+    /// (`isMonitoringFailing`; it then reports nobody, so this fails
+    /// closed). The one rule for hiding someone else's text, such as a
+    /// meeting's title, from a call; whether to speak at all fails open
+    /// instead and reads `isAnotherProcessUsingMicrophone`.
+    public func mayAnotherAppHear(isMonitoringFailing: Bool) -> Bool {
+        isAnotherProcessUsingMicrophone || isMonitoringFailing
+    }
+
     private init(otherProcessesUsingMicrophone: [MicrophoneUsingProcess]) {
         self.otherProcessesUsingMicrophone = otherProcessesUsingMicrophone
     }

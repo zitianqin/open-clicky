@@ -1,8 +1,10 @@
 import Foundation
 
-// What OpenClicky tells the user when a background job moves on by itself, or a routine
-// pauses itself after failed runs: a short sound, then one spoken line. Decided here from the record before and after a change,
-// so the rules are tested without audio; the app's `JobAnnouncer` plays them.
+// What OpenClicky tells the user when a background job moves on by itself, a routine
+// pauses itself after failed runs, or a meeting is about to start: a short sound, then one
+// spoken line. Decided here from the record before and after a change (or the meeting
+// group a heads-up is for), so the rules are tested without audio; the app's
+// `JobAnnouncer` plays them.
 //
 // Only live changes announce. The records loaded at launch and launch recovery's own
 // changes (a job that was working marked interrupted, one being cancelled marked
@@ -26,12 +28,18 @@ public struct JobAnnouncement: Hashable, Sendable {
         // (`RoutineRunPlanner.maximumConsecutiveFailedRunsBeforePausing`): it won't run
         // again until the user turns it back on, which they can't know otherwise.
         case routinePausedAfterFailures
+        // A meeting heads-up (`MeetingHeadsUpScheduler`): the user's meetings of one start
+        // minute begin soon. Gated by its own setting, not the jobs' ones.
+        case meetingStartingSoon
     }
 
-    // What an announcement is about: one job, or one routine (a pause).
+    // What an announcement is about: one job, one routine (a pause), or the meeting
+    // occurrences a heads-up names (never empty). A heads-up stays true only while every
+    // one of them still has a card and hasn't started.
     public enum Subject: Hashable, Sendable {
         case job(JobID)
         case routine(RoutineID)
+        case upcomingMeetings(Set<UpcomingMeetingOccurrence>)
 
         // Short, for the log.
         public var logDescription: String {
@@ -40,6 +48,9 @@ public struct JobAnnouncement: Hashable, Sendable {
                 return "Job \(jobID.shortID.rawValue)"
             case .routine(let routineID):
                 return "Routine \(routineID.shortID.rawValue)"
+            case .upcomingMeetings:
+                // No time: the log is public, and a meeting's time is the user's.
+                return "Meeting heads-up"
             }
         }
     }
@@ -48,22 +59,65 @@ public struct JobAnnouncement: Hashable, Sendable {
     public let subject: Subject
     // Nil when the kind has no line (`started`, `stoppedByUser`): the user caused it.
     public let spokenLine: String?
-    // About a routine or one of its runs: news the schedule made, not the user, which
-    // waits while nobody is there (`JobAnnouncementQueue.takeNext`). A job the user
-    // asked for is never held that way: a display asleep after two idle minutes mustn't
-    // silence "waiting for you" for work they just started.
-    public let isAboutRoutine: Bool
+    // A meeting heads-up's line with no title or location; nil for every other kind.
+    // Read through `lineWhileAnotherAppMayHear`, which never falls back to `spokenLine`.
+    public let lineWithoutDetails: String?
+    // News nobody asked for just now (a routine or one of its runs: the schedule made it;
+    // a meeting heads-up: the calendar did), which waits while nobody is there
+    // (`JobAnnouncementQueue.takeNext`). A job the user asked for is never held that way:
+    // a display asleep after two idle minutes mustn't silence "waiting for you" for work
+    // they just started.
+    public let isHeldWhileUserIsAway: Bool
 
-    public init(kind: Kind, subject: Subject, spokenLine: String?, isAboutRoutine: Bool) {
+    public init(kind: Kind, subject: Subject, spokenLine: String?, lineWithoutDetails: String? = nil, isHeldWhileUserIsAway: Bool) {
         self.kind = kind
         self.subject = subject
         self.spokenLine = spokenLine
-        self.isAboutRoutine = isAboutRoutine
+        self.lineWithoutDetails = lineWithoutDetails
+        self.isHeldWhileUserIsAway = isHeldWhileUserIsAway
     }
 
     // A job announcement; `isRoutineRun` when the job is a routine's run.
     public init(kind: Kind, jobID: JobID, spokenLine: String?, isRoutineRun: Bool = false) {
-        self.init(kind: kind, subject: .job(jobID), spokenLine: spokenLine, isAboutRoutine: isRoutineRun)
+        self.init(kind: kind, subject: .job(jobID), spokenLine: spokenLine, isHeldWhileUserIsAway: isRoutineRun)
+    }
+
+    // Said in place of a meeting heads-up's line without details if that is ever missing
+    // or empty: generic, so the titled line is never the fallback.
+    static let meetingLineWhenDetailsAreMissing = "A meeting starts soon."
+
+    // What may be said, shown or given to VoiceOver while another app may hear it (a
+    // call; `MicrophoneUseState.mayAnotherAppHear`). A meeting heads-up's title and
+    // location are someone else's text, so it is the line without details, or the fixed
+    // generic line if that is missing or empty: never `spokenLine`. Anything else is its
+    // `spokenLine`.
+    public var lineWhileAnotherAppMayHear: String? {
+        guard case .upcomingMeetings = subject else { return spokenLine }
+        guard let lineWithoutDetails, !lineWithoutDetails.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return Self.meetingLineWhenDetailsAreMissing
+        }
+        return lineWithoutDetails
+    }
+
+    // When the earliest meeting a heads-up names starts: from then on the heads-up is no
+    // longer news. Nil for anything but a meeting heads-up.
+    public var meetingStartDate: Date? {
+        guard case .upcomingMeetings(let namedOccurrences) = subject else { return nil }
+        return namedOccurrences.map(\.startDate).min()
+    }
+
+    // The heads-up for a group the meeting scheduler just announced (it holds only the
+    // meetings not announced before): S1's spoken line, and its line without the title or
+    // location for while another app may hear. Pass `Calendar.autoupdatingCurrent` and
+    // `Locale.autoupdatingCurrent`, as for the card.
+    public static func forMeetingHeadsUp(_ group: MeetingHeadsUpGroup, calendar: Calendar, locale: Locale) -> JobAnnouncement {
+        JobAnnouncement(
+            kind: .meetingStartingSoon,
+            subject: .upcomingMeetings(Set(group.meetings.map(\.occurrence))),
+            spokenLine: MeetingHeadsUpText.spokenLine(for: group, calendar: calendar, locale: locale),
+            lineWithoutDetails: MeetingHeadsUpText.lineWithoutDetails(for: group, calendar: calendar, locale: locale),
+            isHeldWhileUserIsAway: true
+        )
     }
 
     // Whether this announcement reports how a turn ended. An ending stays true until the
@@ -72,7 +126,7 @@ public struct JobAnnouncement: Hashable, Sendable {
         switch kind {
         case .done, .failed, .stoppedByUser:
             return true
-        case .started, .awaitingApproval, .routinePausedAfterFailures:
+        case .started, .awaitingApproval, .routinePausedAfterFailures, .meetingStartingSoon:
             return false
         }
     }
@@ -152,7 +206,7 @@ public struct JobAnnouncement: Hashable, Sendable {
             kind: .routinePausedAfterFailures,
             subject: .routine(changedRoutineRecord.id),
             spokenLine: "\(spokenTitle.atSentenceStart) is paused after \(failedRunCount) failed runs.",
-            isAboutRoutine: true
+            isHeldWhileUserIsAway: true
         )
     }
 
@@ -216,6 +270,20 @@ public enum JobAnnouncementFeedEvent: Hashable, Sendable {
     // `newAnnouncement` is `JobAnnouncement.forRoutineTransition` for this change.
     case routineChanged(RoutineRecord, newAnnouncement: JobAnnouncement?)
     case routineRemoved(RoutineID)
+    // Every meeting occurrence on a card the shelf shows now, after every change: a
+    // heads-up naming one that went (its card dismissed, it started, was cancelled or
+    // declined, calendar access lost, the switch turned off) is withdrawn, even when the
+    // card stays for the other meetings of its minute.
+    case meetingCardsChanged(shownOccurrences: Set<UpcomingMeetingOccurrence>)
+    // `JobAnnouncement.forMeetingHeadsUp` for a group the scheduler just announced. Kept
+    // only while every meeting it names is shown, so one dismissed before this arrives
+    // says nothing.
+    case meetingHeadsUpGiven(JobAnnouncement)
+
+    // `meetingCardsChanged` for the cards the scheduler shows now.
+    public static func forShownMeetingCards(_ shownCards: [MeetingHeadsUpGroup]) -> JobAnnouncementFeedEvent {
+        .meetingCardsChanged(shownOccurrences: Set(shownCards.flatMap { shownCard in shownCard.meetings.map(\.occurrence) }))
+    }
 }
 
 // The announcements waiting to be played, oldest first. The app plays one at a time and
@@ -232,7 +300,11 @@ public enum JobAnnouncementFeedEvent: Hashable, Sendable {
 //   waits behind it, so the user hears how the earlier turn went first.
 // `apply` also withdraws a waiting `awaitingApproval` announcement once the job no longer needs the user,
 // a waiting routine pause once the routine is no longer paused after failures (the
-// user turned it back on), and everything waiting for a removed job or routine.
+// user turned it back on), everything waiting for a removed job or routine, and a meeting
+// heads-up once any meeting it names is no longer on a card. `takeNext` and
+// `finishPlaying` also drop a meeting heads-up whose meeting has started, since the
+// cards may only catch up later (after a sleep, at the wake's fetch). Two heads-ups for
+// the same minute name different meetings, so neither makes the other stale.
 //
 // The same rules cover the announcement being played: taken off the queue, its sound
 // playing, its line not said yet. A change that makes it untrue (the user answers the
@@ -243,6 +315,8 @@ public struct JobAnnouncementQueue: Sendable {
     // Taken by `takeNext` until `finishPlaying` or `putBackAnnouncementBeingPlayed`;
     // nil once a change withdrew it.
     public private(set) var announcementBeingPlayed: JobAnnouncement?
+    // The meetings on cards shown, as the last `meetingCardsChanged` said.
+    private var shownMeetingOccurrences: Set<UpcomingMeetingOccurrence> = []
 
     public init() {}
 
@@ -286,34 +360,53 @@ public struct JobAnnouncementQueue: Sendable {
             }
         case .routineRemoved(let removedRoutineID):
             withdrawEverything(about: .routine(removedRoutineID))
+        case .meetingCardsChanged(let shownOccurrences):
+            shownMeetingOccurrences = shownOccurrences
+            withdrawAnnouncements { !Self.isStillShown($0, shownMeetingOccurrences: shownOccurrences) }
+        case .meetingHeadsUpGiven(let meetingAnnouncement):
+            guard case .upcomingMeetings = meetingAnnouncement.subject, Self.isStillShown(meetingAnnouncement, shownMeetingOccurrences: shownMeetingOccurrences) else { return }
+            add(meetingAnnouncement)
         }
     }
 
     private mutating func withdraw(_ withdrawnKind: JobAnnouncement.Kind, about subject: JobAnnouncement.Subject) {
-        waitingAnnouncements.removeAll { waitingAnnouncement in
-            waitingAnnouncement.subject == subject && waitingAnnouncement.kind == withdrawnKind
-        }
-        if announcementBeingPlayed?.subject == subject, announcementBeingPlayed?.kind == withdrawnKind {
-            announcementBeingPlayed = nil
-        }
+        withdrawAnnouncements { $0.subject == subject && $0.kind == withdrawnKind }
     }
 
     private mutating func withdrawEverything(about subject: JobAnnouncement.Subject) {
-        waitingAnnouncements.removeAll { waitingAnnouncement in
-            waitingAnnouncement.subject == subject
-        }
-        if announcementBeingPlayed?.subject == subject {
-            announcementBeingPlayed = nil
+        withdrawAnnouncements { $0.subject == subject }
+    }
+
+    // False for a meeting heads-up naming a meeting no longer on a shown card; true for
+    // anything else.
+    private static func isStillShown(_ announcement: JobAnnouncement, shownMeetingOccurrences: Set<UpcomingMeetingOccurrence>) -> Bool {
+        guard case .upcomingMeetings(let namedOccurrences) = announcement.subject else { return true }
+        return namedOccurrences.isSubset(of: shownMeetingOccurrences)
+    }
+
+    // A meeting heads-up whose earliest meeting has started by `now`.
+    private static func hasMeetingStarted(_ announcement: JobAnnouncement, at now: Date) -> Bool {
+        guard let meetingStartDate = announcement.meetingStartDate else { return false }
+        return meetingStartDate <= now
+    }
+
+    // Every waiting announcement `isWithdrawn` picks, and the one being played if it does.
+    private mutating func withdrawAnnouncements(where isWithdrawn: (JobAnnouncement) -> Bool) {
+        waitingAnnouncements.removeAll(where: isWithdrawn)
+        if let announcementBeingPlayed, isWithdrawn(announcementBeingPlayed) {
+            self.announcementBeingPlayed = nil
         }
     }
 
     // The oldest waiting announcement, taken off the queue to be played; it is the
     // announcement being played until `finishPlaying` or `putBackAnnouncementBeingPlayed`.
-    // With `isHoldingRoutineAnnouncements` (the displays sleep or the session is
-    // inactive) routine announcements are passed over, keeping their places, so the
-    // user's own jobs still play and the routines' wait for someone to be there.
-    public mutating func takeNext(isHoldingRoutineAnnouncements: Bool = false) -> JobAnnouncement? {
-        guard let nextIndex = waitingAnnouncements.firstIndex(where: { !isHoldingRoutineAnnouncements || !$0.isAboutRoutine }) else {
+    // Meeting heads-ups whose meeting has started by `now` are dropped first.
+    // With `isUserAway` (the displays sleep or the session is inactive) announcements
+    // `isHeldWhileUserIsAway` (routines, meetings) are passed over, keeping their places,
+    // so the user's own jobs still play and the rest wait for someone to be there.
+    public mutating func takeNext(at now: Date, isUserAway: Bool = false) -> JobAnnouncement? {
+        waitingAnnouncements.removeAll { Self.hasMeetingStarted($0, at: now) }
+        guard let nextIndex = waitingAnnouncements.firstIndex(where: { !isUserAway || !$0.isHeldWhileUserIsAway }) else {
             return nil
         }
         let nextAnnouncement = waitingAnnouncements.remove(at: nextIndex)
@@ -322,9 +415,10 @@ public struct JobAnnouncementQueue: Sendable {
     }
 
     // Its sound is over (or there was none): the announcement whose line to say now, or
-    // nil if a change withdrew it meanwhile.
-    public mutating func finishPlaying() -> JobAnnouncement? {
+    // nil if a change withdrew it meanwhile or its meeting has started by `now`.
+    public mutating func finishPlaying(at now: Date) -> JobAnnouncement? {
         defer { announcementBeingPlayed = nil }
+        guard let announcementBeingPlayed, !Self.hasMeetingStarted(announcementBeingPlayed, at: now) else { return nil }
         return announcementBeingPlayed
     }
 

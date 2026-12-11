@@ -70,13 +70,28 @@ final class MicrophoneUseMonitor: ObservableObject {
     }
 
     /// Whether `monitoringFailureExplanation` is set, now and as it changes:
-    /// what must fail closed (meeting cards' details) can't trust
+    /// what must fail closed (`mayAnotherAppHearPublisher`) can't trust
     /// `microphoneUseState` while it is.
-    var isMonitoringFailingPublisher: AnyPublisher<Bool, Never> {
+    private var isMonitoringFailingPublisher: AnyPublisher<Bool, Never> {
         $processListReadFailureExplanation
             .combineLatest($listenerFailureExplanation)
             .map { processListReadFailureExplanation, listenerFailureExplanation in
                 processListReadFailureExplanation != nil || listenerFailureExplanation != nil
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
+    /// Whether another app may hear what OpenClicky says or shows
+    /// (`MicrophoneUseState.mayAnotherAppHear`: using the microphone, or
+    /// this monitor failing), now and as it changes. The one source for
+    /// hiding someone else's text from a call: the meeting heads-up's spoken
+    /// line, its caption and VoiceOver, and the shelf card's details.
+    var mayAnotherAppHearPublisher: AnyPublisher<Bool, Never> {
+        $microphoneUseState
+            .combineLatest(isMonitoringFailingPublisher)
+            .map { microphoneUseState, isMonitoringFailing in
+                microphoneUseState.mayAnotherAppHear(isMonitoringFailing: isMonitoringFailing)
             }
             .removeDuplicates()
             .eraseToAnyPublisher()
