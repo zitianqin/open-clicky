@@ -814,3 +814,12 @@ stand-in host. Only OpenClicky's own manifest was added to a `NativeMessagingHos
   the broker binds and listens under a temporary name and renames the socket into place. A vnode watch on the
   folder (`NOTE_WRITE`) fired for both the bind and the rename. The watch must also be set before checking for a
   folder that may be created at the same moment (a parent watched while the child is made is otherwise missed).
+- **Code signatures of the browsers (measured, `codesign -dv`):** Brave 159 is `com.brave.Browser`, team
+  `KL8N8XSYF4`, Developer ID; these are `BrowserFamily`'s values. Chrome for Testing 148 is signed **ad hoc**
+  (identifier "Google Chrome for Testing", no team), so the bridge's launch check (`BrowserLaunchCheck`: an
+  Apple-anchored signature with a supported browser's identifier and team) refuses it as a parent: the bridge
+  can't be exercised from Chrome for Testing, only from a release browser. Chrome and Edge weren't installed, so
+  their identifiers and teams are the widely reported ones, not measured (follow-up: confirm in the M7 QA).
+- **A browser's process tree as the bridge's parent: NOT MEASURED.** The check takes the bridge's parent pid and
+  accepts the browser's app or any of its helpers (an identifier that extends the app's); which process actually
+  starts the host wasn't seen (part of A2).
