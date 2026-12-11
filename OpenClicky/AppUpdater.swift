@@ -46,23 +46,22 @@ final class AppUpdater: ObservableObject {
 
     private static let automaticChecksDefaultsKey = "SUEnableAutomaticChecks"
     private let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "AppUpdater")
+    /// Whether the updater is not running, starting or listening, so it is
+    /// never opened twice (two updaters would install over each other) and a
+    /// check asked for while it starts is sent once it listens.
+    private var updaterLaunchTracker = UpdaterLaunchTracker()
     private var updaterApplication: NSRunningApplication?
-    /// True from asking LaunchServices to open the updater until it answers,
-    /// so a click meanwhile can't open a second one (two updaters would
-    /// install over each other).
-    private var isUpdaterLaunchPending = false
-    /// A check asked for while the launch was pending, sent once it's running.
-    private var isCheckWaitingForUpdaterLaunch = false
-    private var waitingUpdateObservers: [NSObjectProtocol] = []
+    private var updaterTerminationObservation: NSKeyValueObservation?
+    private var distributedNotificationObservers: [NSObjectProtocol] = []
 
     init() {
         automaticallyChecksForUpdates = Self.savedAutomaticallyChecksForUpdates()
         guard Self.canUpdateThisBuild else { return }
-        observeWaitingUpdate()
+        observeUpdater()
         // Only scheduled checks need the updater running from launch; a
         // manual check or turning the switch on opens it later.
         if automaticallyChecksForUpdates {
-            launchUpdater(checkingForUpdatesAtLaunch: false)
+            perform(updaterLaunchTracker.updaterNeeded())
         }
     }
 
@@ -70,8 +69,8 @@ final class AppUpdater: ObservableObject {
         guard Self.canUpdateThisBuild else { return }
         UserDefaults.standard.set(automaticallyChecksForUpdates, forKey: Self.automaticChecksDefaultsKey)
         self.automaticallyChecksForUpdates = automaticallyChecksForUpdates
-        if automaticallyChecksForUpdates && !isUpdaterRunningOrLaunching {
-            launchUpdater(checkingForUpdatesAtLaunch: false)
+        if automaticallyChecksForUpdates {
+            perform(updaterLaunchTracker.updaterNeeded())
         }
     }
 
@@ -83,27 +82,26 @@ final class AppUpdater: ObservableObject {
     func checkForUpdates() {
         guard Self.canUpdateThisBuild else { return }
         NSApp.activate()
-        if isUpdaterLaunchPending {
-            isCheckWaitingForUpdaterLaunch = true
-            return
-        }
-        guard let updaterApplication, !updaterApplication.isTerminated else {
-            launchUpdater(checkingForUpdatesAtLaunch: true)
-            return
-        }
-        NSApp.yieldActivation(to: updaterApplication)
-        DistributedNotificationCenter.default().postNotificationName(
-            UpdaterMessage.checkForUpdatesNotification,
-            object: nil,
-            userInfo: nil,
-            deliverImmediately: true
-        )
+        perform(updaterLaunchTracker.checkRequested())
     }
 
-    private var isUpdaterRunningOrLaunching: Bool {
-        if isUpdaterLaunchPending { return true }
-        guard let updaterApplication else { return false }
-        return !updaterApplication.isTerminated
+    private func perform(_ action: UpdaterLaunchTracker.Action) {
+        switch action {
+        case .nothing:
+            break
+        case .launch(let checkingForUpdates):
+            launchUpdater(checkingForUpdatesAtLaunch: checkingForUpdates)
+        case .postCheck:
+            if let updaterApplication {
+                NSApp.yieldActivation(to: updaterApplication)
+            }
+            DistributedNotificationCenter.default().postNotificationName(
+                UpdaterMessage.checkForUpdatesNotification,
+                object: nil,
+                userInfo: nil,
+                deliverImmediately: true
+            )
+        }
     }
 
     /// Starts the updater through LaunchServices, never as a child process:
@@ -111,7 +109,6 @@ final class AppUpdater: ObservableObject {
     /// (measured: an app opened with NSWorkspace is its own responsible
     /// process, a spawned child is its parent's).
     private func launchUpdater(checkingForUpdatesAtLaunch: Bool) {
-        isUpdaterLaunchPending = true
         let updaterURL = Bundle.main.bundleURL
             .appending(path: UpdaterMessage.updaterPathInApp, directoryHint: .isDirectory)
         let configuration = NSWorkspace.OpenConfiguration()
@@ -134,22 +131,44 @@ final class AppUpdater: ObservableObject {
     }
 
     private func updaterDidLaunch(_ updaterApplication: NSRunningApplication?, errorDescription: String?) {
-        isUpdaterLaunchPending = false
-        if let errorDescription {
-            isCheckWaitingForUpdaterLaunch = false
-            logger.error("Couldn't start the updater: \(errorDescription, privacy: .public)")
+        guard let updaterApplication, errorDescription == nil else {
+            logger.error("Couldn't start the updater: \(errorDescription ?? "no application", privacy: .public)")
+            updaterLaunchTracker.updaterGone()
             return
         }
         self.updaterApplication = updaterApplication
-        if isCheckWaitingForUpdaterLaunch {
-            isCheckWaitingForUpdaterLaunch = false
-            checkForUpdates()
+        // It quits with OpenClicky, but also by itself (another copy running,
+        // Sparkle failing to start); then the next need opens it again.
+        updaterTerminationObservation = updaterApplication.observe(\.isTerminated, options: [.initial, .new]) { [weak self] observedApplication, _ in
+            guard observedApplication.isTerminated else { return }
+            let appUpdater = self
+            Task { @MainActor in
+                appUpdater?.updaterDidTerminate(observedApplication)
+            }
         }
     }
 
-    private func observeWaitingUpdate() {
+    private func updaterDidTerminate(_ terminatedApplication: NSRunningApplication) {
+        guard updaterApplication == terminatedApplication else { return }
+        updaterApplication = nil
+        updaterLaunchTracker.updaterGone()
+    }
+
+        private func observeUpdater() {
         let distributedNotificationCenter = DistributedNotificationCenter.default()
-        waitingUpdateObservers.append(distributedNotificationCenter.addObserver(
+        distributedNotificationObservers.append(distributedNotificationCenter.addObserver(
+            forName: UpdaterMessage.updaterReadyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            // Only this OpenClicky's updater: another copy of OpenClicky has its own.
+            guard UpdaterMessage.hostProcessIdentifier(fromReadyUserInfo: notification.userInfo) == getpid() else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.perform(self.updaterLaunchTracker.updaterReady())
+            }
+        })
+        distributedNotificationObservers.append(distributedNotificationCenter.addObserver(
             forName: UpdaterMessage.updateWaitingNotification,
             object: nil,
             queue: .main
@@ -161,7 +180,7 @@ final class AppUpdater: ObservableObject {
                 self?.waitingUpdateVersion = waitingUpdateVersion
             }
         })
-        waitingUpdateObservers.append(distributedNotificationCenter.addObserver(
+        distributedNotificationObservers.append(distributedNotificationCenter.addObserver(
             forName: UpdaterMessage.updateNoLongerWaitingNotification,
             object: nil,
             queue: .main

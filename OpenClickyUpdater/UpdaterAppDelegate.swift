@@ -26,8 +26,12 @@ final class UpdaterAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // OpenClicky opens a new instance each time; one is enough, and two
         // installers would undo each other's install.
+        // One still exiting doesn't count. (Whether another copy's host has
+        // exited isn't checked: its arguments aren't readable without
+        // sysctl(KERN_PROCARGS2), and it quits with its host anyway.)
         let isAnotherCopyRunning = NSWorkspace.shared.runningApplications.contains { runningApplication in
             runningApplication.processIdentifier != ProcessInfo.processInfo.processIdentifier
+                && !runningApplication.isTerminated
                 && runningApplication.bundleURL?.resolvingSymlinksInPath() == Bundle.main.bundleURL.resolvingSymlinksInPath()
         }
         if isAnotherCopyRunning {
@@ -89,6 +93,14 @@ final class UpdaterAppDelegate: NSObject, NSApplicationDelegate {
                 self?.updater?.checkForUpdates()
             }
         }
+
+        // Listening now, so OpenClicky can send a check it was holding.
+        DistributedNotificationCenter.default().postNotificationName(
+            UpdaterMessage.updaterReadyNotification,
+            object: nil,
+            userInfo: [UpdaterMessage.hostProcessIdentifierKey: NSNumber(value: hostProcessIdentifier)],
+            deliverImmediately: true
+        )
 
         if arguments.contains(UpdaterMessage.checkForUpdatesArgument) {
             updater.checkForUpdates()

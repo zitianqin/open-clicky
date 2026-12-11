@@ -491,7 +491,7 @@ built_public_key=$(plutil -extract SUPublicEDKey raw "$app_path/Contents/Info.pl
 # the zip before unpacking it.
 for sparkle_setting in SUEnableAutomaticChecks SURequireSignedFeed SUVerifyUpdateBeforeExtraction; do
   sparkle_setting_value=$(plutil -extract "$sparkle_setting" raw "$app_path/Contents/Info.plist" 2>/dev/null || true)
-  [[ "$sparkle_setting_value" == "true" || "$sparkle_setting_value" == "YES" ]] \
+  [[ "$sparkle_setting_value" == "true" ]] \
     || die "the built app's $sparkle_setting is '$sparkle_setting_value', expected on"
 done
 

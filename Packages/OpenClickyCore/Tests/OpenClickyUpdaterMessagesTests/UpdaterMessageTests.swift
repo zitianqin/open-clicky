@@ -19,3 +19,36 @@ struct UpdaterMessageTests {
         #expect(UpdaterMessage.waitingUpdateVersion(fromUserInfo: ["version": 81]) == nil)
     }
 }
+
+struct UpdaterLaunchTrackerTests {
+    // Regression: a check asked for while the updater was still starting was
+    // posted before it listened, and lost.
+    @Test func aCheckDuringTheLaunchWaitsForReady() {
+        var tracker = UpdaterLaunchTracker()
+        #expect(tracker.updaterNeeded() == .launch(checkingForUpdates: false))
+        #expect(tracker.checkRequested() == .nothing)
+        #expect(tracker.updaterReady() == .postCheck)
+        #expect(tracker.checkRequested() == .postCheck)
+    }
+
+    @Test func neverOpensASecondUpdater() {
+        var tracker = UpdaterLaunchTracker()
+        #expect(tracker.checkRequested() == .launch(checkingForUpdates: true))
+        #expect(tracker.updaterNeeded() == .nothing)
+        #expect(tracker.checkRequested() == .nothing)
+    }
+
+    @Test func aCheckThatOpenedTheUpdaterIsNotSentAgain() {
+        var tracker = UpdaterLaunchTracker()
+        _ = tracker.checkRequested()
+        #expect(tracker.updaterReady() == .nothing)
+    }
+
+    @Test func opensAgainAfterTheUpdaterIsGone() {
+        var tracker = UpdaterLaunchTracker()
+        _ = tracker.updaterNeeded()
+        _ = tracker.checkRequested()
+        tracker.updaterGone()
+        #expect(tracker.checkRequested() == .launch(checkingForUpdates: true))
+    }
+}

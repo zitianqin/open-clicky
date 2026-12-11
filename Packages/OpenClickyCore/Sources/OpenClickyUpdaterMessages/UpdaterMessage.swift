@@ -35,3 +35,72 @@ public enum UpdaterMessage {
         return version
     }
 }
+
+extension UpdaterMessage {
+    /// From the updater, once it listens for `checkForUpdatesNotification`,
+    /// with its host's pid under `hostProcessIdentifierKey`, so another
+    /// OpenClicky's updater is ignored. A check posted before this could reach
+    /// no one.
+    public static let updaterReadyNotification = Notification.Name("com.openclicky.updater.ready")
+    public static let hostProcessIdentifierKey = "hostProcessIdentifier"
+
+    /// The host pid a ready notification names, if any.
+    public static func hostProcessIdentifier(fromReadyUserInfo userInfo: [AnyHashable: Any]?) -> Int32? {
+        (userInfo?[hostProcessIdentifierKey] as? NSNumber)?.int32Value
+    }
+}
+
+/// OpenClicky's view of its updater, so a check is never lost and the updater
+/// is never opened twice. Events in, what to do out; OpenClicky carries it out.
+public struct UpdaterLaunchTracker: Equatable, Sendable {
+    public enum Stage: Equatable, Sendable {
+        case notRunning
+        /// Opened, but not yet listening; a check asked for meanwhile waits.
+        case launching(isCheckWaiting: Bool)
+        case ready
+    }
+
+    public enum Action: Equatable, Sendable {
+        case nothing
+        case launch(checkingForUpdates: Bool)
+        case postCheck
+    }
+
+    public private(set) var stage: Stage = .notRunning
+
+    public init() {}
+
+    /// Automatic checks need the updater running (at launch, or the switch
+    /// turned on).
+    public mutating func updaterNeeded() -> Action {
+        guard stage == .notRunning else { return .nothing }
+        stage = .launching(isCheckWaiting: false)
+        return .launch(checkingForUpdates: false)
+    }
+
+    /// The user asked to check now. Opening the updater for it passes
+    /// `--check-for-updates`, so that check needn't wait for ready.
+    public mutating func checkRequested() -> Action {
+        switch stage {
+        case .notRunning:
+            stage = .launching(isCheckWaiting: false)
+            return .launch(checkingForUpdates: true)
+        case .launching:
+            stage = .launching(isCheckWaiting: true)
+            return .nothing
+        case .ready:
+            return .postCheck
+        }
+    }
+
+    public mutating func updaterReady() -> Action {
+        let wasCheckWaiting = stage == .launching(isCheckWaiting: true)
+        stage = .ready
+        return wasCheckWaiting ? .postCheck : .nothing
+    }
+
+    /// The launch failed, or the updater quit.
+    public mutating func updaterGone() {
+        stage = .notRunning
+    }
+}
