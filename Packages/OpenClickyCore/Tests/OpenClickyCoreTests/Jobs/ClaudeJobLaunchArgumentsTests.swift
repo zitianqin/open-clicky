@@ -55,6 +55,18 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(value(of: "--json-schema", in: arguments) == JobFinalMessageSchema.json)
     }
 
+    // What a Claude job with no skills or connectors is told, written out so a change to
+    // the shared instructions can't change it unnoticed.
+    let expectedBaseInstructions = """
+        You are working on a background job for the user of OpenClicky, a voice assistant. \
+        Nobody is watching you work and you can't ask questions: make reasonable assumptions and say what they were.
+        - Your working folder is this job's own folder. Your file tools can't reach outside it, so don't try.
+        - Put everything you make for the user in output/. Use tmp/ for scratch files.
+        - Read memory.md before you start. Before you finish, update it with what you did, what you learned and what is left, so a later turn can carry on.
+        - For work with several steps, plan it with TaskCreate and keep each task's status current with TaskUpdate.
+        - End every turn with the structured final message: spokenSummary is read aloud, so keep it short and plain.
+        """
+
     // The measured lockdown: restricted file tools, named tools only (never `default`,
     // never Bash), in-folder edits allowed, approvals over stdio.
     @Test func lockdownFlagsAreTheMeasuredOnes() {
@@ -63,7 +75,7 @@ struct ClaudeJobLaunchArgumentsTests {
         #expect(value(of: "--tools", in: arguments) == "Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,TaskCreate,TaskUpdate,TaskList")
         #expect(value(of: "--permission-mode", in: arguments) == "acceptEdits")
         #expect(value(of: "--permission-prompt-tool", in: arguments) == "stdio")
-        #expect(value(of: "--append-system-prompt", in: arguments) == ClaudeJobLaunchArguments.baseJobInstructions)
+        #expect(value(of: "--append-system-prompt", in: arguments) == expectedBaseInstructions)
         #expect(!arguments.contains("--include-partial-messages"))
         // Nothing is pre-allowed: WebFetch and WebSearch ask every time.
         #expect(!arguments.contains("--allowedTools"))
@@ -84,7 +96,7 @@ struct ClaudeJobLaunchArgumentsTests {
         let resumedInstructions = value(of: "--append-system-prompt", in: ClaudeJobLaunchArguments.arguments(for: jobRecordWithSkills, sessionChoice: .resumeEstablishedSession(sessionID: "s"), turnConnectors: []))
         #expect(newSessionInstructions == resumedInstructions)
         #expect(newSessionInstructions == [
-            ClaudeJobLaunchArguments.baseJobInstructions,
+            expectedBaseInstructions,
             JobInstructions.skillsInstructions,
             "- humanizer (skills/humanizer/SKILL.md): Humanize text: strip AI-isms and add real voice.",
             "- meeting-action-items (skills/meeting-action-items/SKILL.md): Turn meeting notes into cited decisions, owners, tickets.",

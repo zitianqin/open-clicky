@@ -237,7 +237,4 @@ enum ClaudeJobLaunchArguments {
         workingFolderLine: "Your working folder is this job's own folder. Your file tools can't reach outside it, so don't try.",
         planningLine: "For work with several steps, plan it with TaskCreate and keep each task's status current with TaskUpdate."
     )
-
-    // The instructions a Claude job with no skills or connectors gets.
-    static let baseJobInstructions = JobInstructions.instructions(agentSpecificLines: claudeInstructionLines, attachedSkills: [])
 }

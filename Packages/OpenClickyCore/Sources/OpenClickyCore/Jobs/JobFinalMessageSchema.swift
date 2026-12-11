@@ -1,8 +1,8 @@
 import Foundation
 
-// The JSON Schema of a turn's final message (Claude's `--json-schema`, Codex's
-// `outputSchema`): exactly `JobFinalMessage`'s fields, all required, nothing else. The
-// descriptions tell the model what each is for.
+// The JSON Schema of a turn's final message (Claude's `--json-schema`): exactly
+// `JobFinalMessage`'s fields, all required, nothing else. The descriptions tell the model
+// what each is for.
 enum JobFinalMessageSchema {
     static let json: String = {
         let stringType = "string"
