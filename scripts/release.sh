@@ -212,7 +212,8 @@ verify_nested_executable() {
     grep -q "$entitlement_key" <<<"$signed_entitlements" || die "$executable_name isn't signed with $entitlement_key"
   done
   local signed_entitlement_count
-  signed_entitlement_count=$(grep -c '<key>' <<<"$signed_entitlements" || true)
+  # Counted per occurrence: codesign may print the whole plist on one line.
+  signed_entitlement_count=$(grep -o '<key>' <<<"$signed_entitlements" | wc -l | tr -d ' ')
   [[ "$signed_entitlement_count" -eq "$#" ]] \
     || die "$executable_name is signed with $signed_entitlement_count entitlements, expected $#"
   # Read into a variable first: `grep -q` stops reading early, and under
