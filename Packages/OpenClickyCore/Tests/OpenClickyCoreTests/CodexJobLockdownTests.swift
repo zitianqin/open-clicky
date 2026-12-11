@@ -237,10 +237,7 @@ struct CodexJobLockdownTests {
         try FileManager.default.createDirectory(at: jobFolderURL, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchFolderURL) }
         try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: jobFolderURL)
-        let resolvedJobFolderPath = try #require(realpath(jobFolderURL.path, nil).map { resolvedPath in
-            defer { free(resolvedPath) }
-            return String(cString: resolvedPath)
-        })
+        let resolvedJobFolderPath = try #require(LinkResolvedPath.of(jobFolderURL.path))
 
         var activityCheck = CodexActivityCheck(policy: .job(expectedSettings: CodexJobThreadSettings(jobFolderPath: linkURL.path)))
         activityCheck.threadStarted(codexThreadID: "t")

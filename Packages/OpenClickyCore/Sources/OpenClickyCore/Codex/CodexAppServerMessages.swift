@@ -627,9 +627,7 @@ struct CodexJobThreadSettings: Sendable, Equatable {
     // `realpath`, or the path as given when it can't be resolved (it doesn't exist),
     // so two paths that can't be resolved match only when they are spelled the same.
     private static func pathWithLinksResolved(_ path: String) -> String {
-        guard let resolvedPath = realpath(path, nil) else { return path }
-        defer { free(resolvedPath) }
-        return String(cString: resolvedPath)
+        LinkResolvedPath.of(path) ?? path
     }
 }
 

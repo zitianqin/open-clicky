@@ -151,8 +151,9 @@ struct CodexActivityCheck: Sendable {
                 scope: scope
             )
         case .unknown(let method):
-            // Not read, so allowed; logged so events a newer Codex adds get noticed.
-            Self.logger.notice("Codex sent \(method, privacy: .public), which OpenClicky doesn't read")
+            // Not read, so allowed. Logged at debug level so events a newer Codex adds can
+            // be found without filling the log: several arrive on every turn.
+            Self.logger.debug("Codex sent \(method, privacy: .public), which OpenClicky doesn't read")
             return nil
         case .agentMessageDelta, .turnCompleted, .error, .rateLimitsUpdated, .turnPlanUpdated, .threadTokenUsageUpdated:
             return nil

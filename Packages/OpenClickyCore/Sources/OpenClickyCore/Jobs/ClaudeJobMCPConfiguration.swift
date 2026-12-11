@@ -279,9 +279,8 @@ enum ClaudeJobMCPLogCleanup {
     // The kernel's path for the folder, as `getcwd()` gives it to a process running in it.
     static func realPath(of folderURL: URL) -> String? {
         folderURL.withUnsafeFileSystemRepresentation { fileSystemPath -> String? in
-            guard let fileSystemPath, let resolvedPath = realpath(fileSystemPath, nil) else { return nil }
-            defer { free(resolvedPath) }
-            return String(cString: resolvedPath)
+            guard let fileSystemPath else { return nil }
+            return LinkResolvedPath.of(String(cString: fileSystemPath))
         }
     }
 
