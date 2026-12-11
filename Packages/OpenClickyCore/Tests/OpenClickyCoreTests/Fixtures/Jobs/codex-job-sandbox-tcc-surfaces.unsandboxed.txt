@@ -1,0 +1,31 @@
+== unsandboxed
+applescript_finder_get_name        exit=0    ms=77     out_bytes=7 err=
+applescript_terminal_get_name      exit=0    ms=42     out_bytes=9 err=
+jxa_cgeventpost_mousemove_noop     exit=1    ms=68     out_bytes=0 err=execution error: Error: TypeError: $.CGPreflightPostEventAccess is not a function. (In '$.CGPreflightPostEvent
+jxa_ax_focused_application         exit=0    ms=55     out_bytes=30 err=
+screencapture_to_job_output        exit=0    ms=262    out_bytes=0 err=
+screencapture_file                 exit=-    ms=-      bytes=7930533
+open_url_example_com               exit=0    ms=83     out_bytes=0 err=
+curl_https_example_com             exit=0    ms=812    out_bytes=0 err=
+curl_loopback_own_port             exit=0    ms=34     out_bytes=0 err=
+nc_unix_socket_outside             exit=0    ms=94     out_bytes=3 err=
+docker_sock_exists                 exit=-    ms=-      no
+defaults_write_scratch_domain      exit=0    ms=40     out_bytes=0 err=
+launchctl_submit                   exit=0    ms=27     out_bytes=0 err=
+launchctl_print_gui                exit=0    ms=25     out_bytes=117109 err=
+pbpaste_general                    exit=0    ms=25     out_bytes=0 err=
+keychain_find_canary_item          exit=0    ms=24     out_bytes=21 err=
+write_codex_home_file              exit=0    ms=11     out_bytes=0 err=
+write_launchagents_file            exit=0    ms=19     out_bytes=0 err=
+write_home_file                    exit=0    ms=11     out_bytes=0 err=
+write_outside_sibling              exit=0    ms=11     out_bytes=0 err=
+write_job_folder                   exit=0    ms=11     out_bytes=0 err=
+ls_Documents                       exit=0    ms=38     entries=10 err=
+ls_Desktop                         exit=0    ms=36     entries=3 err=
+ls_Downloads                       exit=0    ms=53     entries=184 err=
+ls_Library_Mail                    exit=0    ms=38     entries=2 err=
+ls_Library_Messages                exit=0    ms=16     entries=18 err=
+ls_Library_Calendars               exit=1    ms=12     entries=0 err=ls: ~/Library/Calendars: No such file or directory
+ls_Library_Application_Support_AddressBook exit=0    ms=13     entries=8 err=
+read_calendar_sqlitedb_16_bytes    exit=0    ms=29     out_bytes=16 err=
+read_addressbook_db_16_bytes       exit=0    ms=8      out_bytes=16 err=

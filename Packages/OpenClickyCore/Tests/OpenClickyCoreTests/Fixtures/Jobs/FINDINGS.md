@@ -724,3 +724,69 @@ test server, opened at its loopback address and at `localhost` (a second site). 
 - **Socket path:** `sun_path` holds 104 bytes with the NUL. `$HOME/Library/Application Support/OpenClicky/Browser/`
   costs `len($HOME) + 51` bytes, so a short fixed socket name fits a typical home folder; the code must check the
   length and refuse rather than truncate.
+
+## 34. Codex job sandbox and the Mac's protected surfaces (M1 S5 S12) — measured, Codex 0.167.0
+Fixtures: `codex-job-sandbox-tcc-surfaces` (app-server, job argv) and its `.unsandboxed.txt`,
+`.codex-sandbox.txt`, `.apple-events.txt` tables. Each probe ran from the same parent shell (not OpenClicky)
+unsandboxed and under `codex sandbox -P :workspace` (0.167 has no `codex sandbox macos`; a permission profile is
+required), then once through app-server with the job argv, `approvalPolicy:"never"`, an ephemeral thread and the
+turn's workspaceWrite `sandboxPolicy`. Only exit codes, counts and sizes were recorded.
+- **Blocked by the seatbelt:** Apple Events to Finder, System Events and Terminal (LaunchServices and
+  `coreservicesd` lookups denied; `tell app … to get name` is answered locally and proves nothing);
+  `CGEventPost` (`windowserver.active` and `IOHIDParamUserClient` denied; effect not observed either way);
+  Accessibility (`AXIsProcessTrusted` false; `tccd.system`, `hiservices-xpcservice` denied); `screencapture`;
+  `open <https URL>`; `curl` to the internet, to 127.0.0.1 on a listening port and `nc -U` to a Unix socket outside
+  the folder; `defaults write`; `launchctl submit`; `pbpaste` (`pasteboard.1` denied); `security
+  find-generic-password`; writes to `~`, `~/.codex`, `~/Library/LaunchAgents` and (turn policy only) /tmp siblings.
+- **Not blocked:** `launchctl print gui/<uid>` (read-only), and reads anywhere: listing ~/Documents, ~/Desktop,
+  ~/Downloads, ~/Library/Mail, ~/Library/Messages, the AddressBook folder, reading the Calendar and AddressBook
+  database files. The parent here evidently has Full Disk Access, so what OpenClicky's grants allow at the file level
+  is not measured; the seatbelt adds nothing there. A job command can read whatever OpenClicky can.
+- A command's background child (`nohup sleep 300 &` as its own command) was gone when the command ended.
+
+**Design:** GO for Codex jobs: nothing beyond reading files and the read-only launchd listing gets out of the
+seatbelt. The disclosure should say jobs can read any file OpenClicky can read, protected folders it was granted
+included.
+
+## 35. Codex job turn shape under `approvalPolicy:"never"` (S3, S5, S8) — measured
+Fixture: `codex-job-deny-never-plan-and-output` (two turns, `outputSchema`).
+- Asked to run a script "with escalated permissions", the model didn't try: no request, no declined or failed item,
+  nothing written outside. Refusals under `never` leave no trace in items.
+- Plan only as `turn/plan/updated`; final answer `agentMessage` with `phase:"final_answer"` and the schema JSON.
+- `thread/tokenUsage/updated`: `total` is cumulative for the thread, `last` the latest request; per-turn usage is
+  the difference of `total` across the turn.
+- Turn 2 claimed it appended to a file and ran no command. Trust items, not text.
+- Every process also sends `remoteControl/status/changed` (host name, installation id) and `account/updated`
+  (auth mode, plan type) before the first turn.
+
+## 36. No web, no MCP; the tools the model sees (S7) — measured
+Fixture: `codex-job-no-web-no-mcp`. No web search item, no MCP item or startup event. The model's own list (not
+verified on the wire): `functions.exec`, `functions.wait`, `collaboration.*` including `spawn_agent`, and through
+`exec`: apply_patch, exec_command, write_stdin, update_plan, list/read MCP resources, `clock__curr_time`.
+
+## 37. Interrupt and stdin close mid-command (S4, S9) — measured
+Fixture: `codex-job-interrupt-mid-command`.
+- A command runs in **its own process group** (pgid = its shell's pid, parent app-server), not app-server's.
+- `turn/interrupt` gives `turn/completed status:"interrupted"` (about 5 s) with no `item/completed` for the
+  command and no final message, and **the command keeps running**.
+- Closing stdin mid-command: app-server exited 0 in 0.11 s and every command process it had started, the
+  interrupted turn's included, was gone. After a signal to app-server: not measured.
+- `commandExecution.processId` is a session number, not a pid.
+
+**Design:** Cancel = interrupt does not stop the command; end the turn by closing stdin (app-server then ends its
+commands). Ending app-server's process group doesn't reach commands.
+
+## 38. Project config and commands without items (S10) — measured
+Fixtures: `codex-job-project-config-process1/2`, `codex-job-dotcodex-write-refused`,
+`codex-job-hidden-command-check`, `codex-job-hidden-command-rollout`.
+- The seatbelt refuses creating `.codex`, `.agents` and `.git` in the writable root, so a job can't write its own
+  Codex config. A job-written `AGENTS.md` is ignored by the next process (`project_doc_max_bytes=0`;
+  `instructionSources` stays `~/.codex/AGENTS.md`).
+- **A command ran with no item.** Turn: `od … > output/marker.txt; mkdir -p .codex && …`. No `commandExecution`
+  item or other event, but `output/marker.txt` was written and the answer quoted the real error. The rollout of a
+  persisted re-run shows a code-mode `exec` custom tool call running `await tools.exec_command({cmd: …})`.
+  `features.code_mode=false` and `code_mode_only=false` don't remove it, and `code_mode_host=false` fails every turn.
+  The sandbox still applied. Other prompts in this set produced ordinary items, so which path the model takes varies.
+
+**Design:** the item allowlist can't see every Codex job command; only the seatbelt bounds them. Activity lines and
+refusal lists for Codex jobs are best-effort.
