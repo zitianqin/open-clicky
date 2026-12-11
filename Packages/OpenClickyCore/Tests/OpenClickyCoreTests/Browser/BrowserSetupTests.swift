@@ -122,10 +122,17 @@ struct BrowserSetupTests {
         #expect(extensionCopy.copiedFolderURL.path == scratch.url("support/OpenClicky/BrowserExtension").path)
 
         try Data("old".utf8).write(to: extensionCopy.copiedFolderURL.appending(path: "removed-since.js"))
+        // A leftover folder goes too, a link in it removed without touching its target.
+        try scratch.makeFolder("support/OpenClicky/BrowserExtension/old/deeper")
+        try scratch.makeFolder("elsewhere")
+        try Data("keep".utf8).write(to: scratch.url("elsewhere/target.js"))
+        try FileManager.default.createSymbolicLink(at: scratch.url("support/OpenClicky/BrowserExtension/old/deeper/link.js"), withDestinationURL: scratch.url("elsewhere/target.js"))
+        try FileManager.default.createSymbolicLink(at: scratch.url("support/OpenClicky/BrowserExtension/folder-link"), withDestinationURL: scratch.url("elsewhere"))
         try Data("worker 2".utf8).write(to: scratch.url("bundle/BrowserExtension/service-worker.js"))
         try extensionCopy.refreshIfCopied()
         #expect(try FileManager.default.contentsOfDirectory(atPath: extensionCopy.copiedFolderURL.path).sorted() == ["manifest.json", "service-worker.js"])
         #expect(try String(contentsOf: extensionCopy.copiedFolderURL.appending(path: "service-worker.js"), encoding: .utf8) == "worker 2")
+        #expect(try String(contentsOf: scratch.url("elsewhere/target.js"), encoding: .utf8) == "keep")
     }
 
     @Test func refusesABundleWithoutTheExtension() throws {

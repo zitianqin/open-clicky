@@ -327,24 +327,10 @@ enum ClaudeJobMCPLogCleanup {
     // The folder's entries but `.` and `..`, read through a duplicate of the descriptor
     // (closing the listing closes the descriptor it was given).
     private static func entryNames(inFolder folderDescriptor: Int32, path: String) throws(ClaudeJobMCPLogCleanupError) -> [String] {
-        let listingDescriptor = dup(folderDescriptor)
-        guard listingDescriptor >= 0, let folderListing = fdopendir(listingDescriptor) else {
-            let listingErrorNumber = errno
-            if listingDescriptor >= 0 { close(listingDescriptor) }
-            throw .couldNotOpen(path: path, errorNumber: listingErrorNumber)
+        do throws(FolderEntryListingError) {
+            return try FolderEntryListing.entries(inFolder: folderDescriptor).map(\.name)
+        } catch {
+            throw .couldNotOpen(path: path, errorNumber: error.errorNumber)
         }
-        defer { closedir(folderListing) }
-        // The duplicate shares the read offset, which an earlier listing may have moved.
-        rewinddir(folderListing)
-        var names: [String] = []
-        while let entry = readdir(folderListing) {
-            let name = withUnsafeBytes(of: entry.pointee.d_name) { nameBytes in
-                String(decoding: nameBytes.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
-            }
-            if name != "." && name != ".." {
-                names.append(name)
-            }
-        }
-        return names
     }
 }

@@ -37,6 +37,16 @@ public enum BrowserFamily: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    // The stable channel of the browser this one is a channel of (itself for a stable
+    // one), so "Google Chrome Beta" can be named as the product, "Google Chrome".
+    public var stableChannel: BrowserFamily {
+        switch self {
+        case .chrome, .chromeBeta, .chromeDev, .chromeCanary: return .chrome
+        case .edge, .edgeBeta, .edgeDev, .edgeCanary: return .edge
+        case .brave: return .brave
+        }
+    }
+
     // The code-signing identifier of the browser's app (its bundle identifier); its
     // helper processes' identifiers start with it and a dot. And the Developer ID team
     // that signs it. What the bridge requires of the process that started it

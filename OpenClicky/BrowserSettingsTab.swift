@@ -37,7 +37,7 @@ struct BrowserSettingsTab: View {
             }
 
             SettingsToggleRow(
-                systemImageName: "doc.text",
+                systemImageName: MacToolGroup.browserRead.settingsSystemImageName,
                 title: "Read pages",
                 isOn: Binding(
                     get: { macAppsConnectorSettings.enabledGroups.contains(.browserRead) },
@@ -79,7 +79,7 @@ struct BrowserSettingsTab: View {
     }
 
     private var readPagesHintText: String {
-        readPagesFailureText ?? "Jobs can list the tabs you share in the extension and read one's text. They ask you before every read."
+        readPagesFailureText ?? MacToolGroup.browserRead.whatJobsCanDo
     }
 
     // MARK: - Blocked sites
@@ -170,22 +170,23 @@ struct BrowserSettingsTab: View {
             if browserSettings.isBridgeMissing {
                 SettingsHintText(text: "This copy of OpenClicky is missing its browser bridge, so no browser can be set up.", isFailure: true)
             } else if browserSettings.detectedBrowsers.isEmpty {
-                SettingsHintText(text: "No supported browser found. OpenClicky works with Chrome, Edge and Brave.", isFailure: false)
+                SettingsHintText(text: "No supported browser found. OpenClicky works with \(Self.supportedBrowserNames).", isFailure: false)
             }
 
             ForEach(browserSettings.detectedBrowsers) { detectedBrowser in
                 SettingsRow(
                     systemImageName: "globe",
                     title: detectedBrowser.browserFamily.displayName,
-                    hintText: Self.hintText(for: detectedBrowser),
-                    isHintAFailure: detectedBrowser.setupFailureDescription != nil
+                    hintText: browserSettings.setupFailureDescriptionsByBrowser[detectedBrowser.browserFamily] ?? Self.hintText(for: detectedBrowser),
+                    isHintAFailure: browserSettings.setupFailureDescriptionsByBrowser[detectedBrowser.browserFamily] != nil || detectedBrowser.stateReadFailureDescription != nil
                 ) {
                     HStack(spacing: 8) {
                         if detectedBrowser.hostManifestState != .setUp {
-                            SettingsSecondaryButton(title: detectedBrowser.hostManifestState == .needsUpdate ? "Update" : "Set up", isEnabled: true) {
+                            let setUpButtonTitle = detectedBrowser.hostManifestState == .needsUpdate ? "Update" : "Set up"
+                            SettingsSecondaryButton(title: setUpButtonTitle, isEnabled: true) {
                                 browserSettings.setUp(detectedBrowser.browserFamily)
                             }
-                            .accessibilityLabel("Set up \(detectedBrowser.browserFamily.displayName)")
+                            .accessibilityLabel("\(setUpButtonTitle) \(detectedBrowser.browserFamily.displayName)")
                         }
                         if detectedBrowser.hostManifestState != .notSetUp {
                             SettingsSecondaryButton(title: "Remove", isEnabled: true) {
@@ -199,14 +200,21 @@ struct BrowserSettingsTab: View {
         }
     }
 
+    /// "Google Chrome, Microsoft Edge and Brave": each browser once, by its
+    /// stable channel's name, in `BrowserFamily` order.
+    private static var supportedBrowserNames: String {
+        let stableChannelNames = BrowserFamily.allCases.filter { $0.stableChannel == $0 }.map(\.displayName)
+        return ListFormatter.localizedString(byJoining: stableChannelNames)
+    }
+
     private static func hintText(for detectedBrowser: DetectedBrowser) -> String {
-        if let setupFailureDescription = detectedBrowser.setupFailureDescription {
-            return setupFailureDescription
+        if let stateReadFailureDescription = detectedBrowser.stateReadFailureDescription {
+            return stateReadFailureDescription
         }
         switch detectedBrowser.hostManifestState {
         case .setUp: return "Set up. The extension can reach OpenClicky."
         case .needsUpdate: return "Set up for another copy of OpenClicky."
-        case .notSetUp, nil: return "Not set up"
+        case .notSetUp, nil: return "Not set up."
         }
     }
 

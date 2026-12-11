@@ -224,9 +224,9 @@ public struct JobApprovalCardText: Hashable, Sendable {
     }
 
     // Replaces every format (Cf), control (Cc), line separator (Zl) and paragraph
-    // separator (Zp) scalar in `text`, other than those in `keptScalars`, with
-    // `\u{XXXX}` (uppercase hex, at least four digits).
-    public static func showingInvisibleScalars(in text: String, keeping keptScalars: Set<Unicode.Scalar> = []) -> String {
+    // separator (Zp) scalar in `text`, other than those in `keptScalars`, and every scalar
+    // `isAlsoShown` picks, with `\u{XXXX}` (`escaped(_:)`).
+    public static func showingInvisibleScalars(in text: String, keeping keptScalars: Set<Unicode.Scalar> = [], alsoShowing isAlsoShown: (Unicode.Scalar) -> Bool = { _ in false }) -> String {
         var shownText = ""
         for unicodeScalar in text.unicodeScalars {
             let generalCategory = unicodeScalar.properties.generalCategory
@@ -234,15 +234,20 @@ public struct JobApprovalCardText: Hashable, Sendable {
                 || generalCategory == .control
                 || generalCategory == .lineSeparator
                 || generalCategory == .paragraphSeparator
-            guard isHiddenOrLineBreakingScalar, !keptScalars.contains(unicodeScalar) else {
+            if (isHiddenOrLineBreakingScalar && !keptScalars.contains(unicodeScalar)) || isAlsoShown(unicodeScalar) {
+                shownText += escaped(unicodeScalar)
+            } else {
                 shownText.unicodeScalars.append(unicodeScalar)
-                continue
             }
-            let hexadecimalValue = String(unicodeScalar.value, radix: 16, uppercase: true)
-            let zeroPadding = String(repeating: "0", count: max(0, minimumEscapeHexadecimalDigitCount - hexadecimalValue.count))
-            shownText += "\\u{\(zeroPadding)\(hexadecimalValue)}"
         }
         return shownText
+    }
+
+    // `\u{XXXX}`: uppercase hex, at least four digits, the way Unicode writes code points.
+    static func escaped(_ unicodeScalar: Unicode.Scalar) -> String {
+        let hexadecimalValue = String(unicodeScalar.value, radix: 16, uppercase: true)
+        let zeroPadding = String(repeating: "0", count: max(0, minimumEscapeHexadecimalDigitCount - hexadecimalValue.count))
+        return "\\u{\(zeroPadding)\(hexadecimalValue)}"
     }
 
     static func unescapedTargetLines(for approvalTarget: JobApprovalTarget) -> [String] {
@@ -264,36 +269,35 @@ public struct JobApprovalCardText: Hashable, Sendable {
         }
     }
 
-    // "Read “<title>” on <host>": the title is the page's own words, quoted, so every
-    // double quotation mark in it is written out as `\u{…}` and a title can't close the
-    // quote early and add text that reads as the card's ("Inbox” on mail.example.com").
-    // The host comes from the one host reader; without one the card says to check the
-    // full address, which the next line shows.
+    // "Read “<title>” on <host>": the title is the page's own words, quoted, so every mark
+    // that could pass for a quotation mark (`isQuotationMarkLookalike`) is written out as
+    // `\u{…}` and a title can't close the quote early and add text that reads as the
+    // card's ("Inbox” on mail.example.com"). The host comes from the one host reader;
+    // without one the card says to check the full address, which the next line shows.
     private static func browserReadLine(pageTitle: String?, address: String) -> String {
-        let pageNamed = pageTitle.map { "“\(showingDoubleQuotationMarks(in: $0))”" } ?? "a shared tab"
+        let pageNamed = pageTitle.map { "“\(showingInvisibleScalars(in: $0, alsoShowing: isQuotationMarkLookalike))”" } ?? "a shared tab"
         guard let host = WebAddressHost.unambiguousHost(of: address) else {
-            return "Read \(pageNamed), on a site that can't be read: check the full address"
+            return "Read \(pageNamed) (check the full address below)"
         }
         return "Read \(pageNamed) on \(host)"
     }
 
-    // The marks that open or close a double quotation in common scripts and fonts.
-    static let doubleQuotationMarkScalars: Set<Unicode.Scalar> = [
-        "\u{0022}", "\u{00AB}", "\u{00BB}", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}",
-        "\u{2033}", "\u{301D}", "\u{301E}", "\u{301F}", "\u{FF02}",
-    ]
-
-    static func showingDoubleQuotationMarks(in text: String) -> String {
-        var shownText = ""
-        for unicodeScalar in text.unicodeScalars {
-            guard doubleQuotationMarkScalars.contains(unicodeScalar) else {
-                shownText.unicodeScalars.append(unicodeScalar)
-                continue
-            }
-            shownText += "\\u{\(String(format: "%04X", unicodeScalar.value))}"
-        }
-        return shownText
+    // Opening and closing quotation punctuation of every script (general categories Pi and
+    // Pf), plus the double quotation marks Unicode files under other categories.
+    static func isQuotationMarkLookalike(_ unicodeScalar: Unicode.Scalar) -> Bool {
+        let generalCategory = unicodeScalar.properties.generalCategory
+        return generalCategory == .initialPunctuation
+            || generalCategory == .finalPunctuation
+            || otherQuotationMarkScalars.contains(unicodeScalar)
     }
+
+    // Double quotation marks outside Pi and Pf: the ASCII and fullwidth quotation marks
+    // (Po), the ornament quotes (So), the low double reversed comma (Po), the double
+    // acute accent (Sk) and the CJK double prime quotes (Ps, Pe).
+    static let otherQuotationMarkScalars: Set<Unicode.Scalar> = [
+        "\u{0022}", "\u{FF02}", "\u{275D}", "\u{275E}", "\u{2E42}", "\u{02DD}",
+        "\u{301D}", "\u{301E}", "\u{301F}", "\u{201E}", "\u{2033}",
+    ]
 
     private static func hostLine(for address: String) -> String {
         guard let host = WebAddressHost.unambiguousHost(of: address) else {

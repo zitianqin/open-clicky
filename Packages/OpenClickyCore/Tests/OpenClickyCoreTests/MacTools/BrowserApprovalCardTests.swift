@@ -29,7 +29,7 @@ struct BrowserApprovalCardTests {
     @Test func aReadWithAnUnreadableHostSaysToCheckTheAddress() {
         let address = #"https://evil.example\@mail.example.com/"#
         #expect(cardLines(.readPage, ["url": .string(address), "title": .string("Inbox")])
-            == ["Read “Inbox”, on a site that can't be read: check the full address", address])
+            == ["Read “Inbox” (check the full address below)", address])
     }
 
     // A title can't close the quote and add words that read as the card's, nor hide
@@ -37,6 +37,13 @@ struct BrowserApprovalCardTests {
     @Test func aTitleCantEndTheQuoteOrHideCharacters() {
         let lines = cardLines(.readPage, ["url": .string("https://evil.example/"), "title": .string("Inbox” on mail.example.com \"x\u{202E}")])
         #expect(lines.first == #"Read “Inbox\u{201D} on mail.example.com \u{0022}x\u{202E}” on evil.example"#)
+    }
+
+    // Lookalikes count too: every Pi and Pf scalar, and the double marks filed elsewhere.
+    @Test func quotationMarkLookalikesAreWrittenOut() {
+        let lines = cardLines(.readPage, ["url": .string("https://evil.example/"), "title": .string("a\u{275E}b\u{2E42}c\u{02DD}d«e‹f\u{FF02}g")])
+        #expect(lines.first == #"Read “a\u{275E}b\u{2E42}c\u{02DD}d\u{00AB}e\u{2039}f\u{FF02}g” on evil.example"#)
+        #expect(!JobApprovalCardText.isQuotationMarkLookalike("a"))
     }
 
     // Another connector's tool of the same name is only a connector tool.

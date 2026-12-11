@@ -18,10 +18,10 @@ import os
 /// One supported browser found on this Mac, as the Browser tab lists it.
 struct DetectedBrowser: Identifiable, Equatable {
     let browserFamily: BrowserFamily
-    /// Nil when the manifest's state couldn't be read; `setupFailureDescription`
+    /// Nil when the manifest's state couldn't be read; `stateReadFailureDescription`
     /// then says why.
     let hostManifestState: BrowserHostManifestState?
-    let setupFailureDescription: String?
+    let stateReadFailureDescription: String?
 
     var id: BrowserFamily { browserFamily }
 }
@@ -41,6 +41,10 @@ final class BrowserSettings: ObservableObject {
     /// Why the last typed site wasn't added, until the next try.
     @Published private(set) var blockedSiteEntryProblem: String?
     @Published private(set) var detectedBrowsers: [DetectedBrowser] = []
+    /// Why the last Set up or Remove of a browser failed, kept apart from the
+    /// state read from disk so a refresh can't wipe it; cleared at that browser's
+    /// next attempt.
+    @Published private(set) var setupFailureDescriptionsByBrowser: [BrowserFamily: String] = [:]
     @Published private(set) var isExtensionCopied = false
     /// Why the last copy didn't work, until the next one.
     @Published private(set) var extensionCopyFailureDescription: String?
@@ -63,7 +67,7 @@ final class BrowserSettings: ObservableObject {
         isBridgeMissing = bridgeExecutableURL == nil
         hostManifestInstallation = bridgeExecutableURL.flatMap { BrowserHostManifestInstallation(bridgeExecutableURL: $0, applicationSupportFolderURL: applicationSupportFolderURL) }
         extensionCopy = BrowserExtensionCopy(
-            bundledFolderURL: Bundle.main.resourceURL?.appending(path: "BrowserExtension", directoryHint: .isDirectory),
+            bundledFolderURL: Bundle.main.resourceURL?.appending(path: BrowserExtensionCopy.extensionFolderName, directoryHint: .isDirectory),
             applicationSupportFolderURL: applicationSupportFolderURL
         )
     }
@@ -154,9 +158,9 @@ final class BrowserSettings: ObservableObject {
         guard let hostManifestInstallation else { return [] }
         return hostManifestInstallation.installedBrowsers().map { browserFamily in
             do throws(NoFollowFolderFilesError) {
-                return DetectedBrowser(browserFamily: browserFamily, hostManifestState: try hostManifestInstallation.state(for: browserFamily), setupFailureDescription: nil)
+                return DetectedBrowser(browserFamily: browserFamily, hostManifestState: try hostManifestInstallation.state(for: browserFamily), stateReadFailureDescription: nil)
             } catch {
-                return DetectedBrowser(browserFamily: browserFamily, hostManifestState: nil, setupFailureDescription: error.description)
+                return DetectedBrowser(browserFamily: browserFamily, hostManifestState: nil, stateReadFailureDescription: error.description)
             }
         }
     }
@@ -178,6 +182,7 @@ final class BrowserSettings: ObservableObject {
 
     private func changeManifest(of browserFamily: BrowserFamily, _ change: @escaping @Sendable (BrowserHostManifestInstallation) throws(NoFollowFolderFilesError) -> Void) {
         guard let hostManifestInstallation else { return }
+        setupFailureDescriptionsByBrowser[browserFamily] = nil
         Task {
             let failure = await Task.detached(priority: .userInitiated) { () -> NoFollowFolderFilesError? in
                 do throws(NoFollowFolderFilesError) {
@@ -189,20 +194,11 @@ final class BrowserSettings: ObservableObject {
             }.value
             if let failure {
                 Self.logger.error("Changing OpenClicky's manifest for \(browserFamily.displayName, privacy: .public) failed: \(failure.description, privacy: .public)")
+                setupFailureDescriptionsByBrowser[browserFamily] = failure.description
             }
             refresh()
-            // Shown on the row after the refresh, which reads the state again.
-            if let failure {
-                detectedBrowsers = detectedBrowsers.map { detectedBrowser in
-                    detectedBrowser.browserFamily == browserFamily
-                        ? DetectedBrowser(browserFamily: browserFamily, hostManifestState: detectedBrowser.hostManifestState, setupFailureDescription: failure.description)
-                        : detectedBrowser
-                }
-            }
         }
     }
-
-    var copiedExtensionFolderURL: URL { extensionCopy.copiedFolderURL }
 
     /// Copies the extension into Application Support (replacing an older
     /// copy) and shows it in Finder, ready for Load unpacked.
@@ -218,12 +214,12 @@ final class BrowserSettings: ObservableObject {
                 }
             }.value
             extensionCopyFailureDescription = failure?.description
-            isExtensionCopied = extensionCopy.isCopied()
-            if failure == nil {
-                revealCopiedExtension()
-            } else if let failure {
+            if let failure {
                 Self.logger.error("Copying the browser extension failed: \(failure.description, privacy: .public)")
+            } else {
+                revealCopiedExtension()
             }
+            refresh()
         }
     }
 

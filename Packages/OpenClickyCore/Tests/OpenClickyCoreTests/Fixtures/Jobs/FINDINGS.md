@@ -840,4 +840,6 @@ the same profile and the DevTools target list read each time. No native-messagin
   with the `BrowserExtension` folder as an input path could list the folder but every `cp` of a file in it failed with
   "Operation not permitted", and `find -exec cp` still exited 0, so the build succeeded with an empty
   `Resources/BrowserExtension`. With sandboxing off for the app target the copy holds every file but `package.json`,
-  `README.md` and `tests/`. The script now copies in a checked loop and fails without `manifest.json`.
+  `README.md` and `tests/`. Then (review round 1) sandboxing back on, with each file declared through an input file
+  list (`scripts/copy-browser-extension.xcfilelist`): the sandboxed script read and copied every listed file, a
+  clean and an incremental build alike. A folder as an input path grants listing only; files must be named.

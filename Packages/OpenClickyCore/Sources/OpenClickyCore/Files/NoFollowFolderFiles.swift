@@ -21,61 +21,76 @@ public enum NoFollowFolderFilesError: Error, Hashable, Sendable, CustomStringCon
     }
 }
 
-// One existing folder, opened by walking from a base folder the system gives (Application
-// Support) one component at a time with `O_NOFOLLOW`, so a link anywhere on the way stops
-// it; and the few file operations OpenClicky does in folders it shares with other apps (a
-// browser's `NativeMessagingHosts`) or keeps for the user (the extension's copy): read,
-// replace atomically and remove one named file, each relative to the open folder and never
-// following a link. Close it with `close()`.
+// One folder, opened by walking from a base folder the system gives (Application Support)
+// one component at a time with `O_NOFOLLOW`, so a link anywhere on the way stops it,
+// optionally making the missing folders on the way (`FolderCreation`); and the few file
+// operations OpenClicky does in folders it shares with other apps (a browser's
+// `NativeMessagingHosts`) or keeps for the user (the extension's copy): list, read, replace
+// atomically and remove, each relative to the open folder and never following a link.
+// The folder is closed when the object goes away.
 final class NoFollowOpenFolder {
+    // Which folders on the way `open` makes when missing (`mkdirat`, so a link is never
+    // made through). A folder already there is used as it is.
+    enum FolderCreation {
+        case none
+        case lastFolder
+        case everyFolder
+    }
+
     private let folderDescriptor: Int32
-    private var isClosed = false
 
     // The largest file `contents(ofFileNamed:)` reads; those files are small JSON and code.
     static let maximumReadByteCount = 4 * 1024 * 1024
+    // How deep `removeFolderTree(named:)` goes before refusing.
+    static let maximumRemovedFolderDepth = 8
 
     private init(folderDescriptor: Int32) {
         self.folderDescriptor = folderDescriptor
     }
 
-    deinit { close() }
+    // The folder stays open while the object lives.
+    deinit { Darwin.close(folderDescriptor) }
 
-    // `relativePathComponents` may be empty (the base folder itself). With `creatingLast`,
-    // the last folder is made (`mkdirat`) when missing; every folder before it must exist.
-    static func open(_ relativePathComponents: [String], in baseFolderURL: URL, creatingLast: Bool = false) throws(NoFollowFolderFilesError) -> NoFollowOpenFolder {
-        var currentFolderDescriptor = Darwin.open(baseFolderURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard currentFolderDescriptor >= 0 else {
+    // `relativePathComponents` may be empty (the base folder itself). With a
+    // `lastFolderPermissions`, the last folder gets them (`fchmod`) whether it was made now
+    // or was there already.
+    static func open(_ relativePathComponents: [String], in baseFolderURL: URL, creating folderCreation: FolderCreation = .none, lastFolderPermissions: mode_t? = nil) throws(NoFollowFolderFilesError) -> NoFollowOpenFolder {
+        let baseFolderDescriptor = Darwin.open(baseFolderURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard baseFolderDescriptor >= 0 else {
             throw errno == ENOENT ? .folderMissing : .lastSystemError()
         }
+        let openFolder = NoFollowOpenFolder(folderDescriptor: baseFolderDescriptor)
+        var currentFolder = openFolder
         for (componentIndex, pathComponent) in relativePathComponents.enumerated() {
-            if creatingLast, componentIndex == relativePathComponents.count - 1,
-               mkdirat(currentFolderDescriptor, pathComponent, NoFollowFolderCreation.ordinaryFolderPermissions) != 0, errno != EEXIST {
-                let creationError = NoFollowFolderFilesError.lastSystemError()
-                Darwin.close(currentFolderDescriptor)
-                throw creationError
+            let isLastFolder = componentIndex == relativePathComponents.count - 1
+            let isMadeWhenMissing = folderCreation == .everyFolder || (folderCreation == .lastFolder && isLastFolder)
+            let newFolderPermissions = isLastFolder ? (lastFolderPermissions ?? NoFollowFolderCreation.ordinaryFolderPermissions) : NoFollowFolderCreation.ordinaryFolderPermissions
+            if isMadeWhenMissing, mkdirat(currentFolder.folderDescriptor, pathComponent, newFolderPermissions) != 0, errno != EEXIST {
+                throw .lastSystemError()
             }
-            let childFolderDescriptor = openat(currentFolderDescriptor, pathComponent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard childFolderDescriptor >= 0 else {
-                let openErrorNumber = errno
-                // With O_DIRECTORY, O_NOFOLLOW on a link fails with ENOTDIR (FINDINGS via
-                // `NoFollowFolderCreation`), so the item is looked at to say which it was.
-                var childStatus = stat()
-                let isLink = fstatat(currentFolderDescriptor, pathComponent, &childStatus, AT_SYMLINK_NOFOLLOW) == 0 && childStatus.st_mode & S_IFMT == S_IFLNK
-                Darwin.close(currentFolderDescriptor)
-                if isLink { throw .linkOnTheWay }
-                if openErrorNumber == ENOENT { throw .folderMissing }
-                throw .failed(detail: String(cString: strerror(openErrorNumber)))
+            currentFolder = try currentFolder.openedSubfolder(named: pathComponent)
+            if isLastFolder, let lastFolderPermissions, fchmod(currentFolder.folderDescriptor, lastFolderPermissions) != 0 {
+                throw .lastSystemError()
             }
-            Darwin.close(currentFolderDescriptor)
-            currentFolderDescriptor = childFolderDescriptor
         }
-        return NoFollowOpenFolder(folderDescriptor: currentFolderDescriptor)
+        return currentFolder
     }
 
-    func close() {
-        guard !isClosed else { return }
-        isClosed = true
-        Darwin.close(folderDescriptor)
+    // The folder by that name directly in this one, never through a link. With
+    // O_DIRECTORY, O_NOFOLLOW on a link fails with ENOTDIR on macOS (measured), not ELOOP,
+    // so the item is looked at to say which it was.
+    private func openedSubfolder(named folderName: String) throws(NoFollowFolderFilesError) -> NoFollowOpenFolder {
+        let childFolderDescriptor = openat(folderDescriptor, folderName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard childFolderDescriptor >= 0 else {
+            let openErrorNumber = errno
+            var childStatus = stat()
+            if fstatat(folderDescriptor, folderName, &childStatus, AT_SYMLINK_NOFOLLOW) == 0 && childStatus.st_mode & S_IFMT == S_IFLNK {
+                throw .linkOnTheWay
+            }
+            if openErrorNumber == ENOENT { throw .folderMissing }
+            throw .failed(detail: String(cString: strerror(openErrorNumber)))
+        }
+        return NoFollowOpenFolder(folderDescriptor: childFolderDescriptor)
     }
 
     // The file's bytes, or nil when there is none by that name. A link, or anything but a
@@ -125,23 +140,32 @@ final class NoFollowOpenFolder {
         guard unlinkat(folderDescriptor, fileName, 0) == 0 || errno == ENOENT else { throw .lastSystemError() }
     }
 
-    // The names of the regular files and links directly in the folder (not `.` or `..`).
-    func fileNames() throws(NoFollowFolderFilesError) -> [String] {
-        let listingDescriptor = openat(folderDescriptor, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard listingDescriptor >= 0, let folderStream = fdopendir(listingDescriptor) else {
-            throw .lastSystemError()
-        }
-        defer { closedir(folderStream) }
-        var fileNames: [String] = []
-        while let folderEntry = readdir(folderStream) {
-            let entryName = withUnsafeBytes(of: folderEntry.pointee.d_name) { nameBytes in
-                String(decoding: nameBytes.prefix(Int(folderEntry.pointee.d_namlen)), as: UTF8.self)
+    // Removes a folder and everything in it, opening each subfolder without following a
+    // link and removing links themselves, never what they point to. Refuses past
+    // `maximumRemovedFolderDepth`.
+    func removeFolderTree(named folderName: String) throws(NoFollowFolderFilesError) {
+        try removeFolderTree(named: folderName, depth: 1)
+    }
+
+    private func removeFolderTree(named folderName: String, depth: Int) throws(NoFollowFolderFilesError) {
+        guard depth <= Self.maximumRemovedFolderDepth else { throw .failed(detail: "\(folderName) is too deep to remove") }
+        let subfolder = try openedSubfolder(named: folderName)
+        for folderEntry in try subfolder.entries() {
+            if folderEntry.kind == .folder {
+                try subfolder.removeFolderTree(named: folderEntry.name, depth: depth + 1)
+            } else {
+                try subfolder.removeFile(named: folderEntry.name)
             }
-            let entryType = Int32(folderEntry.pointee.d_type)
-            if entryType == DT_REG || entryType == DT_LNK {
-                fileNames.append(entryName)
-            }
         }
-        return fileNames
+        guard unlinkat(folderDescriptor, folderName, AT_REMOVEDIR) == 0 || errno == ENOENT else { throw .lastSystemError() }
+    }
+
+    // Everything directly in the folder (not `.` or `..`), links as links.
+    func entries() throws(NoFollowFolderFilesError) -> [FolderEntry] {
+        do throws(FolderEntryListingError) {
+            return try FolderEntryListing.entries(inFolder: folderDescriptor)
+        } catch {
+            throw .failed(detail: String(cString: strerror(error.errorNumber)))
+        }
     }
 }

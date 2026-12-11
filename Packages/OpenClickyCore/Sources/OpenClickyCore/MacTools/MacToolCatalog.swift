@@ -75,7 +75,6 @@ public enum MacToolName: String, CaseIterable, Hashable, Sendable {
         case .spotlightSearch, .copyFileIntoJob: return .files
         }
     }
-
 }
 
 // What each tool takes, as the JSON Schema the model sees. The same names and limits are
@@ -84,7 +83,6 @@ public enum MacToolName: String, CaseIterable, Hashable, Sendable {
 enum MacToolCatalog {
     static func definition(of toolName: MacToolName) -> MCPToolDefinition {
         switch toolName {
-
         case .calendarListEvents:
             return MCPToolDefinition(
                 name: toolName.rawValue,

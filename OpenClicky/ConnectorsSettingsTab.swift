@@ -214,13 +214,13 @@ private struct MacAppsConnectorSection: View {
         let accessLine = accessStatusLine(for: toolGroup)
         return VStack(alignment: .leading, spacing: 0) {
             SettingsToggleRow(
-                systemImageName: Self.systemImageName(for: toolGroup),
+                systemImageName: toolGroup.settingsSystemImageName,
                 title: toolGroup.displayName,
                 isOn: Binding(
                     get: { macAppsConnectorSettings.enabledGroups.contains(toolGroup) },
                     set: { macAppsConnectorSettings.setGroup(toolGroup, enabled: $0) }
                 ),
-                hintText: accessLine ?? Self.whatJobsCanDo(with: toolGroup),
+                hintText: accessLine ?? toolGroup.whatJobsCanDo,
                 isHintAFailure: accessLine != nil && macAppsConnectorSettings.groupBeingAskedAbout != toolGroup
             )
             if let accessFixLink = accessFixLink(for: toolGroup) {
@@ -228,28 +228,6 @@ private struct MacAppsConnectorSection: View {
                     .padding(.leading, SettingsRowLayout.hintLeadingInset)
                     .padding(.bottom, 4)
             }
-        }
-    }
-
-    /// Calendar's says it adds events: its permission prompt only mentions
-    /// reading, and macOS doesn't ask again before a write (M5 S4 review).
-    private static func whatJobsCanDo(with toolGroup: MacToolGroup) -> String {
-        switch toolGroup {
-        case .calendar: return "Jobs can read your events and add new ones."
-        case .reminders: return "Jobs can list, add and complete reminders."
-        case .contacts: return "Jobs can look up names, emails and phone numbers."
-        case .files: return "Jobs can search with Spotlight and copy a file they found."
-        case .browserRead: return "Jobs can read the browser tabs you share."
-        }
-    }
-
-    private static func systemImageName(for toolGroup: MacToolGroup) -> String {
-        switch toolGroup {
-        case .calendar: return "calendar"
-        case .reminders: return "checklist"
-        case .contacts: return "person.crop.circle"
-        case .files: return "doc.text.magnifyingglass"
-        case .browserRead: return "globe"
         }
     }
 
@@ -552,5 +530,31 @@ private struct ConnectorFieldBackground: ViewModifier {
                 RoundedRectangle(cornerRadius: DS.CornerRadius.small, style: .continuous)
                     .stroke(DS.Colors.borderSubtle, lineWidth: 1)
             )
+    }
+}
+
+/// Each Mac apps group's row in Settings: its icon and what jobs can do with it.
+/// The browser group's row is Read pages on the Browser tab.
+extension MacToolGroup {
+    /// Calendar's says it adds events: its permission prompt only mentions
+    /// reading, and macOS doesn't ask again before a write (M5 S4 review).
+    var whatJobsCanDo: String {
+        switch self {
+        case .calendar: return "Jobs can read your events and add new ones."
+        case .reminders: return "Jobs can list, add and complete reminders."
+        case .contacts: return "Jobs can look up names, emails and phone numbers."
+        case .files: return "Jobs can search with Spotlight and copy a file they found."
+        case .browserRead: return "Jobs can list the tabs you share in the extension and read one's text. They ask you before every read."
+        }
+    }
+
+    var settingsSystemImageName: String {
+        switch self {
+        case .calendar: return "calendar"
+        case .reminders: return "checklist"
+        case .contacts: return "person.crop.circle"
+        case .files: return "doc.text.magnifyingglass"
+        case .browserRead: return "doc.text"
+        }
     }
 }

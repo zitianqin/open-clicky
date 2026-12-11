@@ -42,11 +42,7 @@ public struct BrowserHostManifestInstallation: Sendable {
     // The supported browsers whose user data folder exists, in `BrowserFamily` order.
     public func installedBrowsers() -> [BrowserFamily] {
         BrowserFamily.allCases.filter { browserFamily in
-            guard let userDataFolder = try? NoFollowOpenFolder.open(userDataPathComponents(of: browserFamily), in: applicationSupportFolderURL) else {
-                return false
-            }
-            userDataFolder.close()
-            return true
+            (try? NoFollowOpenFolder.open(userDataPathComponents(of: browserFamily), in: applicationSupportFolderURL)) != nil
         }
     }
 
@@ -57,7 +53,6 @@ public struct BrowserHostManifestInstallation: Sendable {
         } catch .folderMissing {
             return .notSetUp
         }
-        defer { hostsFolder.close() }
         let existingContents: Data?
         do {
             existingContents = try hostsFolder.contents(ofFileNamed: manifestFileName)
@@ -69,8 +64,7 @@ public struct BrowserHostManifestInstallation: Sendable {
     }
 
     public func setUp(_ browserFamily: BrowserFamily) throws(NoFollowFolderFilesError) {
-        let hostsFolder = try NoFollowOpenFolder.open(hostsFolderPathComponents(of: browserFamily), in: applicationSupportFolderURL, creatingLast: true)
-        defer { hostsFolder.close() }
+        let hostsFolder = try NoFollowOpenFolder.open(hostsFolderPathComponents(of: browserFamily), in: applicationSupportFolderURL, creating: .lastFolder)
         try hostsFolder.replaceFile(named: manifestFileName, with: manifestFileContents)
     }
 
@@ -81,7 +75,6 @@ public struct BrowserHostManifestInstallation: Sendable {
         } catch .folderMissing {
             return
         }
-        defer { hostsFolder.close() }
         try hostsFolder.removeFile(named: manifestFileName)
     }
 
@@ -123,15 +116,17 @@ public enum BrowserExtensionCopyError: Error, Hashable, Sendable, CustomStringCo
     }
 }
 
-// Copies the extension the app ships (`Contents/Resources/BrowserExtension`, its files
-// only: the repo's tests, package.json and README are left out by the build's copy) into
-// `~/Library/Application Support/OpenClicky/BrowserExtension`, the folder the user picks in
-// the browser's Load unpacked. A copy rather than the bundle itself, so the browser keeps
-// a folder that doesn't move with the app or change under it while it runs. Written file by
-// file with `NoFollowOpenFolder` (atomic, no link followed); files the app no longer ships
-// are removed, so the copy is exactly the bundled extension.
+// Copies the extension the app ships (`Contents/Resources/BrowserExtension`, the files the
+// build's allow list puts there) into `~/Library/Application Support/OpenClicky/
+// BrowserExtension`, the folder the user picks in the browser's Load unpacked. A copy rather
+// than the bundle itself, so the browser keeps a folder that doesn't move with the app or
+// change under it while it runs. Written file by file with `NoFollowOpenFolder` (atomic, no
+// link followed); anything the app doesn't ship (a file, a link or a folder) is removed, so
+// the copy is exactly the bundled extension.
 public struct BrowserExtensionCopy: Sendable {
-    public static let folderPathComponents = ["OpenClicky", "BrowserExtension"]
+    // The extension folder's name, in the app's Resources and in the copy's place.
+    public static let extensionFolderName = "BrowserExtension"
+    public static let folderPathComponents = ["OpenClicky", extensionFolderName]
     // What says a folder holds an extension.
     static let manifestFileName = "manifest.json"
 
@@ -152,23 +147,21 @@ public struct BrowserExtensionCopy: Sendable {
     // Whether a copy is there (its manifest is), whatever its version.
     public func isCopied() -> Bool {
         guard let copiedFolder = try? NoFollowOpenFolder.open(Self.folderPathComponents, in: applicationSupportFolderURL) else { return false }
-        defer { copiedFolder.close() }
         return (try? copiedFolder.contents(ofFileNamed: Self.manifestFileName)) != nil
     }
 
-    // The bundled extension's files, by name. Only regular files directly in the folder:
-    // the shipped extension has no subfolders.
+    // The bundled extension's files, by name: the regular files directly in the folder
+    // (the shipped extension is flat; the build stops on anything else).
     func bundledFiles() throws(BrowserExtensionCopyError) -> [String: Data] {
         guard let bundledFolderURL,
               let bundledFolder = try? NoFollowOpenFolder.open([], in: bundledFolderURL) else {
             throw .bundledExtensionMissing
         }
-        defer { bundledFolder.close() }
         var bundledFilesByName: [String: Data] = [:]
-        do {
-            for fileName in try bundledFolder.fileNames() where !fileName.hasPrefix(".") {
-                if let fileContents = try bundledFolder.contents(ofFileNamed: fileName) {
-                    bundledFilesByName[fileName] = fileContents
+        do throws(NoFollowFolderFilesError) {
+            for folderEntry in try bundledFolder.entries() where folderEntry.kind == .regularFile && !folderEntry.name.hasPrefix(".") {
+                if let fileContents = try bundledFolder.contents(ofFileNamed: folderEntry.name) {
+                    bundledFilesByName[folderEntry.name] = fileContents
                 }
             }
         } catch {
@@ -180,17 +173,8 @@ public struct BrowserExtensionCopy: Sendable {
 
     public func copy() throws(BrowserExtensionCopyError) {
         let bundledFilesByName = try bundledFiles()
-        do throws(NoFollowFolderCreationError) {
-            try NoFollowFolderCreation.createFolder(at: Self.folderPathComponents, in: applicationSupportFolderURL)
-        } catch {
-            switch error {
-            case .linkOnTheWay: throw .folder(.linkOnTheWay)
-            case .failed(let detail): throw .folder(.failed(detail: detail))
-            }
-        }
-        do {
-            let copiedFolder = try NoFollowOpenFolder.open(Self.folderPathComponents, in: applicationSupportFolderURL)
-            defer { copiedFolder.close() }
+        do throws(NoFollowFolderFilesError) {
+            let copiedFolder = try NoFollowOpenFolder.open(Self.folderPathComponents, in: applicationSupportFolderURL, creating: .everyFolder)
             for (fileName, fileContents) in bundledFilesByName {
                 // Unchanged files are left as they are; a link or anything unreadable in a
                 // file's place is replaced.
@@ -199,8 +183,12 @@ public struct BrowserExtensionCopy: Sendable {
                     try copiedFolder.replaceFile(named: fileName, with: fileContents)
                 }
             }
-            for leftoverFileName in try copiedFolder.fileNames() where bundledFilesByName[leftoverFileName] == nil {
-                try copiedFolder.removeFile(named: leftoverFileName)
+            for leftoverEntry in try copiedFolder.entries() where bundledFilesByName[leftoverEntry.name] == nil {
+                if leftoverEntry.kind == .folder {
+                    try copiedFolder.removeFolderTree(named: leftoverEntry.name)
+                } else {
+                    try copiedFolder.removeFile(named: leftoverEntry.name)
+                }
             }
         } catch {
             throw .folder(error)

@@ -45,7 +45,7 @@ final class BrowserBrokerController: ObservableObject {
         brokerForJobTurns.withLock { $0 }
     }
 
-    /// On quit, with the jobs.
+    /// On quit, after the jobs.
     func shutDown() async {
         await stopListening()
     }
@@ -54,7 +54,11 @@ final class BrowserBrokerController: ObservableObject {
         if isListening {
             startListening()
         } else {
-            Task { await stopListening() }
+            // Forgotten at once, so turning the switch back on starts a new broker
+            // while this one is still shutting down.
+            if let broker = takeRunningBroker() {
+                Task { await broker.shutDown() }
+            }
         }
     }
 
@@ -80,10 +84,17 @@ final class BrowserBrokerController: ObservableObject {
         }
     }
 
+    /// Takes the running broker out of use synchronously (on the main actor),
+    /// then waits for it to shut down.
     private func stopListening() async {
-        guard let broker = runningBroker else { return }
+        guard let broker = takeRunningBroker() else { return }
+        await broker.shutDown()
+    }
+
+    private func takeRunningBroker() -> BrowserBroker? {
+        guard let broker = runningBroker else { return nil }
         runningBroker = nil
         brokerForJobTurns.withLock { $0 = nil }
-        await broker.shutDown()
+        return broker
     }
 }

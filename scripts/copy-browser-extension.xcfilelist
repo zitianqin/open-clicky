@@ -1,0 +1,11 @@
+$(SRCROOT)/BrowserExtension/manifest.json
+$(SRCROOT)/BrowserExtension/page-reader.js
+$(SRCROOT)/BrowserExtension/popup-requests.js
+$(SRCROOT)/BrowserExtension/popup.html
+$(SRCROOT)/BrowserExtension/popup.js
+$(SRCROOT)/BrowserExtension/service-worker.js
+$(SRCROOT)/BrowserExtension/shared-tabs.js
+$(SRCROOT)/BrowserExtension/site-policy.js
+$(SRCROOT)/BrowserExtension/wire-messages.js
+$(SRCROOT)/BrowserExtension/wire-names.js
+$(SRCROOT)/BrowserExtension/wire-protocol.js
