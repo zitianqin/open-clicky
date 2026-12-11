@@ -351,7 +351,7 @@ struct JobCenterTests {
 
         #expect(try harness.launchCount() == 2)
         let sentTurnLines = try harness.fakeCLI.loggedLines(at: harness.fakeCLI.standardInputLogURL)
-        #expect(sentTurnLines.contains { $0.contains(ClaudeJobLaunchArguments.continueWhereItStoppedTurnText) })
+        #expect(sentTurnLines.contains { $0.contains(JobTurn.continueWhereItStoppedText) })
         await jobCenter.shutDown()
     }
 
@@ -369,7 +369,7 @@ struct JobCenterTests {
         let collector = startCollecting(jobCenter)
         await jobCenter.start()
 
-        let expectedFailure = JobLifecycleState.finished(outcome: .failed(reason: .couldNotStart(detail: ClaudeJobSessionError.notAClaudeCodeJob(codexJobRecord.id).description)))
+        let expectedFailure = JobLifecycleState.finished(outcome: .failed(reason: .couldNotStart(detail: JobSessionError.wrongAgentKind(codexJobRecord.id, expectedAgentKind: .claudeCode).description)))
         await collector.waitUntil { $0.lifecycleState(of: codexJobRecord.id) == expectedFailure }
         #expect(try harness.launchCount() == 0)
         await jobCenter.shutDown()

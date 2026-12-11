@@ -184,7 +184,7 @@ struct ClaudeJobSessionTests {
         #expect(pendingApprovalRequests.map(\.requestID) == ["approval-1"])
         #expect(pendingApprovalRequests.first?.target == .files(paths: ["\(workingDirectoryPath)/output/hello.txt"]))
 
-        await #expect(throws: ClaudeJobSessionError.unknownApprovalRequest(requestID: "approval-2")) {
+        await #expect(throws: JobSessionError.unknownApprovalRequest(requestID: "approval-2")) {
             try await session.answerApproval(requestID: "approval-2", decision: .allowOnce)
         }
         try await session.answerApproval(requestID: "approval-1", decision: .allowOnce)
@@ -291,7 +291,7 @@ struct ClaudeJobSessionTests {
         let (collector, collection, run) = await startRunning(session)
         await collector.waitForUpdate(where: Self.isLifecycleState { $0 == .running })
         // Force stop is only offered while cancelling.
-        await #expect(throws: ClaudeJobSessionError.self) { try await session.forceStop() }
+        await #expect(throws: JobSessionError.self) { try await session.forceStop() }
         try await session.cancel()
         try await session.forceStop()
         try await run.value
@@ -492,7 +492,7 @@ struct ClaudeJobSessionTests {
             return
         }
         #expect(try fakeCLI.loggedLines(at: fakeCLI.argumentsLogURL).isEmpty)
-        await #expect(throws: ClaudeJobSessionError.alreadyRun) { try await session.run() }
+        await #expect(throws: JobSessionError.alreadyRun) { try await session.run() }
     }
 
     // MARK: Fail closed
@@ -786,7 +786,7 @@ struct ClaudeJobSessionTests {
         defer { harness.remove() }
         try await harness.store.update(harness.jobRecord.id) { jobRecord in jobRecord.pendingTurn = nil }
         let fakeCLI = try harness.makeFakeCLI(scriptBody: FakeClaudeJobCLI.logStandardInputUntilClosed)
-        await #expect(throws: ClaudeJobSessionError.noPendingTurn(harness.jobRecord.id)) {
+        await #expect(throws: JobSessionError.noPendingTurn(harness.jobRecord.id)) {
             try await harness.makeSession(for: fakeCLI).run()
         }
     }

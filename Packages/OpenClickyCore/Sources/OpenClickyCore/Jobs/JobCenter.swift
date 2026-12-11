@@ -48,7 +48,7 @@ public enum JobCenterError: Error, Hashable, Sendable, CustomStringConvertible {
     // Approvals and Force stop need the job's running session.
     case jobNotRunning(JobID)
     case store(JobStoreError)
-    case session(ClaudeJobSessionError)
+    case session(JobSessionError)
 
     public var description: String {
         switch self {
@@ -687,7 +687,7 @@ public actor JobCenter {
         case .success(let configuration):
             let session = ClaudeJobSession(jobID: jobID, store: store, configuration: configuration)
             activeJobRunsByJobID[jobID]?.phase = .running(session)
-            let sessionMisuse = await withTaskGroup(of: ClaudeJobSessionError?.self) { sessionWork in
+            let sessionMisuse = await withTaskGroup(of: JobSessionError?.self) { sessionWork in
                 sessionWork.addTask { [eventsContinuation] in
                     for await sessionUpdate in session.updates {
                         Self.forward(sessionUpdate, of: jobID, to: eventsContinuation)
@@ -695,14 +695,14 @@ public actor JobCenter {
                     return nil
                 }
                 sessionWork.addTask {
-                    do throws(ClaudeJobSessionError) {
+                    do throws(JobSessionError) {
                         try await session.run()
                         return nil
                     } catch {
                         return error
                     }
                 }
-                var sessionMisuse: ClaudeJobSessionError?
+                var sessionMisuse: JobSessionError?
                 for await childResult in sessionWork {
                     if let childResult {
                         sessionMisuse = childResult

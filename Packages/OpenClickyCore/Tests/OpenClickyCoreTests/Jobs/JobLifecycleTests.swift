@@ -190,6 +190,18 @@ struct JobLifecycleTests {
         #expect(!String(decoding: try JSONEncoder().encode(decodedRecord), as: UTF8.self).contains(#""needsYou""#))
     }
 
+    // A record's agent is stored as `AgentKind`'s raw value, the same names the records
+    // written before `AgentKind` became the job's kind used, so every job.json still loads.
+    @Test func aStoredRecordsAgentKindDecodesByItsRawValue() throws {
+        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Report", brief: "Write it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: .now)
+        let storedRecordText = String(decoding: try JSONEncoder().encode(jobRecord), as: UTF8.self)
+        #expect(storedRecordText.contains(#""agentKind":"claudeCode""#))
+        #expect(try JSONDecoder().decode(JobRecord.self, from: Data(storedRecordText.utf8)).agentKind == .claudeCode)
+
+        let codexRecordText = storedRecordText.replacingOccurrences(of: #""agentKind":"claudeCode""#, with: #""agentKind":"codex""#)
+        #expect(try JSONDecoder().decode(JobRecord.self, from: Data(codexRecordText.utf8)).agentKind == .codex)
+    }
+
     private static func shortName(_ lifecycleState: JobLifecycleState) -> String {
         switch lifecycleState {
         case .queued: "queued"

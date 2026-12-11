@@ -1,46 +1,6 @@
 import Foundation
 import os
 
-// What a running job tells the app, in order. The stream ends when the turn's process
-// has exited and the record holds the turn's outcome.
-public enum JobSessionUpdate: Sendable, Equatable {
-    // The record after a change: lifecycle state, plan, usage or final message.
-    case recordChanged(JobRecord)
-    // One line about what the agent is doing now.
-    case activityChanged(String)
-    // Stream-only, like the activity line: not kept in the record, so the app shows it
-    // for this turn and it is gone after a relaunch.
-    // Tools the job asked for that this CLI doesn't have (it drops unknown names
-    // silently); the job runs without them.
-    case requestedToolsUnavailable(toolNames: [String])
-}
-
-// Misuse of a session, as opposed to a job failing (which the record reports).
-public enum ClaudeJobSessionError: Error, Hashable, Sendable, CustomStringConvertible {
-    case alreadyRun
-    case notAClaudeCodeJob(JobID)
-    // The queued job has no `pendingTurn` to run.
-    case noPendingTurn(JobID)
-    // No pending request has this id (already answered, or never asked).
-    case unknownApprovalRequest(requestID: String)
-    case store(JobStoreError)
-
-    public var description: String {
-        switch self {
-        case .alreadyRun:
-            return "This job session has already run its turn"
-        case .notAClaudeCodeJob(let jobID):
-            return "Job \(jobID.shortID) isn't a Claude Code job"
-        case .noPendingTurn(let jobID):
-            return "Job \(jobID.shortID) has no turn waiting to run"
-        case .unknownApprovalRequest(let requestID):
-            return "The job isn't waiting on approval request \(requestID)"
-        case .store(let storeError):
-            return storeError.description
-        }
-    }
-}
-
 // Runs one turn of a background job on the user's Claude Code CLI: the record's
 // `pendingTurn`, the brief in a new session or a follow-up in the existing one. One
 // process per turn: it is spawned for the turn and exits once the turn's `result` has
@@ -166,7 +126,7 @@ public actor ClaudeJobSession {
     // the record holds the outcome. Throws only for misuse (a job that isn't a queued
     // Claude job with a turn waiting, run twice); a job that fails is reported through
     // its record.
-    public func run() async throws(ClaudeJobSessionError) {
+    public func run() async throws(JobSessionError) {
         guard !hasRun else { throw .alreadyRun }
         hasRun = true
         defer { updatesContinuation.finish() }
@@ -175,7 +135,7 @@ public actor ClaudeJobSession {
             throw .store(.unknownJob(jobID))
         }
         guard queuedJobRecord.agentKind == .claudeCode else {
-            throw .notAClaudeCodeJob(jobID)
+            throw .wrongAgentKind(jobID, expectedAgentKind: .claudeCode)
         }
         // A cancel that landed before `run()` read the record finished the queued job;
         // there is nothing to run, and the caller did nothing wrong.
@@ -279,7 +239,7 @@ public actor ClaudeJobSession {
 
     // The user's answer to a pending approval. Cancel cancels the whole job: Claude has no
     // answer that refuses and stops the turn at once.
-    public func answerApproval(requestID: String, decision: JobApprovalDecision) async throws(ClaudeJobSessionError) {
+    public func answerApproval(requestID: String, decision: JobApprovalDecision) async throws(JobSessionError) {
         guard let approvalRequest = pendingApprovalRequestsByID[requestID] else {
             throw .unknownApprovalRequest(requestID: requestID)
         }
@@ -301,7 +261,7 @@ public actor ClaudeJobSession {
     // Stops the job: pending approvals are denied, then the turn is interrupted. The job
     // finishes as cancelled when the turn's `result` (or the process's exit) arrives. A
     // job that hasn't started yet is cancelled at once.
-    public func cancel() async throws(ClaudeJobSessionError) {
+    public func cancel() async throws(JobSessionError) {
         let cancellingJobRecord: JobRecord
         do {
             cancellingJobRecord = try await store.applyLifecycleEvent(.cancelRequested, to: jobID, at: .now)
@@ -323,7 +283,7 @@ public actor ClaudeJobSession {
 
     // The user's Force stop while cancelling: ends the CLI's process group. Pressing it
     // again signals the group again.
-    public func forceStop() async throws(ClaudeJobSessionError) {
+    public func forceStop() async throws(JobSessionError) {
         if case .cancelling(_, forceStopRequested: true)? = await store.record(for: jobID)?.lifecycleState {
             // Already requested: the group is signalled again below.
         } else {
@@ -743,7 +703,7 @@ public actor ClaudeJobSession {
         }
         let turnUsage = turnResult.usageSinceLastResult
         await updateRecord { jobRecord in
-            jobRecord.usage = Self.usage(jobRecord.usage, adding: turnUsage)
+            jobRecord.usage = jobRecord.usage?.adding(turnUsage) ?? turnUsage
             jobRecord.latestTurnRefusals = turnRefusals
             if let finalMessage {
                 jobRecord.latestFinalMessage = finalMessage
@@ -759,22 +719,6 @@ public actor ClaudeJobSession {
         }
         decideTurnOutcome(turnOutcome)
         endTurnInput()
-    }
-
-    static func usage(_ earlierUsage: JobUsage?, adding turnUsage: JobUsage) -> JobUsage {
-        guard let earlierUsage else { return turnUsage }
-        let estimatedCostUSD: Decimal?
-        if let earlierCostUSD = earlierUsage.estimatedCostUSD, let turnCostUSD = turnUsage.estimatedCostUSD {
-            estimatedCostUSD = earlierCostUSD + turnCostUSD
-        } else {
-            estimatedCostUSD = earlierUsage.estimatedCostUSD ?? turnUsage.estimatedCostUSD
-        }
-        return JobUsage(
-            inputTokens: earlierUsage.inputTokens + turnUsage.inputTokens,
-            outputTokens: earlierUsage.outputTokens + turnUsage.outputTokens,
-            cachedInputTokens: earlierUsage.cachedInputTokens + turnUsage.cachedInputTokens,
-            estimatedCostUSD: estimatedCostUSD
-        )
     }
 
     private func unexpectedExitDetail(_ exitReport: AgentProcessExitReport) -> String {
@@ -826,7 +770,7 @@ public actor ClaudeJobSession {
 
     // Applies a lifecycle event; returns false if the job is failing because the record
     // couldn't be saved. Other refusals are the caller's misuse and are thrown.
-    private func applyLifecycleEventFailingJobIfUnsaved(_ event: JobLifecycleEvent) async throws(ClaudeJobSessionError) -> Bool {
+    private func applyLifecycleEventFailingJobIfUnsaved(_ event: JobLifecycleEvent) async throws(JobSessionError) -> Bool {
         do {
             publish(try await store.applyLifecycleEvent(event, to: jobID, at: .now))
             return true
