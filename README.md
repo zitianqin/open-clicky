@@ -16,13 +16,13 @@ Its brain is the agent CLI you already have on your Mac, signed in with your own
 
 1. Download the latest `OpenClicky-<version>.zip` from [GitHub Releases](https://github.com/zitianqin/openclicky/releases) and unzip it.
 2. Move OpenClicky.app to your Applications folder.
-3. Open it. If the release says it isn't notarized, macOS blocks the first launch: right-click the app and choose **Open** (macOS 14), or open it once and then click **Open Anyway** in System Settings › Privacy & Security (macOS 15 and later).
+3. Open it. Releases aren't notarized by Apple, so macOS blocks the first launch: right-click the app and choose **Open** (macOS 14), or open it once and then click **Open Anyway** in System Settings › Privacy & Security (macOS 15 and later). You do this once, on the first install.
 
 ### Updates
 
 OpenClicky (any release after 0.8.0) checks GitHub Releases for a new version once a day (on by default) and offers to install it; the update is verified with OpenClicky's update-signing key before it's installed. Turn the daily check off with **Check for updates automatically** in Settings › General; **Check for Updates…** there checks at any time. If an update turns up while you're in another app, the menu bar panel says so until you look at it. Version 0.8.0 and earlier can't update themselves: download a newer release once by hand.
 
-Updating a build that isn't notarized (signed ad hoc), by hand or through the update check, loses its permissions, because macOS identifies it by its code hash, which changes with every build. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone, and Calendars, Reminders, Contacts and the Desktop, Documents and Downloads folders if you use Calendar in chat or Mac apps, if asked; for the folders, turn **Desktop, Documents and Downloads** off and on in Settings › Connectors). A Developer ID build avoids this. An ad hoc update also makes the Keychain ask again, once per saved connector secret, the first time a job uses it; click Always Allow.
+Releases after 0.8.0 are signed with OpenClicky's own certificate, so updating from one of them to a later one, by hand or through the update check, keeps the permissions you granted. Updating from 0.8.0 or earlier (signed ad hoc) loses them once, and so would updating to a release signed ad hoc (its release notes say so) or with a new certificate, because macOS then sees a different app. After such an update, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone, and Calendars, Reminders, Contacts and the Desktop, Documents and Downloads folders if you use Calendar in chat or Mac apps, if asked; for the folders, turn **Desktop, Documents and Downloads** off and on in Settings › Connectors). Such an update also makes the Keychain ask again, once per saved connector secret, the first time a job uses it; click Always Allow.
 
 ## Build and run
 

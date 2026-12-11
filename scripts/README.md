@@ -9,7 +9,7 @@ scripts/release.sh 0.2.0 --dry-run   # build the zip, appcast and notes, publish
 scripts/release.sh 0.2.0             # release for real
 ```
 
-Run it from the main checkout, on `main`, with a clean tree that matches `origin/main`. A real release refuses otherwise (a dry run only warns, so you can try it from a branch). It also refuses if the tag or release already exists, if `gh` isn't logged in, or if the update-signing key below is missing or isn't the one in `OpenClicky/Info.plist`.
+Run it from the main checkout, on `main`, with a clean tree that matches `origin/main`. A real release refuses otherwise (a dry run only warns, so you can try it from a branch). It also refuses if the tag or release already exists, if `gh` isn't logged in, if the update-signing key below is missing or isn't the one in `OpenClicky/Info.plist`, or if `OPENCLICKY_SIGNING_IDENTITY` names no certificate in your Keychain.
 
 ### Update signing key
 
@@ -24,14 +24,14 @@ plutil -insert SUPublicEDKey -string "$("$sparkle_packages/artifacts/sparkle/Spa
 rm -rf "$sparkle_packages"
 ```
 
-Then commit the `Info.plist` change through a PR like any other. `generate_keys` keeps an existing key rather than replacing it; allow its Keychain prompts. Every app released since then trusts only this key, so **back it up** (`generate_keys -x <file>` exports it; keep the file somewhere safe, not in the repository) and, on another Mac, import it with `generate_keys -f <file>` instead of creating a new one. A release with a different key would never reach people on the earlier versions: an ad-hoc build's code signature changes with every build, so the EdDSA key is the only thing Sparkle can check it by.
+Then commit the `Info.plist` change through a PR like any other. `generate_keys` keeps an existing key rather than replacing it; allow its Keychain prompts. Every app released since then trusts only this key, so **back it up** (`generate_keys -x <file>` exports it; keep the file somewhere safe, not in the repository) and, on another Mac, import it with `generate_keys -f <file>` instead of creating a new one. Sparkle installs an update when its EdDSA signature verifies against the running app's key, or its code signature matches the running app's designated requirement; with the EdDSA signature valid, a changed code signature is accepted as long as it's valid. So a certificate-signed release can replace an ad-hoc one, and a new certificate can replace a lost one, but a release signed with a different EdDSA key would only reach people whose code signature it also matches, and never anyone on an ad-hoc build.
 
 What it does, in order:
 
 1. Sets `MARKETING_VERSION` to the version and `CURRENT_PROJECT_VERSION` to the previous release's build number + 1 (1 for the first release).
 2. Checks load once and stops if the 1-minute load average is at or above 0.7 × the core count (retry later). Then runs `swift test` in `Packages/OpenClickyCore` (never the live CLI tests).
 3. `xcodebuild archive`s a Release build into a temporary folder, and stops if the app lacks the bundled skills' `THIRD_PARTY_NOTICES.md` (inside `OpenClickyCore_OpenClickyCore.bundle`) or its `SUPublicEDKey` isn't the Keychain key's. Before building it resolves the Swift packages, takes Sparkle's tools (`generate_keys`, `generate_appcast`, `sign_update`) from the pinned Sparkle package, and checks the key (`generate_keys -p`, which only reads it) and that `SUFeedURL` is this repository's `releases/latest/download/appcast.xml`.
-4. Signs inside-out, as Sparkle's [code signing guide](https://sparkle-project.org/documentation/sandboxing/) lays out (never `--deep`): Sparkle's `Installer.xpc`, `Downloader.xpc` (keeping its entitlements), `Autoupdate` and `Updater.app`, then `Sparkle.framework`, then the Mac apps helper (`Contents/MacOS/openclicky-mac-tools`) with its own entitlements (`OpenClickyMacTools/openclicky-mac-tools.entitlements`: Calendars and Contacts) and the browser bridge (`Contents/MacOS/openclicky-browser-bridge`) with none, then the app over it all, keeping the app's entitlements. Everything gets the hardened runtime. It stops unless each of these verifies (`codesign --verify --strict`) with the hardened runtime (and, with a Developer ID, the release's team), and the helper and bridge are signed with exactly the expected entitlement keys, counted: the helper's read from its entitlements file with `plutil`, none for the bridge. An ad-hoc build is signed with `com.apple.security.cs.disable-library-validation`, because library validation only loads frameworks from the app's own team and an ad-hoc signature has none, so the app couldn't load Sparkle (measured); a Developer ID build keeps library validation, and the script stops if either is the other way round. Signs: with Developer ID, notarizes and staples if both `OPENCLICKY_DEVELOPER_ID_IDENTITY` (for example `Developer ID Application: Your Name (TEAMID)`) and `OPENCLICKY_NOTARY_PROFILE` (an `xcrun notarytool store-credentials` profile) are set; otherwise ad hoc, which means downloaders have to allow the app by hand the first time, and every update loses the Screen Recording, Accessibility and Microphone grants (macOS identifies an ad-hoc build by its code hash). After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone if asked).
+4. Signs inside-out, as Sparkle's [code signing guide](https://sparkle-project.org/documentation/sandboxing/) lays out (never `--deep`): Sparkle's `Installer.xpc`, `Downloader.xpc` (keeping its entitlements), `Autoupdate` and `Updater.app`, then `Sparkle.framework`, then the Mac apps helper (`Contents/MacOS/openclicky-mac-tools`) with its own entitlements (`OpenClickyMacTools/openclicky-mac-tools.entitlements`: Calendars and Contacts) and the browser bridge (`Contents/MacOS/openclicky-browser-bridge`) with none, then the app over it all, keeping the app's entitlements. Everything gets the hardened runtime. It stops unless each of these verifies (`codesign --verify --strict`) with the hardened runtime (with a Developer ID, also the release's team; with a certificate, a designated requirement naming that certificate's leaf hash), and the helper and bridge are signed with exactly the expected entitlement keys, counted: the helper's read from its entitlements file with `plutil`, none for the bridge. See **Signing modes** below for which signature it uses. Builds not signed with a Developer ID are signed with `com.apple.security.cs.disable-library-validation`: library validation only loads frameworks from the app's own team, and an ad-hoc or self-made certificate has none, so the app couldn't load Sparkle (measured for both); a Developer ID build keeps library validation, and the script stops if either is the other way round.
 5. Zips the app as `OpenClicky-<version>.zip` (`ditto --sequesterRsrc`, as Sparkle's publishing guide does) with a `.sha256`, and writes release notes: install steps, the minimum macOS read from the built app, a link to the README's Requirements at the tag, and GitHub's generated notes since the previous `v*` tag.
 6. Writes `appcast.xml` with `generate_appcast` from a folder holding just this zip and GitHub's notes: one item, its version, minimum macOS and architectures read from the app in the zip, the zip's address in this release, the notes Sparkle's update alert shows, and the zip's EdDSA signature (made with the Keychain key; `generate_appcast` caches what it unpacks in `~/Library/Caches/Sparkle_generate_appcast`). It stops unless the feed has one item for this build, points at this zip, and its signature verifies against the zip (`sign_update --verify`). Each release publishes its own `appcast.xml`, and apps read the latest release's (`releases/latest/download/appcast.xml`).
 7. Commits "Release v<version>", tags it, pushes both, and creates the GitHub release on the repository `origin` points at, with the zip, its checksum and `appcast.xml`. If the push is rejected (for example because `main` moved), it deletes the local tag and its own release commit so you can pull and rerun. If creating the release fails, it prints the commands to finish it.
@@ -39,6 +39,55 @@ What it does, in order:
 The zip, checksum, notes and appcast stay in a temporary folder whose path is printed at the end. The build folder is deleted on exit, and the version change is undone if the script stops before committing.
 
 `--dry-run` stops before step 7 and undoes the version change. It still needs the update-signing key, since it writes the signed appcast.
+
+### Signing modes
+
+The script picks one from the environment, before it builds anything:
+
+| Set | Mode | First launch | Updates keep permissions |
+|---|---|---|---|
+| `OPENCLICKY_DEVELOPER_ID_IDENTITY` (for example `Developer ID Application: Your Name (TEAMID)`) and `OPENCLICKY_NOTARY_PROFILE` (an `xcrun notarytool store-credentials` profile) | Developer ID: signed with a secure timestamp, notarized and stapled | Opens normally | Yes |
+| `OPENCLICKY_SIGNING_IDENTITY`: a code-signing certificate's name or SHA-1, in your login Keychain | Certificate: signed with that certificate, `--timestamp=none` (Apple's timestamp service only serves Apple's certificates), not notarized | Blocked once: right-click › **Open** (macOS 14) or **Open Anyway** in System Settings › Privacy & Security (macOS 15+) | Yes |
+| Neither | Ad hoc (with a warning) | Blocked once, as above | **No**: every update loses Screen Recording, Accessibility, Microphone and the other grants |
+
+Setting the certificate together with the Developer ID variables is refused. The certificate must match exactly one Keychain identity (use its SHA-1 if two share a name), and the script signs by its SHA-1.
+
+Why the certificate mode keeps permissions: macOS (and Sparkle's Apple code-signing check) recognises an app by its designated requirement. An ad-hoc build's is its own code hash, so every build is a stranger. A certificate-signed build's is `identifier "com.openclicky.OpenClicky" and certificate leaf = H"<the certificate's SHA-1>"`, the same for every release signed with that certificate. The certificate doesn't need to be trusted by macOS for this (`security find-identity` lists a self-made one as `CSSMERR_TP_NOT_TRUSTED`, and it still signs).
+
+### Signing certificate
+
+A self-made certificate costs nothing. Make one once, on the Mac that releases (any name works; this one is only an example):
+
+```bash
+certificate_folder=$(mktemp -d)
+cat > "$certificate_folder/certificate.cnf" <<'CNF'
+[req]
+distinguished_name = subject
+prompt = no
+x509_extensions = codesigning
+[subject]
+CN = OpenClicky Release Signing
+[codesigning]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+CNF
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$certificate_folder/certificate.cnf" \
+  -keyout "$certificate_folder/key.pem" -out "$certificate_folder/certificate.pem"
+openssl pkcs12 -export -name "OpenClicky Release Signing" -inkey "$certificate_folder/key.pem" \
+  -in "$certificate_folder/certificate.pem" -out "$certificate_folder/certificate.p12" -passout pass:import-only
+# -T lets codesign use the key without asking each time.
+security import "$certificate_folder/certificate.p12" -k ~/Library/Keychains/login.keychain-db \
+  -P import-only -T /usr/bin/codesign
+rm -rf "$certificate_folder"
+security find-identity -p codesigning   # note the SHA-1 next to the name
+```
+
+Then release with `OPENCLICKY_SIGNING_IDENTITY="OpenClicky Release Signing" scripts/release.sh <version>` (or the SHA-1). Set it in your shell profile so no release goes out ad hoc by accident. The certificate lasts ten years (`-days 3650`); a codesign signature made with it stays valid after it expires, but releases after that need a new one.
+
+**Back it up.** Open Keychain Access, find the certificate under My Certificates (with its private key), choose File › Export Items…, save it as a `.p12` with a strong password, and keep that file somewhere safe outside the repository. On another Mac, import it with `security import <file>.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign` (it asks for the password).
+
+**If it's lost**, a new certificate gives the next release a different designated requirement: everyone who updates to it loses OpenClicky's permissions once (as with an ad-hoc update) and keeps them from then on. Sparkle still installs that update, because the EdDSA key vouches for it (see Update signing key), as long as the update-signing key isn't lost too.
 
 ## vendor-hermes-skills.sh
 
