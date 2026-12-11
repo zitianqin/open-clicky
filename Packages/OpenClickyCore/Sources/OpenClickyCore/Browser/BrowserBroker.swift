@@ -1,0 +1,334 @@
+import Darwin
+import Foundation
+import os
+
+// The app's end of the browser connection (plan Revision 1 items 1, 6 and 8). It listens
+// on one socket; each browser that runs OpenClicky's extension starts the bridge, which
+// connects as a `bridge`, and each job turn with browser tools starts the Mac apps helper,
+// which connects as a `helper` with the turn's one-shot token. The broker routes each
+// helper tool call to the right bridge, waits at most `requestTimeout` for its answer,
+// cuts it to the read limits and checks every address it returns against the site policy
+// again, whatever the extension did.
+//
+// Bridge connections are numbered from 1 in the order they arrive; a tab is named by its
+// connection number and the browser's own tab id (`BrowserTabReference`), so tabs of two
+// browsers never mix. Every connection's peer must be signed as the bundled bridge or
+// helper (the same code directory hash, read from the app's own bundle at launch).
+public actor BrowserBroker: BrowserTurnTokenIssuing {
+    public static let defaultRequestTimeout: Duration = .seconds(20)
+    // The broker's socket carries the extension's messages, up to their cap, both ways.
+    static let maximumSocketMessageByteCount = NativeMessagingFrame.maximumExtensionMessageByteCount
+
+    private struct PendingExtensionRequest {
+        let bridgeConnectionNumber: Int64
+        let continuation: CheckedContinuation<ExtensionRequestOutcome, Never>
+        let timeoutTask: Task<Void, Never>
+    }
+
+    enum ExtensionRequestOutcome: Sendable {
+        case answered(BrowserExtensionResponse)
+        case refused(BrowserBrokerRefusal)
+    }
+
+    private let logger = Logger(subsystem: "com.openclicky", category: "BrowserBroker")
+    private let peerIdentityReader: any BrowserPeerIdentityReading
+    private let expectedBridgeIdentity: BrowserCodeIdentity?
+    private let expectedHelperIdentity: BrowserCodeIdentity?
+    private let blockedSitesProvider: @Sendable () async -> [BrowserSitePattern]
+    private let requestTimeout: Duration
+    private let readLimits: BrowserReadLimits
+
+    private var bridgeChannelsByConnectionNumber: [Int64: NativeMessagingChannel] = [:]
+    private var nextBridgeConnectionNumber: Int64 = 1
+    private var pendingExtensionRequestsByID: [Int64: PendingExtensionRequest] = [:]
+    private var nextExtensionRequestID: Int64 = 1
+    // Tokens issued and not yet dropped; a spent one maps to its helper's channel.
+    private var liveTurnTokens: Set<String> = []
+    private var helperChannelsByTurnToken: [String: NativeMessagingChannel] = [:]
+    private var acceptSource: DispatchSourceRead?
+
+    // `expectedBridgeIdentity` and `expectedHelperIdentity` are the bundled programs'
+    // (`BrowserCodeIdentity.ofExecutable`); nil (one missing from the bundle) refuses
+    // every peer in that role.
+    public init(expectedBridgeExecutableURL: URL?, expectedHelperExecutableURL: URL?, blockedSitesProvider: @escaping @Sendable () async -> [BrowserSitePattern]) {
+        self.init(
+            peerIdentityReader: SecurityFrameworkPeerIdentityReader(),
+            expectedBridgeIdentity: expectedBridgeExecutableURL.flatMap(BrowserCodeIdentity.ofExecutable(at:)),
+            expectedHelperIdentity: expectedHelperExecutableURL.flatMap(BrowserCodeIdentity.ofExecutable(at:)),
+            blockedSitesProvider: blockedSitesProvider,
+            requestTimeout: Self.defaultRequestTimeout,
+            readLimits: .standard)
+    }
+
+    init(peerIdentityReader: any BrowserPeerIdentityReading, expectedBridgeIdentity: BrowserCodeIdentity?, expectedHelperIdentity: BrowserCodeIdentity?, blockedSitesProvider: @escaping @Sendable () async -> [BrowserSitePattern], requestTimeout: Duration, readLimits: BrowserReadLimits) {
+        self.peerIdentityReader = peerIdentityReader
+        self.expectedBridgeIdentity = expectedBridgeIdentity
+        self.expectedHelperIdentity = expectedHelperIdentity
+        self.blockedSitesProvider = blockedSitesProvider
+        self.requestTimeout = requestTimeout
+        self.readLimits = readLimits
+    }
+
+    // Makes the socket folder and listens in it. Connections are taken as they arrive
+    // (a dispatch read source on the listening socket; no polling).
+    public func startListening() throws(BrowserBrokerSocketError) {
+        try startListening(inBaseFolder: BrowserBrokerSocketLocation.folderBaseURL)
+    }
+
+    func startListening(inBaseFolder baseFolderURL: URL) throws(BrowserBrokerSocketError) {
+        guard acceptSource == nil else { return }
+        try BrowserBrokerSocketLocation.prepareFolder(inBaseFolder: baseFolderURL)
+        let listeningSocket = try UnixDomainSocket.listen(at: BrowserBrokerSocketLocation.socketURL(inBaseFolder: baseFolderURL))
+        let newAcceptSource = DispatchSource.makeReadSource(fileDescriptor: listeningSocket, queue: DispatchQueue(label: "OpenClicky browser broker accept"))
+        newAcceptSource.setEventHandler { [weak self] in
+            let connectedSocket = accept(listeningSocket, nil, nil)
+            guard connectedSocket >= 0, let self else { return }
+            UnixDomainSocket.prepare(connectedSocket)
+            Task { await self.adoptConnection(connectedSocket) }
+        }
+        newAcceptSource.setCancelHandler { close(listeningSocket) }
+        newAcceptSource.resume()
+        acceptSource = newAcceptSource
+    }
+
+    // Closes the socket and every connection; waiting calls are answered as not connected.
+    public func shutDown() {
+        acceptSource?.cancel()
+        acceptSource = nil
+        bridgeChannelsByConnectionNumber.values.forEach { $0.close() }
+        helperChannelsByTurnToken.values.forEach { $0.close() }
+        for requestID in Array(pendingExtensionRequestsByID.keys) {
+            finishExtensionRequest(requestID, with: .refused(.browserNotConnected))
+        }
+    }
+
+    public func issueTurnToken() -> String {
+        let token = BrowserHelperTurnToken.generate()
+        liveTurnTokens.insert(token)
+        return token
+    }
+
+    // The turn ended: its token can't be spent any more, and its helper is disconnected.
+    public func dropTurnToken(_ token: String) {
+        liveTurnTokens.remove(token)
+        helperChannelsByTurnToken.removeValue(forKey: token)?.close()
+    }
+
+    // One accepted (or, in tests, paired) socket. The peer's identity is read before
+    // anything else; its first message must be a hello for a role it is signed for.
+    func adoptConnection(_ connectedSocket: Int32) async {
+        let peerIdentity = peerIdentityReader.identityOfPeer(onSocket: connectedSocket)
+        let channel = NativeMessagingChannel(connectedSocket: connectedSocket, maximumIncomingMessageByteCount: Self.maximumSocketMessageByteCount, maximumOutgoingMessageByteCount: Self.maximumSocketMessageByteCount, label: "browser broker connection")
+        var acceptedPeer: AcceptedPeer?
+        for await message in channel.messages {
+            switch acceptedPeer {
+            case nil:
+                acceptedPeer = acceptPeer(saying: message, peerIdentity: peerIdentity, over: channel)
+                if acceptedPeer == nil { channel.close() }
+            case .bridge(let bridgeConnectionNumber):
+                receiveExtensionMessage(message, fromBridge: bridgeConnectionNumber)
+            case .helper:
+                receiveHelperMessage(message, over: channel)
+            }
+        }
+        switch acceptedPeer {
+        case nil:
+            break
+        case .bridge(let bridgeConnectionNumber):
+            bridgeChannelsByConnectionNumber.removeValue(forKey: bridgeConnectionNumber)
+            logger.info("Browser \(bridgeConnectionNumber) disconnected")
+            for (requestID, pendingRequest) in pendingExtensionRequestsByID where pendingRequest.bridgeConnectionNumber == bridgeConnectionNumber {
+                finishExtensionRequest(requestID, with: .refused(.browserNotConnected))
+            }
+        case .helper(let turnToken):
+            if helperChannelsByTurnToken[turnToken] === channel {
+                helperChannelsByTurnToken.removeValue(forKey: turnToken)
+            }
+        }
+    }
+
+    private enum AcceptedPeer {
+        case bridge(connectionNumber: Int64)
+        case helper(turnToken: String)
+    }
+
+    private func acceptPeer(saying helloMessage: Data, peerIdentity: BrowserCodeIdentity?, over channel: NativeMessagingChannel) -> AcceptedPeer? {
+        guard let hello = try? JSONDecoder().decode(BrowserBrokerHello.self, from: helloMessage),
+              hello.version == BrowserWireProtocol.version else {
+            logger.error("Refused a browser connection: no readable hello of this version")
+            return nil
+        }
+        switch hello.role {
+        case .bridge:
+            guard let peerIdentity, let expectedBridgeIdentity, peerIdentity.isSameBuild(as: expectedBridgeIdentity) else {
+                logger.error("Refused a bridge connection: not signed as the bundled bridge")
+                return nil
+            }
+            let bridgeConnectionNumber = nextBridgeConnectionNumber
+            nextBridgeConnectionNumber += 1
+            bridgeChannelsByConnectionNumber[bridgeConnectionNumber] = channel
+            logger.info("Browser \(bridgeConnectionNumber) connected")
+            return .bridge(connectionNumber: bridgeConnectionNumber)
+        case .helper:
+            guard let peerIdentity, let expectedHelperIdentity, peerIdentity.isSameBuild(as: expectedHelperIdentity) else {
+                logger.error("Refused a helper connection: not signed as the bundled helper")
+                return nil
+            }
+            guard let token = hello.token, liveTurnTokens.contains(token), helperChannelsByTurnToken[token] == nil else {
+                logger.error("Refused a helper connection: its turn token is unknown, spent or dropped")
+                return nil
+            }
+            helperChannelsByTurnToken[token] = channel
+            return .helper(turnToken: token)
+        }
+    }
+
+    private func receiveHelperMessage(_ message: Data, over channel: NativeMessagingChannel) {
+        guard let toolCall = try? JSONDecoder().decode(BrowserBrokerToolCall.self, from: message) else {
+            // A call with no readable id can't be answered (S2 rule b); one with an id is
+            // answered as unreadable.
+            if let envelope = try? JSONDecoder().decode(BrowserMessageIDEnvelope.self, from: message) {
+                send(BrowserBrokerToolResult(callID: envelope.id, outcome: .refused(.responseUnreadable)), to: channel)
+            }
+            return
+        }
+        // Each call runs on its own, so a slow page doesn't hold up a listing.
+        Task {
+            let outcome = await self.outcome(of: toolCall.request)
+            self.send(BrowserBrokerToolResult(callID: toolCall.callID, outcome: outcome), to: channel)
+        }
+    }
+
+    private func send(_ toolResult: BrowserBrokerToolResult, to channel: NativeMessagingChannel) {
+        guard let encodedResult = try? JSONEncoder().encode(toolResult), channel.send(encodedResult) else {
+            logger.error("Couldn't send a browser tool result to the helper")
+            return
+        }
+    }
+
+    // One tool call's result. Every address that comes back is checked against the site
+    // policy here, with the blocked sites as they are now.
+    func outcome(of request: BrowserToolRequest) async -> BrowserBrokerToolResult.Outcome {
+        let blockedSites = await blockedSitesProvider()
+        let sitePolicy = BrowserSitePolicy(blockedSites: blockedSites)
+        switch request {
+        case .listSharedTabs:
+            let connectionNumbers = bridgeChannelsByConnectionNumber.keys.sorted()
+            guard !connectionNumbers.isEmpty else { return .refused(.noBrowserConnected) }
+            var sharedTabs: [BrowserBrokerSharedTab] = []
+            var didAnyBrowserList = false
+            var firstRefusal: BrowserBrokerRefusal?
+            for connectionNumber in connectionNumbers {
+                switch await askExtension(onBridge: connectionNumber, body: .listSharedTabs, blockedSites: blockedSites) {
+                case .answered(let response):
+                    switch response.outcome {
+                    case .sharedTabs(let browserSharedTabs):
+                        didAnyBrowserList = true
+                        sharedTabs += browserSharedTabs
+                            .filter { sitePolicy.refusal(forAddress: $0.address) == nil }
+                            .map { BrowserBrokerSharedTab(browserConnectionNumber: connectionNumber, tabID: $0.tabID, address: $0.address, title: $0.title) }
+                    case .refused(let commandRefusal):
+                        firstRefusal = firstRefusal ?? .extensionRefused(commandRefusal)
+                    case .page:
+                        firstRefusal = firstRefusal ?? .responseUnreadable
+                    }
+                case .refused(let brokerRefusal):
+                    firstRefusal = firstRefusal ?? brokerRefusal
+                }
+            }
+            // One browser listing is enough; only when none did is the first reason given,
+            // since an empty list would hide why (paused, no answer).
+            if !didAnyBrowserList, let firstRefusal {
+                return .refused(firstRefusal)
+            }
+            return .sharedTabs(sharedTabs)
+        case .readPage(let tab, let address):
+            if let siteRefusal = sitePolicy.refusal(forAddress: address) {
+                return .refused(.siteNotAllowed(reason: siteRefusal.description))
+            }
+            switch await askExtension(onBridge: tab.browserConnectionNumber, body: .readPage(tabID: tab.tabID, address: address), blockedSites: blockedSites) {
+            case .answered(let response):
+                switch response.outcome {
+                case .page(let pageContent):
+                    // The page may have moved (a redirect, a script) since it was asked for.
+                    if let siteRefusal = sitePolicy.refusal(forAddress: pageContent.address) {
+                        return .refused(.siteNotAllowed(reason: siteRefusal.description))
+                    }
+                    return .page(pageContent)
+                case .refused(let commandRefusal):
+                    return .refused(.extensionRefused(commandRefusal))
+                case .sharedTabs:
+                    return .refused(.responseUnreadable)
+                }
+            case .refused(let brokerRefusal):
+                return .refused(brokerRefusal)
+            }
+        }
+    }
+
+    // Sends one command to one bridge and waits for its answer, the bridge going away or
+    // the timeout, whichever comes first. The answer is cut to the read limits.
+    func askExtension(onBridge bridgeConnectionNumber: Int64, body: BrowserExtensionCommand.Body, blockedSites: [BrowserSitePattern]) async -> ExtensionRequestOutcome {
+        guard let bridgeChannel = bridgeChannelsByConnectionNumber[bridgeConnectionNumber] else {
+            return .refused(.browserNotConnected)
+        }
+        let requestID = nextExtensionRequestID
+        nextExtensionRequestID += 1
+        let command = BrowserExtensionCommand(requestID: requestID, blockedSites: blockedSites, limits: readLimits, body: body)
+        guard let encodedCommand = try? JSONEncoder().encode(command) else {
+            return .refused(.responseUnreadable)
+        }
+        return await withCheckedContinuation { continuation in
+            let requestTimeout = self.requestTimeout
+            let timeoutTask = Task {
+                try? await Task.sleep(for: requestTimeout)
+                guard !Task.isCancelled else { return }
+                self.finishExtensionRequest(requestID, with: .refused(.browserDidNotAnswer))
+            }
+            pendingExtensionRequestsByID[requestID] = PendingExtensionRequest(bridgeConnectionNumber: bridgeConnectionNumber, continuation: continuation, timeoutTask: timeoutTask)
+            if !bridgeChannel.send(encodedCommand) {
+                finishExtensionRequest(requestID, with: .refused(.browserNotConnected))
+            }
+        }
+    }
+
+    private func receiveExtensionMessage(_ message: Data, fromBridge bridgeConnectionNumber: Int64) {
+        let decoder = JSONDecoder()
+        let outcome: ExtensionRequestOutcome
+        let requestID: Int64
+        do {
+            let response = try decoder.decode(BrowserExtensionResponse.self, from: message)
+            requestID = response.requestID
+            outcome = .answered(response.boundedBy(readLimits))
+        } catch {
+            // No readable id: nothing to answer, the waiter times out.
+            guard let envelope = try? decoder.decode(BrowserMessageIDEnvelope.self, from: message) else {
+                logger.error("Browser \(bridgeConnectionNumber) sent a message with no readable id")
+                return
+            }
+            requestID = envelope.id
+            outcome = .refused(error is BrowserWireProtocolVersionMismatch ? .extensionVersionMismatch : .responseUnreadable)
+        }
+        // Only the bridge a request went to may answer it.
+        guard pendingExtensionRequestsByID[requestID]?.bridgeConnectionNumber == bridgeConnectionNumber else {
+            logger.error("Browser \(bridgeConnectionNumber) answered a request it wasn't sent")
+            return
+        }
+        finishExtensionRequest(requestID, with: outcome)
+    }
+
+    private func finishExtensionRequest(_ requestID: Int64, with outcome: ExtensionRequestOutcome) {
+        guard let pendingRequest = pendingExtensionRequestsByID.removeValue(forKey: requestID) else { return }
+        pendingRequest.timeoutTask.cancel()
+        pendingRequest.continuation.resume(returning: outcome)
+    }
+
+    // For tests: whether a bridge is connected under this number yet.
+    func isBridgeConnected(_ bridgeConnectionNumber: Int64) -> Bool {
+        bridgeChannelsByConnectionNumber[bridgeConnectionNumber] != nil
+    }
+
+    func isHelperConnected(withTurnToken token: String) -> Bool {
+        helperChannelsByTurnToken[token] != nil
+    }
+}

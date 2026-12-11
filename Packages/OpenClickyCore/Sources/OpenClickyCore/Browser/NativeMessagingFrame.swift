@@ -15,10 +15,11 @@ enum NativeMessagingFrame {
     static let maximumExtensionMessageByteCount = 4 * 1024 * 1024
 
     // The message with its length in front, or a refusal when it is longer than the
-    // browser accepts.
-    static func framed(_ message: Data) throws(NativeMessagingFrameError) -> Data {
-        guard message.count <= maximumOutgoingMessageByteCount else {
-            throw .messageTooLong(byteCount: message.count, maximumByteCount: maximumOutgoingMessageByteCount)
+    // browser accepts. Between OpenClicky's own processes (the broker's socket) the same
+    // framing is used with the larger cap the extension's messages need.
+    static func framed(_ message: Data, maximumByteCount: Int = maximumOutgoingMessageByteCount) throws(NativeMessagingFrameError) -> Data {
+        guard message.count <= maximumByteCount else {
+            throw .messageTooLong(byteCount: message.count, maximumByteCount: maximumByteCount)
         }
         var frame = withUnsafeBytes(of: UInt32(message.count)) { Data($0) }
         frame.append(message)

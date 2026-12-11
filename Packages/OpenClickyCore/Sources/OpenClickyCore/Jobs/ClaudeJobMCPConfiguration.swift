@@ -103,9 +103,9 @@ enum ClaudeJobMCPConfiguration {
 
     // The Mac apps helper's arguments for this turn: the definition's, checked to be what
     // `MacAppsConnector.definition` writes (groups and granted folders, no job folder yet,
-    // no variables), plus the job folder.
+    // no variables but the turn's browser token), plus the job folder.
     static func macAppsArguments(of connector: JobConnector, jobFolderPath: String) throws(ClaudeJobMCPConfigurationError) -> [String] {
-        guard connector.environmentVariables.isEmpty else {
+        guard MacAppsConnector.hasOnlyTurnEnvironment(connector) else {
             throw .macAppsDefinitionInvalid(detail: "it has environment variables")
         }
         let definitionArguments: MacAppsHelperArguments

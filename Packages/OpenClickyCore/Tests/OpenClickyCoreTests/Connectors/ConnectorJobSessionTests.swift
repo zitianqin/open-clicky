@@ -19,7 +19,7 @@ struct ConnectorJobSessionTests {
         // Settings › Connectors as the turns see it.
         let connectorLookup: FakeConnectorLookup
 
-        static func make() async throws -> Harness {
+        static func make(connector: JobConnector = JobConnectorTests.makeConnector(), requestedMacAppGroups: [MacToolGroup] = []) async throws -> Harness {
             // A space in the agent folder, like `~/OpenClicky Jobs`, so the cache folder name
             // is worked out the way the CLI does it.
             let scratchFolderURL = FileManager.default.temporaryDirectory
@@ -28,8 +28,7 @@ struct ConnectorJobSessionTests {
             let store = JobStore(rootDirectoryURL: scratchFolderURL.appending(path: "store", directoryHint: .isDirectory), agentFolderURL: agentFolderURL, connectorLogsHomeFolderPath: scratchFolderURL.path)
             let jobID = JobID(uuid: UUID())
             let workspace = try JobWorkspaceLayout.createWorkspace(forJobID: jobID, title: "Notes", inAgentFolder: agentFolderURL)
-            let connector = JobConnectorTests.makeConnector()
-            let jobRecord = JobRecord(id: jobID, title: "Notes", brief: "Read my notes.", agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [connector.attachment])
+            let jobRecord = JobRecord(id: jobID, title: "Notes", brief: "Read my notes.", agentKind: .claudeCode, modelIdentifier: "haiku", autonomyLevel: .askEachTime, createdAt: .now, attachedConnectors: [connector.attachment], requestedMacAppGroups: requestedMacAppGroups)
             try await store.create(jobRecord)
             return Harness(scratchFolderURL: scratchFolderURL, store: store, jobRecord: jobRecord, connector: connector, workspace: workspace, connectorLookup: FakeConnectorLookup(connectors: [connector]))
         }
@@ -58,9 +57,9 @@ struct ConnectorJobSessionTests {
         }
 
         // The init of a connector job whose server reported `serverStatus` (nil: not listed).
-        func initialization(serverStatus: String?) -> String {
+        func initialization(serverStatus: String?, listedToolNames: [String] = ["list_items"]) -> String {
             let mcpServers = serverStatus.map { #"[{"name":"\#(connector.attachment.serverName)","status":"\#($0)","source":"dynamic"}]"# } ?? "[]"
-            let toolNames = FakeClaudeJobCLI.allExpectedToolNames + ["\(connector.attachment.toolNamePrefix)list_items"]
+            let toolNames = FakeClaudeJobCLI.allExpectedToolNames + listedToolNames.map { "\(connector.attachment.toolNamePrefix)\($0)" }
             return #"{"type":"system","subtype":"init","cwd":"\#(reportedWorkingDirectoryPath)","session_id":"\#(FakeClaudeJobCLI.sessionIDPlaceholder)","tools":[\#(toolNames.map { "\"\($0)\"" }.joined(separator: ","))],"permissionMode":"acceptEdits","mcp_servers":\#(mcpServers),"slash_commands":[],"skills":[],"plugins":[{"name":"cc-plugin-agents-md","path":"builtin","source":"cc-plugin-agents-md@builtin"}],"additional_directories":[]}"#
         }
 
@@ -77,7 +76,7 @@ struct ConnectorJobSessionTests {
             """
         }
 
-        func runTurn(scriptBody: String, secretReader: FakeConnectorSecretReader) async throws -> (fakeCLI: FakeClaudeJobCLI, finalRecord: JobRecord) {
+        func runTurn(scriptBody: String, secretReader: FakeConnectorSecretReader, browserTurnTokenIssuer: (any BrowserTurnTokenIssuing)? = nil) async throws -> (fakeCLI: FakeClaudeJobCLI, finalRecord: JobRecord) {
             let fakeCLI = try FakeClaudeJobCLI(in: scratchFolderURL, scriptBody: scriptBody)
             let session = ClaudeJobSession(
                 jobID: jobRecord.id,
@@ -86,7 +85,8 @@ struct ConnectorJobSessionTests {
                     executableURL: fakeCLI.executableURL,
                     resolvedEnvironment: ["PATH": "/usr/bin:/bin", "HOME": scratchFolderURL.path, "USER": NSUserName()],
                     connectorLookup: connectorLookup,
-                    connectorSecretReader: secretReader
+                    connectorSecretReader: secretReader,
+                    browserTurnTokenIssuer: browserTurnTokenIssuer
                 )
             )
             let updates = session.updates
@@ -135,6 +135,53 @@ struct ConnectorJobSessionTests {
         #expect(!FileManager.default.fileExists(atPath: harness.connectorLogFolderURL.path))
         let leftoverProcessIdentifier = try #require(pid_t(String(contentsOf: harness.leftoverProcessIdentifierURL, encoding: .utf8)))
         #expect(SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: leftoverProcessIdentifier) == nil)
+    }
+
+    // Records the tokens a turn is given and gives back.
+    private actor FakeBrowserTurnTokenIssuer: BrowserTurnTokenIssuing {
+        private(set) var issuedTokens: [String] = []
+        private(set) var droppedTokens: [String] = []
+
+        func issueTurnToken() -> String {
+            let token = BrowserHelperTurnToken.generate()
+            issuedTokens.append(token)
+            return token
+        }
+
+        func dropTurnToken(_ token: String) {
+            droppedTokens.append(token)
+        }
+    }
+
+    // A turn that starts the Mac apps helper gives it a fresh browser token in its own
+    // server's env on fd 3 (never argv, the CLI's environment or the record), and drops
+    // the token when the turn ends.
+    @Test(.timeLimit(.minutes(1)))
+    func macAppsTurnGetsABrowserTokenOnlyOnFileDescriptor3AndDropsItAfter() async throws {
+        let macApps = try #require(MacAppsConnector.definition(helperExecutablePath: "/usr/bin/true", enabledGroups: [.contacts], grantedConsentFolderPaths: []))
+        let harness = try await Harness.make(connector: macApps, requestedMacAppGroups: [.contacts])
+        defer { harness.remove() }
+        let tokenIssuer = FakeBrowserTurnTokenIssuer()
+        let (fakeCLI, finalRecord) = try await harness.runTurn(scriptBody: [
+            "cat <&3 > '\(harness.configurationLogURL.path)'",
+            FakeClaudeJobCLI.emit(harness.initialization(serverStatus: "connected", listedToolNames: [])),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Done.")),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"), secretReader: FakeConnectorSecretReader(), browserTurnTokenIssuer: tokenIssuer)
+
+        #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
+        let issuedTokens = await tokenIssuer.issuedTokens
+        #expect(issuedTokens.count == 1)
+        let turnToken = try #require(issuedTokens.first)
+        #expect(await tokenIssuer.droppedTokens == [turnToken])
+        let configuration = try JSONDecoder().decode(JobJSONValue.self, from: Data(contentsOf: harness.configurationLogURL))
+        #expect(configuration[field: "mcpServers"]?[field: macApps.attachment.serverName]?[field: "env"] == .object([BrowserHelperTurnToken.environmentVariableName: .string(turnToken)]))
+        for loggedFileURL in [fakeCLI.argumentsLogURL, fakeCLI.environmentLogURL, fakeCLI.standardInputLogURL] {
+            #expect(try !String(contentsOf: loggedFileURL, encoding: .utf8).contains(turnToken))
+        }
+        let recordFileURL = harness.scratchFolderURL.appending(path: "store/\(harness.jobRecord.id.uuid.uuidString)/job.json")
+        #expect(try !String(contentsOf: recordFileURL, encoding: .utf8).contains(turnToken))
     }
 
     // A connector that didn't connect only has no tools: the turn goes on and completes,

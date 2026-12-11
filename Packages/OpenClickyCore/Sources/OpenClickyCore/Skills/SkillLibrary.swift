@@ -206,30 +206,13 @@ public struct SkillLibrary: Hashable, Sendable {
     }
 
     static func createFolder(at relativePathComponents: [String], in baseFolderURL: URL) throws(SkillLibraryProblemReason) {
-        // The permissions `mkdir` gives a user's folder (before the umask).
-        let newFolderPermissions: mode_t = 0o755
-        var currentFolderDescriptor = open(baseFolderURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard currentFolderDescriptor >= 0 else {
-            throw .unreadableLibraryFolder(detail: String(cString: strerror(errno)))
-        }
-        defer { close(currentFolderDescriptor) }
-        for pathComponent in relativePathComponents {
-            if mkdirat(currentFolderDescriptor, pathComponent, newFolderPermissions) != 0 && errno != EEXIST {
-                throw .unreadableLibraryFolder(detail: String(cString: strerror(errno)))
+        do throws(NoFollowFolderCreationError) {
+            try NoFollowFolderCreation.createFolder(at: relativePathComponents, in: baseFolderURL)
+        } catch {
+            switch error {
+            case .linkOnTheWay: throw .userSkillsFolderIsLink
+            case .failed(let detail): throw .unreadableLibraryFolder(detail: detail)
             }
-            let childFolderDescriptor = openat(currentFolderDescriptor, pathComponent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard childFolderDescriptor >= 0 else {
-                // With O_DIRECTORY, O_NOFOLLOW on a link fails with ENOTDIR on macOS
-                // (measured), not ELOOP, so the item is looked at to say which it was.
-                let openFailureDetail = String(cString: strerror(errno))
-                var childStatus = stat()
-                if fstatat(currentFolderDescriptor, pathComponent, &childStatus, AT_SYMLINK_NOFOLLOW) == 0, childStatus.st_mode & S_IFMT == S_IFLNK {
-                    throw .userSkillsFolderIsLink
-                }
-                throw .unreadableLibraryFolder(detail: openFailureDetail)
-            }
-            close(currentFolderDescriptor)
-            currentFolderDescriptor = childFolderDescriptor
         }
     }
 
