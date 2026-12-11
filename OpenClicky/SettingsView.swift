@@ -3,7 +3,8 @@
 //  OpenClicky
 //
 //  The settings window's content: a tab bar (General, Shortcut, Voice,
-//  Cursor, Jobs, Routines, Skills) and the selected tab's rows. Each setting lives only here; the menu bar
+//  Cursor, Context, Jobs, Routines, Skills, Connectors, Browser) and the
+//  selected tab's rows. Each setting lives only here; the menu bar
 //  panel keeps status, the agent and model, permissions, and the way in.
 //
 
@@ -21,6 +22,7 @@ enum SettingsTab: CaseIterable, Identifiable {
     case routines
     case skills
     case connectors
+    case browser
 
     var id: Self { self }
 
@@ -35,6 +37,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .routines: return "Routines"
         case .skills: return "Skills"
         case .connectors: return "Connectors"
+        case .browser: return "Browser"
         }
     }
 
@@ -49,6 +52,7 @@ enum SettingsTab: CaseIterable, Identifiable {
         case .routines: return "clock.arrow.circlepath"
         case .skills: return "puzzlepiece.extension"
         case .connectors: return "point.3.connected.trianglepath.dotted"
+        case .browser: return "globe"
         }
     }
 }
@@ -173,6 +177,13 @@ struct SettingsView: View {
             SkillsSettingsTab(skillsSettings: skillsSettings)
         case .connectors:
             ConnectorsSettingsTab(connectorsSettings: connectorsSettings, macAppsConnectorSettings: companionManager.macAppsConnectorSettings, jobsModel: companionManager.jobsModel)
+        case .browser:
+            BrowserSettingsTab(
+                browserSettings: companionManager.browserSettings,
+                macAppsConnectorSettings: companionManager.macAppsConnectorSettings,
+                browserBrokerController: companionManager.browserBrokerController,
+                jobsModel: companionManager.jobsModel
+            )
         }
     }
 

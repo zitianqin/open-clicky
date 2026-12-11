@@ -4,7 +4,7 @@ Lets OpenClicky's background jobs read the tabs you share, and nothing else. It 
 
 ## Load it (Developer mode)
 
-Branded Chrome ignores `--load-extension`, so the extension is loaded by hand, once per browser profile:
+Branded Chrome ignores `--load-extension`, so the extension is loaded by hand, once per browser profile. OpenClicky's Settings › Browser › **Copy to a folder** puts a copy without the tests in `~/Library/Application Support/OpenClicky/BrowserExtension`; pick that folder, or this one when developing:
 
 - **Chrome:** open `chrome://extensions`, turn on **Developer mode** (top right), click **Load unpacked** and pick this `BrowserExtension` folder.
 - **Edge:** open `edge://extensions`, turn on **Developer mode** (left), click **Load unpacked** and pick this folder.
@@ -23,4 +23,4 @@ Pages that are never shared: browser pages, pages at an IP address and pages on 
 
 ## Tests
 
-`node --test` in this folder (no dependencies). `tests/site-policy-cases.json` is shared with the Swift tests, so both copies of the site policy answer the same cases.
+`node --test` in this folder (no dependencies). After changing `wire-protocol.json`, run `npm run generate`, which rewrites `wire-protocol.js`, the copy the extension imports (a service worker that imports JSON doesn't start again); a test fails while they differ. `tests/site-policy-cases.json` is shared with the Swift tests, so both copies of the site policy answer the same cases.

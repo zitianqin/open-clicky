@@ -825,3 +825,19 @@ stand-in host. Only OpenClicky's own manifest was added to a `NativeMessagingHos
 - **A browser's process tree as the bridge's parent: NOT MEASURED.** The check takes the bridge's parent pid and
   accepts the browser's app or any of its helpers (an identifier that extends the app's); which process actually
   starts the host wasn't seen (part of A2).
+
+## 40. The extension's service worker restart, and the app's copy phase (M7 S4) — measured
+Recorded 2026-12-11 on macOS 27.2 (arm64) with Brave 159.1.101.63 headless (`--headless=new`), a scratch
+`--user-data-dir` (deleted afterwards), the extension loaded with `--load-extension`, launched three times in a row on
+the same profile and the DevTools target list read each time. No native-messaging manifest was written.
+- **Before (the worker imports `wire-protocol.json` as a JSON module):** first launch, the
+  `service_worker` target is listed; second and third, it isn't, and the log says `DidStartWorkerFail … : 3`. The §39
+  failure, reproduced.
+- **After (the worker imports the generated `wire-protocol.js`):** the `service_worker` target is listed on all three
+  launches, and no `DidStartWorkerFail`.
+- Not measured: Chrome, Edge, idle termination and wake of the worker (expected to take the same path as a relaunch).
+- **Xcode's user script sandbox** (`ENABLE_USER_SCRIPT_SANDBOXING = YES`, Xcode for macOS 27.2): a run script phase
+  with the `BrowserExtension` folder as an input path could list the folder but every `cp` of a file in it failed with
+  "Operation not permitted", and `find -exec cp` still exited 0, so the build succeeded with an empty
+  `Resources/BrowserExtension`. With sandboxing off for the app target the copy holds every file but `package.json`,
+  `README.md` and `tests/`. The script now copies in a checked loop and fails without `manifest.json`.
