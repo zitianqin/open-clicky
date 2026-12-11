@@ -843,3 +843,36 @@ the same profile and the DevTools target list read each time. No native-messagin
   `README.md` and `tests/`. Then (review round 1) sandboxing back on, with each file declared through an input file
   list (`scripts/copy-browser-extension.xcfilelist`): the sandboxed script read and copied every listed file, a
   clean and an incremental build alike. A folder as an input path grants listing only; files must be named.
+
+## 41. What a Codex job's commands see, and a skill read by Codex (M1 CJ3a) — measured, Codex 0.167.0
+
+Recorded with a scratch `CODEX_HOME` whose config.toml sets `[shell_environment_policy]` with `inherit = "all"`,
+`experimental_use_profile = true` and two `set` variables, and a scratch `HOME` whose .zshenv, .zprofile, .zshrc and
+.bash_profile each export a canary. `app-server` was started on `JobProcessEnvironment`'s variables (PATH, HOME,
+USER, LANG, TMPDIR = the job's tmp/, CODEX_HOME), with the job lockdown; the job ran `env | sort`.
+
+- **The old override let the user's `set` variables through** (`codex-job-command-environment-without-override` is
+  the control without any override; the run with the shipped `shell_environment_policy={inherit="all",
+  ignore_default_excludes=false}` printed the same two `set` canaries, so it isn't kept as a fixture). A `-c` table
+  value is merged into the user's table rather than replacing it.
+- **Each key on its own drops them** (`codex-job-command-environment`, the argv of
+  `CodexLockdownArguments.jobShellEnvironmentPolicyOverrides`): `inherit="all"`, `ignore_default_excludes=false`,
+  `experimental_use_profile=false` and `include_only=[the job's variables]`. Commands saw the job's variables, what
+  Codex adds (`CODEX_HOME`, `CODEX_SANDBOX=seatbelt`, `CODEX_SANDBOX_NETWORK_DISABLED=1`, `CODEX_THREAD_ID`,
+  `CODEX_SESSION_ID`, `CODEX_TOOL_CALL_ID`, `CODEX_CI`, `CODEX_VERSION`, pager and colour settings, `LANG`/`LC_ALL`
+  set to C.UTF-8, `LOGNAME`, `PWD`, Codex's additions to PATH), and nothing from `set`.
+- **The user's shell start-up files still run**: commands go through `/bin/zsh -lc`, so .zshenv and .zprofile
+  canaries were seen under every setting tried (.zshrc and .bash_profile weren't). No Codex setting reaches those;
+  a job can read the files anyway, and they are the user's own shell.
+- **A user's `filters` with the `include_only` override** (`codex-job-command-environment-with-user-filters`: the
+  same config plus `filters = { "OPENCLICKY_*" = "include", "PATH" = "exclude" }`): app-server started, the command
+  ran, and it saw the same variables as under the override alone, with neither `set` canary (both match the
+  `OPENCLICKY_*` include). The "cannot mix `filters` with legacy `exclude` or `include_only`" refusal applies only
+  within the config file: a config with both `filters` and `exclude` stops every Codex start, the user's own error,
+  with or without OpenClicky's flags.
+- **`initialize` names Codex's home** (`codexHome`), and with a scratch home holding no AGENTS.md, `thread/start`
+  reported `instructionSources: []`.
+- **Skills wording** (`codex-job-skill-read`): with the job instructions' skills section ("Read its SKILL.md
+  first"), Codex read the skill with `cat skills/greeting-style/SKILL.md` and followed it. "Read" isn't a tool name
+  Codex needs.
+
