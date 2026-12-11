@@ -20,11 +20,12 @@ import os
 //   running sub-agent). The new thread is told the recent conversation. A process
 //   that exits or acts before it was sent a turn leaves the harness failed instead,
 //   so it can't loop.
-// - Codex only ever runs with the lockdown flags (see `CodexLockdownArguments`). If they
-//   can't be built, or Codex exits before answering `initialize` (a config value it
-//   rejects, an error in the user's own config, a crash), the harness fails instead of
-//   starting Codex without them: measured on 0.167.0 without the flags, a command
-//   finished before the turn tracker's interrupt landed.
+// - Codex only ever runs with the chat's lockdown flags (see `CodexAppServerConnection`
+//   and `CodexLockdownArguments`). If they can't be built, or Codex exits before
+//   answering `initialize` (a config value it rejects, an error in the user's own
+//   config, a crash), the harness fails instead of starting Codex without them:
+//   measured on 0.167.0 without the flags, a command finished before the turn
+//   tracker's interrupt landed.
 actor CodexHarness: AgentHarness {
     struct Configuration: Sendable {
         var executableURL: URL
@@ -65,8 +66,8 @@ actor CodexHarness: AgentHarness {
     }
 
     // Which of our requests an `id` belongs to, so its answer can be read.
-    private enum RequestPurpose {
-        case initialize
+    // (`initialize` is the connection's own.)
+    private enum RequestPurpose: Sendable {
         case threadStart
         case modelList(modelsFromEarlierPages: [CodexModelOption])
         case turnStart(AgentTurnID)
@@ -86,12 +87,9 @@ actor CodexHarness: AgentHarness {
 
     private var configuration: Configuration
     private var processPhase = ProcessPhase.notRunning
-    private var currentProcess: AgentProcess?
+    private var currentConnection: CodexAppServerConnection<RequestPurpose>?
     // Bumped for every process; events from older processes are ignored.
     private var currentGeneration = 0
-    private var hasCurrentProcessAnsweredInitialize = false
-    private var lastIssuedRequestNumber = 0
-    private var outstandingRequestPurposes: [CodexRequestID: RequestPurpose] = [:]
     private var turnTracker = CodexTurnTracker()
     private var waitingTurns: [AgentTurnID: WaitingTurn] = [:]
     private var lastIssuedTurnSequenceNumber: UInt64 = 0
@@ -120,13 +118,13 @@ actor CodexHarness: AgentHarness {
     }
 
     deinit {
-        currentProcess?.shutDown()
+        currentConnection?.process.shutDown()
         statusContinuation.finish()
     }
 
     // The pid of the running agent process, for tests that check it exits.
     var currentProcessIdentifier: pid_t? {
-        currentProcess?.processIdentifier
+        currentConnection?.process.processIdentifier
     }
 
     // Starts the agent process ahead of the first turn so that turn doesn't wait for it.
@@ -222,8 +220,8 @@ actor CodexHarness: AgentHarness {
         turnWatchdog.stop()
         stopStartupTimeout()
         processPhase = .notRunning
-        let processToStop = currentProcess
-        currentProcess = nil
+        let processToStop = currentConnection?.process
+        currentConnection = nil
         publishStatus()
         statusContinuation.finish()
 
@@ -240,8 +238,6 @@ actor CodexHarness: AgentHarness {
         let generation = currentGeneration
         turnsSentToCurrentProcess = 0
         isProcessReplacementRequested = false
-        hasCurrentProcessAnsweredInitialize = false
-        outstandingRequestPurposes = [:]
         turnTracker.suspendTurnStarts()
         turnTracker.threadDiscarded()
         processPhase = .launching
@@ -257,79 +253,62 @@ actor CodexHarness: AgentHarness {
         }
         startStartupTimeout(generation: generation)
 
-        Task { [weak self, configuration] in
-            let lockdownArgumentsResult: Result<[String], any Error>
-            do {
-                lockdownArgumentsResult = .success(try await CodexLockdownArguments.query(
-                    executableURL: configuration.executableURL,
-                    environment: configuration.environment,
-                    workingDirectoryURL: configuration.workingDirectoryURL
-                ))
-            } catch {
-                lockdownArgumentsResult = .failure(error)
-            }
+        let appServerLaunch = self.appServerLaunch
+        Task { [weak self] in
+            let lockdownArgumentsResult = await CodexAppServerConnection<RequestPurpose>.lockdownArguments(for: appServerLaunch)
             await self?.finishPreparingLaunch(generation: generation, lockdownArgumentsResult: lockdownArgumentsResult)
         }
     }
 
-    private func finishPreparingLaunch(generation: Int, lockdownArgumentsResult: Result<[String], any Error>) {
+    private var appServerLaunch: CodexAppServerLaunch {
+        CodexAppServerLaunch(
+            executableURL: configuration.executableURL,
+            environment: configuration.environment,
+            workingDirectoryURL: configuration.workingDirectoryURL,
+            lockdownProfile: .chat
+        )
+    }
+
+    private func finishPreparingLaunch(generation: Int, lockdownArgumentsResult: Result<[String], AgentHarnessFailure>) {
         guard generation == currentGeneration, !isShutDown, case .launching = processPhase else { return }
         switch lockdownArgumentsResult {
         case .success(let lockdownArguments):
-            spawnProcess(generation: generation, lockdownArguments: lockdownArguments)
-        case .failure(CodexLockdownArgumentsError.mcpServersCannotBeTurnedOff(let mcpServerNames)):
-            // The names come from the user's config, so they go in the private detail,
-            // which the panel shows right after the summary's colon, followed by what
-            // to do about them.
-            enterFailedState(AgentHarnessFailure(
-                summary: "Codex wasn't started because OpenClicky can't turn off these MCP servers",
-                privateDetail: "\(mcpServerNames.joined(separator: ", ")). Rename them in ~/.codex/config.toml to use only letters, digits, - and _, or remove them"
-            ))
-        case .failure(let error):
-            // Without the server list the user's MCP servers can't be turned off, and
-            // Codex never runs without the full lockdown flag set.
-            // The error can quote Codex's stderr, which can hold the user's paths.
-            enterFailedState(AgentHarnessFailure(
-                summary: "Couldn't list Codex's MCP servers to turn them off, so Codex wasn't started",
-                privateDetail: String(describing: error)
-            ))
+            startConnection(generation: generation, lockdownArguments: lockdownArguments)
+        case .failure(let failure):
+            enterFailedState(failure)
         }
         publishStatus()
     }
 
-    private func spawnProcess(generation: Int, lockdownArguments: [String]) {
-        let process: AgentProcess
-        do {
-            process = try AgentProcess.launch(
-                executableURL: configuration.executableURL,
-                arguments: ["app-server"] + lockdownArguments,
-                environment: configuration.environment,
-                workingDirectoryURL: configuration.workingDirectoryURL,
-                generation: generation
-            )
-        } catch {
-            // The error names the executable's path, which contains the user's account
-            // name, so it goes in the private detail.
-            enterFailedState(AgentHarnessFailure(summary: "Couldn't start Codex", privateDetail: String(describing: error)))
-            return
-        }
-
-        currentProcess = process
-        Task { [weak self] in
-            for await processEvent in process.events {
-                await self?.handleProcessEvent(processEvent, generation: generation)
+    private func startConnection(generation: Int, lockdownArguments: [String]) {
+        let connectionResult = CodexAppServerConnection<RequestPurpose>.start(
+            appServerLaunch,
+            lockdownArguments: lockdownArguments,
+            generation: generation,
+            clientVersion: configuration.clientVersion,
+            onWriteFailure: { [weak self] writeError in
+                Task { await self?.handleWriteFailure(writeError, generation: generation) }
             }
-        }
-        sendRequest(.initialize) { requestID in
-            CodexClientLine.initializeRequest(requestID: requestID, clientIdentity: CodexClientIdentity(version: configuration.clientVersion))
+        )
+        switch connectionResult {
+        case .success(let connection):
+            currentConnection = connection
+            let process = connection.process
+            Task { [weak self] in
+                for await processEvent in process.events {
+                    await self?.handleProcessEvent(processEvent, generation: generation)
+                }
+            }
+        case .failure(let failure):
+            enterFailedState(failure)
         }
     }
 
     // Retires the current process (it finishes exiting in the background) and starts
     // a fresh one. Turns waiting to start run on the new process.
     private func replaceProcess() {
-        currentProcess?.shutDown()
-        currentProcess = nil
+        currentConnection?.process.shutDown()
+        currentConnection = nil
         turnWatchdog.stop()
         stopStartupTimeout()
         launchNewProcess()
@@ -349,8 +328,8 @@ actor CodexHarness: AgentHarness {
         processPhase = .failed(failure)
         turnWatchdog.stop()
         stopStartupTimeout()
-        currentProcess?.shutDown()
-        currentProcess = nil
+        currentConnection?.process.shutDown()
+        currentConnection = nil
         perform(turnTracker.failAllTurns(with: .harnessUnavailable(failure)))
     }
 
@@ -386,36 +365,24 @@ actor CodexHarness: AgentHarness {
         guard generation == currentGeneration, case .launching = processPhase else { return }
         enterFailedState(AgentHarnessFailure(
             summary: "Codex didn't start a thread within \(Self.startupTimeout)",
-            privateDetail: currentProcess?.recentStandardError ?? ""
+            privateDetail: currentConnection?.process.recentStandardError ?? ""
         ))
         publishStatus()
     }
 
     // MARK: - Writing to Codex
 
-    // Allocates the next request id, remembers what it is for, and writes the line
-    // `makeLine` builds for it.
+    // Writes a request on the current process's connection, if there is one.
     private func sendRequest(_ requestPurpose: RequestPurpose, makeLine: (CodexRequestID) -> String) {
-        guard let process = currentProcess else { return }
-        lastIssuedRequestNumber += 1
-        let requestID = CodexRequestID.number(lastIssuedRequestNumber)
-        outstandingRequestPurposes[requestID] = requestPurpose
-        send(makeLine(requestID), to: process)
-    }
-
-    private func send(_ line: String, to process: AgentProcess) {
-        let generation = process.generation
-        process.enqueueLineWrite(line) { [weak self] writeError in
-            Task { await self?.handleWriteFailure(writeError, generation: generation) }
-        }
+        currentConnection?.sendRequest(requestPurpose, makeLine: makeLine)
     }
 
     // A failed write means the process's stdin is gone. Stopping it turns that into the
     // regular exit path, which fails the running turn with the process's stderr attached.
     private func handleWriteFailure(_ writeError: any Error, generation: Int) {
-        guard generation == currentGeneration, let currentProcess else { return }
+        guard generation == currentGeneration, let currentConnection else { return }
         Self.logger.error("Writing to Codex failed: \(writeError.localizedDescription, privacy: .public)")
-        currentProcess.terminate()
+        currentConnection.process.terminate()
     }
 
     // MARK: - Events from the agent
@@ -460,40 +427,48 @@ actor CodexHarness: AgentHarness {
         case .error(let errorNotification):
             // The message can quote the request, so it is private.
             Self.logger.error("Codex reported an error (will retry: \(errorNotification.willRetry, privacy: .public)): \(errorNotification.error.message, privacy: .private)")
-        case .itemLifecycle(_, let itemType) where !itemType.isAllowedInOpenClickyTurns:
+        case .itemLifecycle(_, let itemType) where !CodexActivityPolicy.chat.allowsItemType(itemType):
             Self.logger.error("Codex started a forbidden \(itemType, privacy: .public) item; stopping the turn")
-        case .itemActivity(_, let itemType) where !itemType.isAllowedInOpenClickyTurns:
+        case .itemActivity(_, let itemType) where !CodexActivityPolicy.chat.allowsItemType(itemType):
             Self.logger.error("Codex reported forbidden \(itemType, privacy: .public) activity; stopping the turn")
-        case .forbiddenActivity(let method):
+        case .hookActivity(let method):
             Self.logger.error("Codex reported forbidden \(method, privacy: .public) activity; stopping the turn")
+        case .turnDiffUpdated:
+            Self.logger.error("Codex reported forbidden turn/diff/updated activity; stopping the turn")
         case .unreadableItemNotification(let method):
             Self.logger.error("Couldn't read Codex's \(method, privacy: .public); stopping the turn to be safe")
         case .unreadableNotification(let method):
             Self.logger.error("Couldn't read Codex's \(method, privacy: .public) notification")
-        case .agentMessageDelta, .itemLifecycle, .itemActivity, .turnCompleted, .rateLimitsUpdated, .unknown:
+        case .agentMessageDelta, .itemLifecycle, .itemActivity, .turnCompleted, .rateLimitsUpdated,
+             .threadSettingsUpdated, .turnPlanUpdated, .threadTokenUsageUpdated, .unknown:
             break
         }
     }
 
     private func handleResponse(_ response: CodexResponse) {
-        guard let requestPurpose = outstandingRequestPurposes.removeValue(forKey: response.id) else {
+        guard let responseRouting = currentConnection?.route(response) else { return }
+        let requestPurpose: RequestPurpose
+        let outcome: CodexResponse.Outcome
+        switch responseRouting {
+        case .unknownRequest:
             Self.logger.error("Codex answered request \(response.id, privacy: .public), which OpenClicky didn't send")
             return
-        }
-        switch (requestPurpose, response.outcome) {
-        case (.initialize, .success):
-            hasCurrentProcessAnsweredInitialize = true
-            guard let process = currentProcess else { return }
-            send(CodexClientLine.initializedNotification(), to: process)
+        case .initializeAnswered(.success):
             startThread()
             // The list only fills the model picker and decides each turn's reasoning
             // effort, so the thread doesn't wait for it.
             sendRequest(.modelList(modelsFromEarlierPages: [])) { requestID in
                 CodexClientLine.modelListRequest(requestID: requestID, cursor: nil)
             }
-        case (.initialize, .failure(let error)):
-            enterFailedState(AgentHarnessFailure(summary: "Codex rejected initialize", privateDetail: "\(error.message)\n\(currentProcess?.recentStandardError ?? "")"))
-
+            return
+        case .initializeAnswered(.failure(let failure)):
+            enterFailedState(failure)
+            return
+        case .answer(let answeredRequestPurpose, let answerOutcome):
+            requestPurpose = answeredRequestPurpose
+            outcome = answerOutcome
+        }
+        switch (requestPurpose, outcome) {
         case (.threadStart, .success(let resultLine)):
             do {
                 finishLaunching(threadStartResult: try CodexResponse.decodeResult(CodexThreadStartResult.self, fromResultLine: resultLine))
@@ -502,7 +477,7 @@ actor CodexHarness: AgentHarness {
                 enterFailedState(AgentHarnessFailure(summary: "Codex's thread/start answer was unreadable", privateDetail: String(describing: error)))
             }
         case (.threadStart, .failure(let error)):
-            enterFailedState(AgentHarnessFailure(summary: "Codex couldn't start a thread", privateDetail: "\(error.message)\n\(currentProcess?.recentStandardError ?? "")"))
+            enterFailedState(AgentHarnessFailure(summary: "Codex couldn't start a thread", privateDetail: "\(error.message)\n\(currentConnection?.process.recentStandardError ?? "")"))
 
         case (.modelList(let modelsFromEarlierPages), .success(let resultLine)):
             handleModelListPage(resultLine: resultLine, modelsFromEarlierPages: modelsFromEarlierPages)
@@ -570,7 +545,8 @@ actor CodexHarness: AgentHarness {
     }
 
     private func handleProcessExit(_ exitReport: AgentProcessExitReport) {
-        currentProcess = nil
+        let hadAnsweredInitialize = currentConnection?.hasAnsweredInitialize == true
+        currentConnection = nil
         turnWatchdog.stop()
         stopStartupTimeout()
         let wasLaunching: Bool
@@ -583,16 +559,9 @@ actor CodexHarness: AgentHarness {
 
         if wasLaunching {
             // Exiting before a thread started means Codex can't run as configured, and
-            // retrying straight away would only repeat that. Before `initialize` is
-            // answered that may be a lockdown flag this version rejects, an error in
-            // the user's own Codex config, or a crash; its stderr (shown in the panel)
-            // says which. Starting Codex without the flags would let it act before the
-            // turn tracker can stop it, so this fails closed; `start()` and the next
-            // turn try again with the flags.
-            let summary = hasCurrentProcessAnsweredInitialize
-                ? "Codex \(exitReport.exitStatus) while starting"
-                : "Codex \(exitReport.exitStatus) while starting (it may have rejected OpenClicky's safety settings, or your Codex config has an error)"
-            enterFailedState(AgentHarnessFailure(summary: summary, privateDetail: exitReport.recentStandardError))
+            // retrying straight away would only repeat that. The failure's stderr is
+            // shown in the panel; `start()` and the next turn try again with the flags.
+            enterFailedState(CodexAppServerConnection<RequestPurpose>.exitedWhileStartingFailure(exitReport, hadAnsweredInitialize: hadAnsweredInitialize))
         } else if turnsSentToCurrentProcess == 0 {
             // A fresh process that dies with nothing asked of it would most likely die
             // the same way after a relaunch, in a loop. `start()` and the next turn
@@ -645,8 +614,7 @@ actor CodexHarness: AgentHarness {
                     replaceProcess()
                 }
             case .declineServerRequest(let requestID):
-                guard let process = currentProcess else { continue }
-                send(CodexClientLine.declineServerRequest(requestID: requestID), to: process)
+                currentConnection?.send(CodexClientLine.declineServerRequest(requestID: requestID))
             case .deliverTextDelta(let agentTurnID, let textDelta):
                 waitingTurns[agentTurnID]?.onTextDelta(textDelta)
             case .completeTurn(let agentTurnID, let answerText):

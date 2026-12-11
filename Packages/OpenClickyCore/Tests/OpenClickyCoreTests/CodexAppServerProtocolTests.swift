@@ -223,7 +223,7 @@ struct CodexAppServerProtocolTests {
         let mcpServerNames = try CodexLockdownArguments.decodeMCPServerNames(Data(contentsOf: FixtureTranscript.fixtureURL("codex-mcp-list.json")))
         #expect(mcpServerNames == ["board", "computer-use"])
 
-        let lockdownArguments = try CodexLockdownArguments.arguments(disablingMCPServersNamed: mcpServerNames)
+        let lockdownArguments = try CodexLockdownArguments.arguments(for: .chat, disablingMCPServersNamed: mcpServerNames)
         let configOverrides = stride(from: 1, to: lockdownArguments.count, by: 2).map { lockdownArguments[$0] }
         // Every value is a `-c` override; `--disable` would stop start-up on an unknown name.
         #expect(stride(from: 0, to: lockdownArguments.count, by: 2).allSatisfy { lockdownArguments[$0] == "-c" })
@@ -235,13 +235,13 @@ struct CodexAppServerProtocolTests {
         // Turning code mode's host off fails every turn (measured).
         #expect(!configOverrides.contains("features.code_mode_host=false"))
         #expect(configOverrides.contains("web_search=\"disabled\""))
-        #expect(configOverrides.count == CodexLockdownArguments.disabledFeatureNames.count + 2 + CodexLockdownArguments.instructionTrimOverrides.count + CodexLockdownArguments.backgroundProgramOverrides.count)
+        #expect(configOverrides.count == CodexLockdownArguments.disabledFeatureNames(for: .chat).count + 2 + CodexLockdownArguments.instructionTrimOverrides(for: .chat).count + CodexLockdownArguments.backgroundProgramOverrides.count)
     }
 
     // Regression: the user's `notify` program ran after every turn, and one started a
     // runaway process chain during OpenClicky's probes.
     @Test func lockdownArgumentsTurnOffTheNotifyProgram() throws {
-        let lockdownArguments = try CodexLockdownArguments.arguments(disablingMCPServersNamed: [])
+        let lockdownArguments = try CodexLockdownArguments.arguments(for: .chat, disablingMCPServersNamed: [])
         #expect(lockdownArguments.contains("notify=[]"))
     }
 
@@ -249,7 +249,7 @@ struct CodexAppServerProtocolTests {
     // MCP tool calls go out before the turn tracker can stop them.
     @Test func anMCPServerThatCantBeTurnedOffStopsStartUp() {
         #expect(throws: CodexLockdownArgumentsError.mcpServersCannotBeTurnedOff(mcpServerNames: ["team.tools", "my server"])) {
-            try CodexLockdownArguments.arguments(disablingMCPServersNamed: ["board", "team.tools", "my server"])
+            try CodexLockdownArguments.arguments(for: .chat, disablingMCPServersNamed: ["board", "team.tools", "my server"])
         }
     }
 

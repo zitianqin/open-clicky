@@ -152,10 +152,10 @@ struct CodexResponseError: Sendable, Equatable, Decodable {
     let message: String
 }
 
-// The notifications OpenClicky acts on. Everything else (thread status, token usage,
-// warnings, MCP start-up…) decodes as `unknown` and is ignored, so notifications added
-// in later Codex versions don't break parsing. Item-scoped and hook notifications are
-// the exception: whatever their name, they are checked (see `CodexTurnTracker`).
+// The notifications OpenClicky acts on. Everything else (thread status, warnings, MCP
+// start-up…) decodes as `unknown` and is ignored, so notifications added in later
+// Codex versions don't break parsing. Item-scoped and hook notifications are the
+// exception: whatever their name, they are checked (see `CodexActivityCheck`).
 enum CodexServerNotification: Sendable, Equatable {
     // `item/agentMessage/delta`: a piece of the answer text.
     case agentMessageDelta(codexTurnID: String, delta: String)
@@ -169,10 +169,19 @@ enum CodexServerNotification: Sendable, Equatable {
     case unreadableItemNotification(method: String)
     // Any other notification OpenClicky reads whose parameters didn't decode.
     case unreadableNotification(method: String)
-    // A notification that means Codex acted beyond answering, outside any item:
-    // `hook/started` and `hook/completed` (one of the user's hook programs ran, or any
-    // later `hook/*` event) and `turn/diff/updated` (files changed during the turn).
-    case forbiddenActivity(method: String)
+    // `hook/started` and `hook/completed` (one of the user's hook programs ran), or any
+    // later `hook/*` event.
+    case hookActivity(method: String)
+    // `turn/diff/updated`: files changed during the turn.
+    case turnDiffUpdated
+    // `thread/settings/updated`: the sandbox, approval policy and model the thread now
+    // runs with (measured on 0.167.0: sent after every `turn/start`).
+    case threadSettingsUpdated(CodexThreadSettings)
+    // `turn/plan/updated`: the whole plan, each time the model changes it with its plan
+    // tool. The only way a plan arrives (FINDINGS §8).
+    case turnPlanUpdated(CodexTurnPlanUpdate)
+    // `thread/tokenUsage/updated`.
+    case threadTokenUsageUpdated(CodexThreadTokenUsageUpdate)
     // `turn/completed`: the one terminal event of every turn, interrupted ones included.
     case turnCompleted(CodexTurn)
     // `error`: a turn error, possibly one Codex is about to retry.
@@ -188,13 +197,16 @@ enum CodexServerNotification: Sendable, Equatable {
         case turnCompleted = "turn/completed"
         case error = "error"
         case rateLimitsUpdated = "account/rateLimits/updated"
+        case threadSettingsUpdated = "thread/settings/updated"
+        case turnPlanUpdated = "turn/plan/updated"
+        case threadTokenUsageUpdated = "thread/tokenUsage/updated"
+        case turnDiffUpdated = "turn/diff/updated"
     }
 
     // Every item-scoped notification method starts with this.
     private static let itemScopedMethodPrefix = "item/"
     // Every hook notification method starts with this.
     private static let hookMethodPrefix = "hook/"
-    private static let turnDiffUpdatedMethod = "turn/diff/updated"
 
     fileprivate static func decode(method: String, lineData: Data) -> CodexServerNotification {
         do {
@@ -211,6 +223,16 @@ enum CodexServerNotification: Sendable, Equatable {
                 return .error(try decodeParameters(CodexErrorNotification.self, from: lineData))
             case .rateLimitsUpdated:
                 return .rateLimitsUpdated(try decodeParameters(RateLimitsUpdatedParameters.self, from: lineData).rateLimits)
+            case .threadSettingsUpdated:
+                return .threadSettingsUpdated(try decodeParameters(ThreadSettingsUpdatedParameters.self, from: lineData).threadSettings)
+            case .turnPlanUpdated:
+                return .turnPlanUpdated(try decodeParameters(CodexTurnPlanUpdate.self, from: lineData))
+            case .threadTokenUsageUpdated:
+                return .threadTokenUsageUpdated(try decodeParameters(CodexThreadTokenUsageUpdate.self, from: lineData))
+            case .turnDiffUpdated:
+                // Its diff isn't read: whether it is allowed at all is the activity
+                // check's call, and an unreadable one must not slip through as unknown.
+                return .turnDiffUpdated
             case nil:
                 return decodeOtherNotification(method: method, lineData: lineData)
             }
@@ -220,8 +242,8 @@ enum CodexServerNotification: Sendable, Equatable {
     }
 
     private static func decodeOtherNotification(method: String, lineData: Data) -> CodexServerNotification {
-        if method.hasPrefix(hookMethodPrefix) || method == turnDiffUpdatedMethod {
-            return .forbiddenActivity(method: method)
+        if method.hasPrefix(hookMethodPrefix) {
+            return .hookActivity(method: method)
         }
         guard method.hasPrefix(itemScopedMethodPrefix) else {
             return .unknown(method: method)
@@ -263,16 +285,25 @@ enum CodexServerNotification: Sendable, Equatable {
     private struct RateLimitsUpdatedParameters: Decodable {
         let rateLimits: CodexRateLimitSnapshot
     }
+
+    private struct ThreadSettingsUpdatedParameters: Decodable {
+        let threadSettings: CodexThreadSettings
+    }
 }
 
-// What a thread item is. Only the three kinds a plain question-and-answer turn
-// produces are named; anything else is something Codex did beyond answering.
+// What a thread item is. The kinds some OpenClicky session allows are named (which
+// session allows which is `CodexActivityPolicy`'s call); anything else is kept by name.
 enum CodexThreadItemType: Sendable, Hashable, CustomStringConvertible {
     case userMessage
     case agentMessage
     case reasoning
-    // commandExecution, fileChange, mcpToolCall, dynamicToolCall, webSearch, … and
-    // whatever later versions add.
+    // A shell command (FINDINGS §8: command, cwd, status, exit code, output).
+    case commandExecution
+    // Files written through the patch tool (`changes[].path`, `kind`, `diff`).
+    case fileChange
+    // Codex summarising a long thread to fit its context window.
+    case contextCompaction
+    // mcpToolCall, dynamicToolCall, webSearch, … and whatever later versions add.
     case other(String)
 
     init(rawValue: String) {
@@ -283,19 +314,14 @@ enum CodexThreadItemType: Sendable, Hashable, CustomStringConvertible {
             self = .agentMessage
         case "reasoning":
             self = .reasoning
+        case "commandExecution":
+            self = .commandExecution
+        case "fileChange":
+            self = .fileChange
+        case "contextCompaction":
+            self = .contextCompaction
         default:
             self = .other(rawValue)
-        }
-    }
-
-    // OpenClicky's safety rule: a turn may only contain the user's message, the
-    // model's reasoning and its answer. Anything else means the agent acted.
-    var isAllowedInOpenClickyTurns: Bool {
-        switch self {
-        case .userMessage, .agentMessage, .reasoning:
-            return true
-        case .other:
-            return false
         }
     }
 
@@ -307,6 +333,12 @@ enum CodexThreadItemType: Sendable, Hashable, CustomStringConvertible {
             return "agentMessage"
         case .reasoning:
             return "reasoning"
+        case .commandExecution:
+            return "commandExecution"
+        case .fileChange:
+            return "fileChange"
+        case .contextCompaction:
+            return "contextCompaction"
         case .other(let rawValue):
             return rawValue
         }
@@ -452,6 +484,159 @@ struct CodexRateLimitSnapshot: Sendable, Equatable, Decodable {
     // Set while the account is over a limit, for example "rate_limit_reached" or
     // "workspace_member_usage_limit_reached"; null otherwise (measured on every turn).
     let rateLimitReachedType: String?
+}
+
+// A workspace-write sandbox as `turn/start` sends it (`sandboxPolicy`) and
+// `thread/settings/updated` reports it. A field Codex leaves out reads as the default
+// its 0.167.0 schema gives it (no roots, everything false), which is what Codex then
+// applies. A sandbox of another type keeps only its type (and network access when it
+// is a plain boolean).
+struct CodexSandboxPolicy: Sendable, Equatable, Codable {
+    static let workspaceWriteType = "workspaceWrite"
+
+    let type: String
+    let writableRoots: [String]
+    let networkAccess: Bool
+    // /tmp and $TMPDIR are writable in a workspace-write sandbox unless excluded.
+    let excludeSlashTmp: Bool
+    let excludeTmpdirEnvVar: Bool
+
+    // A job's sandbox: only the job folder writable (it is also the thread's `cwd`),
+    // no network for commands, and neither /tmp nor $TMPDIR writable. The job's TMPDIR
+    // is its own tmp/ inside the folder. Measured on 0.167.0 (FINDINGS §7, §34).
+    static func jobSandbox(jobFolderPath: String) -> CodexSandboxPolicy {
+        CodexSandboxPolicy(
+            type: workspaceWriteType,
+            writableRoots: [jobFolderPath],
+            networkAccess: false,
+            excludeSlashTmp: true,
+            excludeTmpdirEnvVar: true
+        )
+    }
+
+    init(type: String, writableRoots: [String], networkAccess: Bool, excludeSlashTmp: Bool, excludeTmpdirEnvVar: Bool) {
+        self.type = type
+        self.writableRoots = writableRoots
+        self.networkAccess = networkAccess
+        self.excludeSlashTmp = excludeSlashTmp
+        self.excludeTmpdirEnvVar = excludeTmpdirEnvVar
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case writableRoots
+        case networkAccess
+        case excludeSlashTmp
+        case excludeTmpdirEnvVar
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        writableRoots = try container.decodeIfPresent([String].self, forKey: .writableRoots) ?? []
+        networkAccess = try container.decodeIfPresent(Bool.self, forKey: .networkAccess) ?? false
+        excludeSlashTmp = try container.decodeIfPresent(Bool.self, forKey: .excludeSlashTmp) ?? false
+        excludeTmpdirEnvVar = try container.decodeIfPresent(Bool.self, forKey: .excludeTmpdirEnvVar) ?? false
+    }
+
+    // Whether this reported sandbox gives commands nothing `sentSandbox` didn't: the
+    // same type, network and exclusions, and no writable root that wasn't sent.
+    // Measured on 0.167.0: a job's turn that sent the job folder as its only root is
+    // reported with no roots at all (the folder is the thread's `cwd`, writable anyway).
+    func isConfined(within sentSandbox: CodexSandboxPolicy) -> Bool {
+        type == sentSandbox.type
+            && networkAccess == sentSandbox.networkAccess
+            && excludeSlashTmp == sentSandbox.excludeSlashTmp
+            && excludeTmpdirEnvVar == sentSandbox.excludeTmpdirEnvVar
+            && Set(writableRoots).isSubset(of: sentSandbox.writableRoots)
+    }
+}
+
+// The part of `thread/settings/updated` the job check reads: what the thread's turns
+// may do without asking. `approvalPolicy` is a string for the named policies ("never",
+// "on-request", "untrusted"); the granular object form doesn't decode, which a job
+// treats as a change it can't trust.
+struct CodexThreadSettings: Sendable, Equatable, Decodable {
+    let approvalPolicy: String
+    let approvalsReviewer: String?
+    let sandboxPolicy: CodexSandboxPolicy
+}
+
+// What a job thread is sent, and so what every `thread/settings/updated` must keep to.
+struct CodexJobThreadSettings: Sendable, Equatable {
+    // Codex refuses anything outside the sandbox itself and never asks (Revision 1
+    // item 2, FINDINGS §35).
+    static let approvalPolicy = "never"
+    // Requests, if any, would come to OpenClicky rather than Codex's own reviewer.
+    static let approvalsReviewer = "user"
+
+    let sandboxPolicy: CodexSandboxPolicy
+
+    init(jobFolderPath: String) {
+        sandboxPolicy = .jobSandbox(jobFolderPath: jobFolderPath)
+    }
+
+    // Whether `reportedSettings` keeps the thread to what was sent.
+    func isKept(by reportedSettings: CodexThreadSettings) -> Bool {
+        reportedSettings.approvalPolicy == Self.approvalPolicy
+            && reportedSettings.approvalsReviewer == Self.approvalsReviewer
+            && reportedSettings.sandboxPolicy.isConfined(within: sandboxPolicy)
+    }
+}
+
+// `turn/plan/updated`: the whole plan as it now stands.
+struct CodexTurnPlanUpdate: Sendable, Equatable, Decodable {
+    struct Step: Sendable, Equatable, Decodable {
+        let step: String
+        let status: CodexPlanStepStatus
+    }
+
+    let turnId: String
+    // The model's note on why the plan changed, if it gave one.
+    let explanation: String?
+    let plan: [Step]
+}
+
+enum CodexPlanStepStatus: Sendable, Equatable, Decodable {
+    case pending
+    case inProgress
+    case completed
+    case unrecognized(String)
+
+    init(from decoder: any Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(String.self)
+        switch rawValue {
+        case "pending":
+            self = .pending
+        case "inProgress":
+            self = .inProgress
+        case "completed":
+            self = .completed
+        default:
+            self = .unrecognized(rawValue)
+        }
+    }
+}
+
+// `thread/tokenUsage/updated`. `total` adds up every request of the thread so far and
+// `last` is the latest request alone, so a turn's usage is the difference of `total`
+// across it (FINDINGS §35).
+struct CodexThreadTokenUsageUpdate: Sendable, Equatable, Decodable {
+    struct TokenUsage: Sendable, Equatable, Decodable {
+        struct Breakdown: Sendable, Equatable, Decodable {
+            let totalTokens: Int
+            let inputTokens: Int
+            let cachedInputTokens: Int
+            let outputTokens: Int
+            let reasoningOutputTokens: Int
+        }
+
+        let total: Breakdown
+        let last: Breakdown
+    }
+
+    let turnId: String
+    let tokenUsage: TokenUsage
 }
 
 // `thread/start`'s answer.
