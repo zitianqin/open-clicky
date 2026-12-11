@@ -437,6 +437,8 @@ actor CodexHarness: AgentHarness {
             Self.logger.error("Codex reported forbidden turn/diff/updated activity; stopping the turn")
         case .unreadableItemNotification(let method):
             Self.logger.error("Couldn't read Codex's \(method, privacy: .public); stopping the turn to be safe")
+        case .unreadableNotification(let method) where CodexServerNotification.methodsOnlyJobsRead.contains(method):
+            break
         case .unreadableNotification(let method):
             Self.logger.error("Couldn't read Codex's \(method, privacy: .public) notification")
         case .agentMessageDelta, .itemLifecycle, .itemActivity, .turnCompleted, .rateLimitsUpdated,

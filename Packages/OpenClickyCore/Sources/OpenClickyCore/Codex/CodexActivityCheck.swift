@@ -1,3 +1,5 @@
+import os
+
 // What a Codex session of each kind lets Codex do. Anything else is forbidden
 // activity, which stops the turn (see `CodexActivityCheck`).
 enum CodexActivityPolicy: Sendable, Equatable {
@@ -71,6 +73,7 @@ struct CodexActivityCheck: Sendable {
     static let authTokenRefreshRequestMethod = "account/chatgptAuthTokens/refresh"
 
     private static let threadSettingsUpdatedMethod = "thread/settings/updated"
+    private static let logger = Logger(subsystem: "com.openclicky.core", category: "CodexActivityCheck")
 
     let policy: CodexActivityPolicy
     // The session's own thread on the current process, once `thread/start` has answered.
@@ -126,13 +129,13 @@ struct CodexActivityCheck: Sendable {
             )
         case .hookActivity(let method):
             return CodexForbiddenActivity(
-                description: "Codex ran a hook or changed files (\(method)), which OpenClicky doesn't allow, so \(policy.stoppedWorkName) was stopped",
+                description: "Codex ran a hook (\(method)), which OpenClicky doesn't allow, so \(policy.stoppedWorkName) was stopped",
                 scope: scope
             )
         case .turnDiffUpdated:
             guard policy == .chat else { return nil }
             return CodexForbiddenActivity(
-                description: "Codex ran a hook or changed files (turn/diff/updated), which OpenClicky doesn't allow, so \(policy.stoppedWorkName) was stopped",
+                description: "Codex changed files (turn/diff/updated), which OpenClicky doesn't allow, so \(policy.stoppedWorkName) was stopped",
                 scope: scope
             )
         case .threadSettingsUpdated(let reportedSettings):
@@ -147,7 +150,11 @@ struct CodexActivityCheck: Sendable {
                 description: "Codex sent settings OpenClicky couldn't read (\(method)), so \(policy.stoppedWorkName) was stopped to be safe",
                 scope: scope
             )
-        case .agentMessageDelta, .turnCompleted, .error, .rateLimitsUpdated, .turnPlanUpdated, .threadTokenUsageUpdated, .unknown:
+        case .unknown(let method):
+            // Not read, so allowed; logged so events a newer Codex adds get noticed.
+            Self.logger.notice("Codex sent \(method, privacy: .public), which OpenClicky doesn't read")
+            return nil
+        case .agentMessageDelta, .turnCompleted, .error, .rateLimitsUpdated, .turnPlanUpdated, .threadTokenUsageUpdated:
             return nil
         }
     }

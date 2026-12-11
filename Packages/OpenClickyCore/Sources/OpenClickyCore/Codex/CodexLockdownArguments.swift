@@ -120,9 +120,8 @@ enum CodexLockdownArguments {
     // key as a `configWarning` and starts anyway (measured). A value it can't parse
     // stops start-up instead, which the session reports and never retries without
     // these flags.
-    static func instructionTrimOverrides(for profile: CodexLockdownProfile) -> [String] {
-        let describesTheSandbox = profile == .job
-        return [
+    private static func instructionTrimOverrides(describingTheSandbox describesTheSandbox: Bool) -> [String] {
+        [
             "project_doc_max_bytes=0",
             "include_permissions_instructions=\(describesTheSandbox)",
             "include_apps_instructions=false",
@@ -180,17 +179,34 @@ enum CodexLockdownArguments {
     private static let configOverrideFlag = "-c"
     private static let logger = Logger(subsystem: "com.openclicky.core", category: "CodexLockdownArguments")
 
-    static func disabledFeatureNames(for profile: CodexLockdownProfile) -> [String] {
+    // What sets one profile's flags apart: the features it turns off, its instruction
+    // trims, and the overrides only it gets.
+    struct ProfileSpecification: Sendable, Equatable {
+        let disabledFeatureNames: [String]
+        let instructionTrimOverrides: [String]
+        let profileOnlyOverrides: [String]
+    }
+
+    // The one place the profiles differ.
+    static func specification(for profile: CodexLockdownProfile) -> ProfileSpecification {
         switch profile {
         case .chat:
-            return disabledFeatureNamesForChat
+            return ProfileSpecification(
+                disabledFeatureNames: disabledFeatureNamesForChat,
+                instructionTrimOverrides: instructionTrimOverrides(describingTheSandbox: false),
+                profileOnlyOverrides: []
+            )
         case .job:
-            return disabledFeatureNamesForChat.filter { !featureNamesJobsKeep.contains($0) } + featureNamesOnlyJobsTurnOff
+            return ProfileSpecification(
+                disabledFeatureNames: disabledFeatureNamesForChat.filter { !featureNamesJobsKeep.contains($0) } + featureNamesOnlyJobsTurnOff,
+                instructionTrimOverrides: instructionTrimOverrides(describingTheSandbox: true),
+                profileOnlyOverrides: jobOnlyOverrides
+            )
         }
     }
 
     static func featureOverrideArguments(for profile: CodexLockdownProfile) -> [String] {
-        disabledFeatureNames(for: profile).flatMap { featureName in [configOverrideFlag, "features.\(featureName)=false"] }
+        specification(for: profile).disabledFeatureNames.flatMap { featureName in [configOverrideFlag, "features.\(featureName)=false"] }
     }
 
     // The full flag set for a profile's `codex app-server`, given the names of the
@@ -203,9 +219,9 @@ enum CodexLockdownArguments {
             throw CodexLockdownArgumentsError.mcpServersCannotBeTurnedOff(mcpServerNames: unaddressableMCPServerNames)
         }
         let mcpServerOverrides = mcpServerNames.compactMap(configOverrideDisablingMCPServer(named:))
-        let profileOnlyOverrides = profile == .job ? jobOnlyOverrides : []
+        let profileSpecification = specification(for: profile)
         return featureOverrideArguments(for: profile)
-            + (mcpServerOverrides + instructionTrimOverrides(for: profile) + profileOnlyOverrides + backgroundProgramOverrides)
+            + (mcpServerOverrides + profileSpecification.instructionTrimOverrides + profileSpecification.profileOnlyOverrides + backgroundProgramOverrides)
                 .flatMap { configOverride in [configOverrideFlag, configOverride] }
     }
 

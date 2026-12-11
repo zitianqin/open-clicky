@@ -203,6 +203,14 @@ enum CodexServerNotification: Sendable, Equatable {
         case turnDiffUpdated = "turn/diff/updated"
     }
 
+    // Notifications only job sessions read. The chat ignores them, unreadable or not,
+    // as it did before jobs needed them.
+    static let methodsOnlyJobsRead: Set<String> = [
+        KnownMethod.threadSettingsUpdated.rawValue,
+        KnownMethod.turnPlanUpdated.rawValue,
+        KnownMethod.threadTokenUsageUpdated.rawValue,
+    ]
+
     // Every item-scoped notification method starts with this.
     private static let itemScopedMethodPrefix = "item/"
     // Every hook notification method starts with this.
@@ -557,9 +565,33 @@ struct CodexSandboxPolicy: Sendable, Equatable, Codable {
 // "on-request", "untrusted"); the granular object form doesn't decode, which a job
 // treats as a change it can't trust.
 struct CodexThreadSettings: Sendable, Equatable, Decodable {
+    // The folder commands run in, and the one a workspace-write sandbox makes writable
+    // without naming it as a root.
+    let cwd: String
     let approvalPolicy: String
     let approvalsReviewer: String?
     let sandboxPolicy: CodexSandboxPolicy
+    // A permission profile replaces the sandbox policy (FINDINGS §7); nil when there is
+    // none (measured: `null` on every job turn).
+    let activePermissionProfile: JobJSONValue?
+
+    private enum CodingKeys: String, CodingKey {
+        case cwd
+        case approvalPolicy
+        case approvalsReviewer
+        case sandboxPolicy
+        case activePermissionProfile
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        cwd = try container.decode(String.self, forKey: .cwd)
+        approvalPolicy = try container.decode(String.self, forKey: .approvalPolicy)
+        approvalsReviewer = try container.decodeIfPresent(String.self, forKey: .approvalsReviewer)
+        sandboxPolicy = try container.decode(CodexSandboxPolicy.self, forKey: .sandboxPolicy)
+        // `decodeIfPresent` reads JSON null as nil.
+        activePermissionProfile = try container.decodeIfPresent(JobJSONValue.self, forKey: .activePermissionProfile)
+    }
 }
 
 // What a job thread is sent, and so what every `thread/settings/updated` must keep to.
@@ -569,18 +601,35 @@ struct CodexJobThreadSettings: Sendable, Equatable {
     static let approvalPolicy = "never"
     // Requests, if any, would come to OpenClicky rather than Codex's own reviewer.
     static let approvalsReviewer = "user"
+    // `thread/start`'s sandbox mode; each `turn/start` then sends `sandboxPolicy`.
+    static let sandboxMode = "workspace-write"
 
+    let jobFolderPath: String
     let sandboxPolicy: CodexSandboxPolicy
 
     init(jobFolderPath: String) {
+        self.jobFolderPath = jobFolderPath
         sandboxPolicy = .jobSandbox(jobFolderPath: jobFolderPath)
     }
 
-    // Whether `reportedSettings` keeps the thread to what was sent.
+    // Whether `reportedSettings` keeps the thread to what was sent. The cwd matters as
+    // much as the roots: Codex reports the job folder as no roots at all, because it is
+    // the cwd, so a cwd elsewhere would make that folder writable instead. Both sides
+    // are compared with links resolved (Codex reports /tmp paths as /private/tmp…).
     func isKept(by reportedSettings: CodexThreadSettings) -> Bool {
         reportedSettings.approvalPolicy == Self.approvalPolicy
             && reportedSettings.approvalsReviewer == Self.approvalsReviewer
+            && reportedSettings.activePermissionProfile == nil
+            && Self.pathWithLinksResolved(reportedSettings.cwd) == Self.pathWithLinksResolved(jobFolderPath)
             && reportedSettings.sandboxPolicy.isConfined(within: sandboxPolicy)
+    }
+
+    // `realpath`, or the path as given when it can't be resolved (it doesn't exist),
+    // so two paths that can't be resolved match only when they are spelled the same.
+    private static func pathWithLinksResolved(_ path: String) -> String {
+        guard let resolvedPath = realpath(path, nil) else { return path }
+        defer { free(resolvedPath) }
+        return String(cString: resolvedPath)
     }
 }
 

@@ -170,9 +170,16 @@ struct CodexJobLockdownTests {
 
     // MARK: - Settings changes (Revision 1 item 7)
 
-    private func settingsLine(approvalPolicy: String = #""never""#, approvalsReviewer: String = #""user""#, sandboxPolicy: String) -> String {
-        #"{"method":"thread/settings/updated","params":{"threadId":"t","threadSettings":{"cwd":"/private/tmp/openclicky-fixture/job","approvalPolicy":"# + approvalPolicy
-            + #","approvalsReviewer":"# + approvalsReviewer + #","sandboxPolicy":"# + sandboxPolicy + #","model":"m"}}}"#
+    private func settingsLine(
+        cwd: String = "/private/tmp/openclicky-fixture/job",
+        approvalPolicy: String = #""never""#,
+        approvalsReviewer: String = #""user""#,
+        activePermissionProfile: String = "null",
+        sandboxPolicy: String
+    ) -> String {
+        #"{"method":"thread/settings/updated","params":{"threadId":"t","threadSettings":{"cwd":""# + cwd + #"","approvalPolicy":"# + approvalPolicy
+            + #","approvalsReviewer":"# + approvalsReviewer + #","sandboxPolicy":"# + sandboxPolicy
+            + #","activePermissionProfile":"# + activePermissionProfile + #","model":"m"}}}"#
     }
 
     private let recordedSandboxPolicy = #"{"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true}"#
@@ -210,6 +217,40 @@ struct CodexJobLockdownTests {
     ])
     func anotherApprovalPolicyOrReviewerStopsTheJob(approvalPolicy: String, approvalsReviewer: String) throws {
         let line = settingsLine(approvalPolicy: approvalPolicy, approvalsReviewer: approvalsReviewer, sandboxPolicy: recordedSandboxPolicy)
+        #expect(try forbiddenActivity(in: line, checkedBy: jobCheck()) != nil)
+    }
+
+    // Regression: the job folder is writable only as the thread's cwd (Codex reports it
+    // as no roots), so a cwd elsewhere passed the roots check and made that folder
+    // writable instead.
+    @Test func aCwdOtherThanTheJobFolderStopsTheJob() throws {
+        let line = settingsLine(cwd: "/private/tmp/openclicky-fixture/outside", sandboxPolicy: recordedSandboxPolicy)
+        #expect(try forbiddenActivity(in: line, checkedBy: jobCheck()) != nil)
+    }
+
+    // Codex reports the cwd with links resolved, so a job folder reached through a link
+    // still matches.
+    @Test func theCwdIsComparedWithLinksResolved() throws {
+        let scratchFolderURL = FileManager.default.temporaryDirectory.appendingPathComponent("codex-cwd-\(UUID().uuidString)")
+        let jobFolderURL = scratchFolderURL.appendingPathComponent("job")
+        let linkURL = scratchFolderURL.appendingPathComponent("link-to-job")
+        try FileManager.default.createDirectory(at: jobFolderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratchFolderURL) }
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: jobFolderURL)
+        let resolvedJobFolderPath = try #require(realpath(jobFolderURL.path, nil).map { resolvedPath in
+            defer { free(resolvedPath) }
+            return String(cString: resolvedPath)
+        })
+
+        var activityCheck = CodexActivityCheck(policy: .job(expectedSettings: CodexJobThreadSettings(jobFolderPath: linkURL.path)))
+        activityCheck.threadStarted(codexThreadID: "t")
+        #expect(try forbiddenActivity(in: settingsLine(cwd: resolvedJobFolderPath, sandboxPolicy: recordedSandboxPolicy), checkedBy: activityCheck) == nil)
+        #expect(try forbiddenActivity(in: settingsLine(cwd: scratchFolderURL.path, sandboxPolicy: recordedSandboxPolicy), checkedBy: activityCheck) != nil)
+    }
+
+    // A permission profile replaces the sandbox policy the job sent.
+    @Test func aPermissionProfileStopsTheJob() throws {
+        let line = settingsLine(activePermissionProfile: #""workspace""#, sandboxPolicy: recordedSandboxPolicy)
         #expect(try forbiddenActivity(in: line, checkedBy: jobCheck()) != nil)
     }
 

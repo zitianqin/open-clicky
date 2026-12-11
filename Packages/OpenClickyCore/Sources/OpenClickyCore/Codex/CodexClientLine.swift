@@ -126,7 +126,7 @@ enum CodexClientLine {
             method: .threadStart,
             params: JobThreadStartParameters(
                 cwd: jobThreadConfiguration.jobFolderPath,
-                sandbox: "workspace-write",
+                sandbox: CodexJobThreadSettings.sandboxMode,
                 approvalPolicy: CodexJobThreadSettings.approvalPolicy,
                 approvalsReviewer: CodexJobThreadSettings.approvalsReviewer,
                 ephemeral: true,

@@ -235,7 +235,7 @@ struct CodexAppServerProtocolTests {
         // Turning code mode's host off fails every turn (measured).
         #expect(!configOverrides.contains("features.code_mode_host=false"))
         #expect(configOverrides.contains("web_search=\"disabled\""))
-        #expect(configOverrides.count == CodexLockdownArguments.disabledFeatureNames(for: .chat).count + 2 + CodexLockdownArguments.instructionTrimOverrides(for: .chat).count + CodexLockdownArguments.backgroundProgramOverrides.count)
+        #expect(configOverrides.count == CodexLockdownArguments.specification(for: .chat).disabledFeatureNames.count + 2 + CodexLockdownArguments.specification(for: .chat).instructionTrimOverrides.count + CodexLockdownArguments.backgroundProgramOverrides.count)
     }
 
     // Regression: the user's `notify` program ran after every turn, and one started a
