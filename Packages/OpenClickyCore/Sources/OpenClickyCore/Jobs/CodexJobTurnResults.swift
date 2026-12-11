@@ -49,7 +49,7 @@ enum CodexJobTurnResults {
             return item.command.map { command in "Running \(command)" }
         case .fileChange:
             guard let firstPath = item.changedFilePaths.first else { return "Editing files" }
-            let shownPath = displayPath(firstPath, jobFolderPath: jobFolderPath)
+            let shownPath = JobWorkspaceLayout.displayPath(firstPath, inJobFolderAt: jobFolderPath)
             let otherFileCount = item.changedFilePaths.count - 1
             return otherFileCount > 0 ? "Editing \(shownPath) and \(otherFileCount) more" : "Editing \(shownPath)"
         case .agentMessage where item.phase == CodexThreadItem.finalAnswerPhase:
@@ -57,11 +57,5 @@ enum CodexJobTurnResults {
         case .userMessage, .agentMessage, .reasoning, .contextCompaction, .other:
             return nil
         }
-    }
-
-    // Paths inside the job folder read better relative to it ("output/notes.md").
-    private static func displayPath(_ path: String, jobFolderPath: String) -> String {
-        let jobFolderPrefix = jobFolderPath.hasSuffix("/") ? jobFolderPath : jobFolderPath + "/"
-        return path.hasPrefix(jobFolderPrefix) ? String(path.dropFirst(jobFolderPrefix.count)) : path
     }
 }

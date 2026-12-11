@@ -895,3 +895,10 @@ USER, LANG, TMPDIR = the job's tmp/, CODEX_HOME), with the job lockdown; the job
   `sleep 519`, then Cancel and Force stop, finished cancelled with no `sleep` left. A job writing `output/a.txt`
   completed with its final message, usage and the file. Launch recovery can't find commands an earlier OpenClicky's
   app-server left behind once they are reparented: not fixed.
+- **A command's session** (review round 2; scratch probe, no fixture): with app-server started in a session of its
+  own, a job's `sleep 519` was a direct child of app-server with session id, group id and pid all equal: Codex 0.167.0
+  starts each command as the leader of a new session, so neither it nor its children can `setpgid` into a group of
+  app-server's session (a process can only join a group in its own session). Under `codex sandbox` a command could
+  join another group of the caller's session, so this isn't relied on: only groups whose id is the pid of a process
+  the walk visited (led by a descendant) are signalled, never one a descendant merely joined
+  (`AgentProcessTests.terminateLeavesAGroupADescendantJoinedButDoesNotLead`).

@@ -245,9 +245,12 @@ final class SpawnedChildProcess: Sendable {
     // that is in a group of its own: a command an agent starts in a new group (Codex
     // does, FINDINGS §37) is out of reach of `signalProcessGroup`. Call it before the
     // child itself is signalled: once the child has exited its descendants belong to
-    // launchd and can't be found from it. Never signals the child's group, OpenClicky's
-    // own group, or a group id of 1 or less. The tree is read once, so a process started
-    // after the walk isn't reached.
+    // launchd and can't be found from it. Only a group led by a descendant is signalled
+    // (its id is the pid of a process the walk visited): a sandboxed command can join any
+    // group in OpenClicky's session with `setpgid` (FINDINGS §42), such as the chat's
+    // app-server's or another job's, and must not get OpenClicky to signal it. Never
+    // signals the child's group, OpenClicky's own group, or a group id of 1 or less. The
+    // tree is read once, so a process started after the walk isn't reached.
     func signalDescendantProcessGroups(_ signalNumber: Int32) {
         reapState.withLock { state in
             guard state.exitStatus == nil else { return }
@@ -266,7 +269,7 @@ final class SpawnedChildProcess: Sendable {
                     }
                 }
             }
-            for descendantProcessGroupID in descendantProcessGroupIDs {
+            for descendantProcessGroupID in descendantProcessGroupIDs where visitedProcessIdentifiers.contains(descendantProcessGroupID) {
                 kill(-descendantProcessGroupID, signalNumber)
             }
         }

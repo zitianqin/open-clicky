@@ -445,7 +445,7 @@ public actor CodexJobSession: JobSessionRecording {
         let answeredTurn = turn
         await updateRecord { jobRecord in
             if let turnUsage {
-                jobRecord.usage = jobRecord.usage?.adding(turnUsage) ?? turnUsage
+                jobRecord.addTurnUsage(turnUsage)
             }
             if let finalMessage {
                 jobRecord.latestFinalMessage = finalMessage
@@ -466,7 +466,7 @@ public actor CodexJobSession: JobSessionRecording {
         hasRecordedTurnUsage = true
         let turnUsage = CodexJobTurnResults.usage(from: latestTokenUsage)
         await updateRecord { jobRecord in
-            jobRecord.usage = jobRecord.usage?.adding(turnUsage) ?? turnUsage
+            jobRecord.addTurnUsage(turnUsage)
         }
     }
 

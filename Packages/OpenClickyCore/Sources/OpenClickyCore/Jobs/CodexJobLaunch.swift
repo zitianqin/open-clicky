@@ -55,7 +55,7 @@ enum CodexJobLaunch {
     // MARK: - Before the spawn
 
     // A `.codex` folder in the job folder would be read as project configuration by every
-    // later turn (FINDINGS §36), so a job holding one is refused before Codex starts.
+    // later turn (FINDINGS §38), so a job holding one is refused before Codex starts.
     // Codex's sandbox refuses to create it (`codex-job-dotcodex-write-refused`), so one
     // there came from outside the job.
     static let projectConfigurationFolderName = ".codex"

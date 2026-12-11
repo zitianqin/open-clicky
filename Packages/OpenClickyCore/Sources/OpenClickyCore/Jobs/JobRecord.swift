@@ -380,6 +380,11 @@ public struct JobRecord: Codable, Hashable, Sendable {
 
     // Keeps `turn` and the final message it ended with as the job's latest answered turn,
     // dropping the oldest past `maximumKeptAnsweredTurnCount`.
+    // Adds one turn's usage to the job's total (the first turn's usage starts it).
+    mutating func addTurnUsage(_ turnUsage: JobUsage) {
+        usage = usage?.adding(turnUsage) ?? turnUsage
+    }
+
     mutating func recordAnsweredTurn(_ turn: JobTurn, finalMessage: JobFinalMessage) {
         answeredTurns.append(JobAnsweredTurn(turn: turn, finalMessage: finalMessage))
         answeredTurns.removeFirst(max(0, answeredTurns.count - Self.maximumKeptAnsweredTurnCount))

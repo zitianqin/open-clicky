@@ -623,7 +623,7 @@ public actor ClaudeJobSession: JobSessionRecording {
         }
         let turnUsage = turnResult.usageSinceLastResult
         await updateRecord { jobRecord in
-            jobRecord.usage = jobRecord.usage?.adding(turnUsage) ?? turnUsage
+            jobRecord.addTurnUsage(turnUsage)
             jobRecord.latestTurnRefusals = turnRefusals
             if let finalMessage {
                 jobRecord.latestFinalMessage = finalMessage
