@@ -14,6 +14,9 @@ CORE_PACKAGE_DIR="Packages/OpenClickyCore"
 # entitlements it is signed with (Calendars and Contacts, see the file).
 MAC_TOOLS_HELPER_NAME="openclicky-mac-tools"
 MAC_TOOLS_HELPER_ENTITLEMENTS="OpenClickyMacTools/openclicky-mac-tools.entitlements"
+# The browser extension's native-messaging host, also in Contents/MacOS, signed with
+# the hardened runtime and no entitlements (it reads nothing of the user's).
+BROWSER_BRIDGE_NAME="openclicky-browser-bridge"
 
 # The 1-minute load average must stay below this fraction of the core count
 # before the build starts, so a release never piles onto an already busy Mac.
@@ -167,35 +170,75 @@ xcodebuild archive -quiet \
 
 # --- Signing -----------------------------------------------------------------------
 
-# Signs the app inside-out: the helper first, with its own entitlements and the
-# hardened runtime, then the app over it, keeping the app's identifier,
-# entitlements, requirements and runtime flags. Xcode already signed both while
-# archiving or exporting; this makes the helper's entitlements explicit (a nested
-# binary signed without them would make its Calendars or Contacts writes fail
-# silently, spike R5) and reseals the app around it, as notarization requires.
-sign_helper_then_app() {
+# Signs the app inside-out: each embedded executable first (the Mac apps helper with its
+# own entitlements, the browser bridge with none), each with the hardened runtime, then
+# the app over them, keeping the app's identifier, entitlements, requirements and runtime
+# flags. Xcode already signed them while archiving or exporting; this makes the nested
+# signatures explicit (a helper signed without its entitlements would make its Calendars
+# or Contacts writes fail silently, spike R5; the broker accepts a bridge or helper only
+# by the code directory hash of the copy in the app) and reseals the app around them,
+# as notarization requires.
+sign_nested_executables_then_app() {
   local signed_app_path="$1" signing_identity="$2" timestamp_option="$3"
   local helper_path="$signed_app_path/Contents/MacOS/$MAC_TOOLS_HELPER_NAME"
+  local bridge_path="$signed_app_path/Contents/MacOS/$BROWSER_BRIDGE_NAME"
   [[ -f "$helper_path" ]] || die "the app has no Mac apps helper at $helper_path"
+  [[ -f "$bridge_path" ]] || die "the app has no browser bridge at $bridge_path"
   codesign --force --sign "$signing_identity" "$timestamp_option" --options runtime \
     --entitlements "$MAC_TOOLS_HELPER_ENTITLEMENTS" --preserve-metadata=identifier "$helper_path"
+  codesign --force --sign "$signing_identity" "$timestamp_option" --options runtime \
+    --preserve-metadata=identifier "$bridge_path"
   codesign --force --sign "$signing_identity" "$timestamp_option" --options runtime \
     --preserve-metadata=identifier,entitlements,requirements,flags,runtime "$signed_app_path"
 
   # Check what was signed rather than trusting the commands.
-  codesign --verify --strict --verbose=2 "$helper_path"
-  local helper_entitlements
-  helper_entitlements=$(codesign -d --entitlements - --xml "$helper_path" 2>/dev/null)
+  # The helper's expected keys are read from its entitlements file, so the check follows
+  # the file; the bridge has none.
+  local helper_entitlement_keys=()
   local entitlement_key
-  for entitlement_key in com.apple.security.personal-information.calendars com.apple.security.personal-information.addressbook; do
-    grep -q "$entitlement_key" <<<"$helper_entitlements" || die "the helper isn't signed with $entitlement_key"
+  while IFS= read -r entitlement_key; do
+    helper_entitlement_keys+=("$entitlement_key")
+  done < <(top_level_plist_keys "$MAC_TOOLS_HELPER_ENTITLEMENTS")
+  [[ ${#helper_entitlement_keys[@]} -gt 0 ]] || die "no entitlements read from $MAC_TOOLS_HELPER_ENTITLEMENTS"
+  verify_nested_executable "$helper_path" "${helper_entitlement_keys[@]}"
+  verify_nested_executable "$bridge_path"
+}
+
+# Prints the top-level keys of the property list at $1 ("-" for standard input), one per
+# line, for the expected and the signed entitlements alike. plutil reads any
+# plist format and writes XML with each top-level key on its own line, one tab in.
+top_level_plist_keys() {
+  plutil -convert xml1 -o - "$1" | sed -n $'s/^\t<key>\\(.*\\)<\\/key>$/\\1/p'
+}
+
+# Stops unless the executable at $1 verifies, has the hardened runtime, and is signed
+# with exactly the entitlement keys given after it (none when none are given).
+verify_nested_executable() {
+  local executable_path="$1"
+  shift
+  local executable_name
+  executable_name=$(basename "$executable_path")
+  codesign --verify --strict --verbose=2 "$executable_path"
+  local signed_entitlements signed_entitlement_keys=""
+  signed_entitlements=$(codesign -d --entitlements - --xml "$executable_path" 2>/dev/null)
+  # No entitlements prints nothing, which plutil can't read: no keys.
+  if [[ -n "$signed_entitlements" ]]; then
+    signed_entitlement_keys=$(top_level_plist_keys - <<<"$signed_entitlements")
+  fi
+  local entitlement_key
+  for entitlement_key in "$@"; do
+    grep -qxF "$entitlement_key" <<<"$signed_entitlement_keys" || die "$executable_name isn't signed with $entitlement_key"
   done
+  local signed_entitlement_count=0
+  [[ -z "$signed_entitlement_keys" ]] || signed_entitlement_count=$(wc -l <<<"$signed_entitlement_keys" | tr -d ' ')
+  [[ "$signed_entitlement_count" -eq "$#" ]] \
+    || die "$executable_name is signed with $signed_entitlement_count entitlements, expected $#"
   # Read into a variable first: `grep -q` stops reading early, and under
   # pipefail codesign's SIGPIPE would fail the check.
-  local helper_signature_details
-  helper_signature_details=$(codesign -d --verbose=2 "$helper_path" 2>&1)
-  grep -q 'flags=.*runtime' <<<"$helper_signature_details" \
-    || die "the helper isn't signed with the hardened runtime"
+  local signature_details
+  signature_details=$(codesign -d --verbose=2 "$executable_path" 2>&1)
+  grep -q 'flags=.*runtime' <<<"$signature_details" \
+    || die "$executable_name isn't signed with the hardened runtime"
 }
 
 zip_name="$APP_NAME-$version.zip"
@@ -213,8 +256,8 @@ if [[ "$signing_mode" == "developer-id" ]]; then
     -exportOptionsPlist "$export_options" -exportPath "$build_scratch/export"
   app_path="$build_scratch/export/$APP_NAME.app"
 
-  step "Signing the Mac apps helper, then the app"
-  sign_helper_then_app "$app_path" "$developer_id_identity" --timestamp
+  step "Signing the Mac apps helper and the browser bridge, then the app"
+  sign_nested_executables_then_app "$app_path" "$developer_id_identity" --timestamp
 
   step "Notarizing"
   ditto -c -k --keepParent "$app_path" "$build_scratch/notarize.zip"
@@ -232,8 +275,8 @@ if [[ "$signing_mode" == "developer-id" ]]; then
   spctl --assess --type execute --verbose=2 "$app_path"
 else
   app_path="$archive_path/Products/Applications/$APP_NAME.app"
-  step "Signing the Mac apps helper, then the app (ad hoc)"
-  sign_helper_then_app "$app_path" - --timestamp=none
+  step "Signing the Mac apps helper and the browser bridge, then the app (ad hoc)"
+  sign_nested_executables_then_app "$app_path" - --timestamp=none
 fi
 
 [[ -d "$app_path" ]] || die "no app at $app_path"

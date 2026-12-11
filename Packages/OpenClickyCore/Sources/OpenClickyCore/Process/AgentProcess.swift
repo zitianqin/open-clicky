@@ -177,18 +177,9 @@ final class AgentProcess: Sendable {
     private static func writeExtraInput(_ contents: Data, to parentEnd: Int32) {
         DispatchQueue(label: extraInputWritingQueueLabel).async {
             defer { close(parentEnd) }
-            var writtenByteCount = 0
-            while writtenByteCount < contents.count {
-                let writeResult = contents.withUnsafeBytes { contentBytes in
-                    write(parentEnd, contentBytes.baseAddress! + writtenByteCount, contentBytes.count - writtenByteCount)
-                }
-                if writeResult < 0 {
-                    let writeErrorNumber = errno
-                    if writeErrorNumber == EINTR { continue }
-                    logger.error("Writing the agent's extra input failed: \(String(cString: strerror(writeErrorNumber)), privacy: .public)")
-                    return
-                }
-                writtenByteCount += writeResult
+            if let writeErrorNumber = FileDescriptorWriting.writeFully(contents, to: parentEnd) {
+                logger.error("Writing the agent's extra input failed: \(String(cString: strerror(writeErrorNumber)), privacy: .public)")
+                return
             }
             if shutdown(parentEnd, SHUT_WR) != 0 {
                 logger.error("Ending the agent's extra input failed: \(String(cString: strerror(errno)), privacy: .public)")

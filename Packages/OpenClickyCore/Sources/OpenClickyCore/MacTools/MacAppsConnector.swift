@@ -63,6 +63,35 @@ public enum MacAppsConnector {
             environmentVariables: [])
     }
 
+    // The turn's definition with the browser turn token in the helper's environment
+    // (plan Revision 1 item 1): it reaches the helper only through the turn's
+    // `--mcp-config` on fd 3, never argv, a file or a record. Settings' definition never
+    // has it; `ClaudeJobSession` adds it per turn, after narrowing.
+    static func addingBrowserTurnToken(_ turnToken: String, to definition: JobConnector) -> JobConnector {
+        JobConnector(
+            id: definition.id,
+            displayName: definition.displayName,
+            executablePath: definition.executablePath,
+            arguments: definition.arguments,
+            environmentVariables: [JobConnectorEnvironmentVariable(name: BrowserHelperTurnToken.environmentVariableName, value: .plain(turnToken))])
+    }
+
+    // The only environment the helper may be started with: none, or just the browser
+    // turn token (`addingBrowserTurnToken`). Anything else is refused before the spawn.
+    static func hasOnlyTurnEnvironment(_ definition: JobConnector) -> Bool {
+        switch definition.environmentVariables.count {
+        case 0:
+            return true
+        case 1:
+            let environmentVariable = definition.environmentVariables[0]
+            guard environmentVariable.name == BrowserHelperTurnToken.environmentVariableName,
+                  case .plain(let turnToken) = environmentVariable.value else { return false }
+            return BrowserHelperTurnToken.fromEnvironment([environmentVariable.name: turnToken]) != nil
+        default:
+            return false
+        }
+    }
+
     // The groups a definition offers, for the chat's abilities block; empty when it
     // isn't the built-in connector or doesn't parse.
     public static func offeredGroups(of definition: JobConnector) -> [MacToolGroup] {

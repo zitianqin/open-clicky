@@ -790,3 +790,38 @@ Fixtures: `codex-job-project-config-process1/2`, `codex-job-dotcodex-write-refus
 
 **Design:** the item allowlist can't see every Codex job command; only the seatbelt bounds them. Activity lines and
 refusal lists for Codex jobs are best-effort.
+
+## 39. The bridge's host process and the broker socket (M7 S3) — mostly not measured
+Recorded 2026-12-11 on macOS 27.2 (arm64) with Brave 159 and Chrome for Testing 148, each with a scratch
+`--user-data-dir` (deleted afterwards), the repo's `BrowserExtension` loaded with `--load-extension`, and a logging
+stand-in host. Only OpenClicky's own manifest was added to a `NativeMessagingHosts` folder, and removed afterwards.
+- **Brave 159 never found the host**, with the manifest in its default user data folder's `NativeMessagingHosts` and
+  in the scratch profile's, headless and headed: "Can't find manifest for native messaging host". Cause not found.
+- **The extension's service worker failed to start on the second launch of a profile** (Brave 159, headless and
+  headed): "Failed to load the script unexpectedly" naming `wire-protocol.json`, then "DidStartWorkerFail". The first
+  launch, which installs it, worked. The worker imports that file as a JSON module, so any restart of the worker
+  (relaunch, or idle termination) may fail the same way. Not checked in Chrome for Testing. Follow-up for the
+  extension.
+- **Chrome for Testing 148, headless:** the browser never opened its DevTools endpoint; the run was stopped. Nothing
+  measured there.
+- **A2 (host argv, cwd, parent, exit on disconnect and on quit): NOT MEASURED.**
+- **A5 (an idle port keeping the service worker alive about 15 minutes; reconnect after the host is killed): NOT
+  MEASURED.**
+- **A 1 MiB + 1 message from the host: NOT MEASURED** in a browser. `NativeMessagingChannel` refuses to write it to
+  the port (held by `BrowserBrokerTests`), so the bridge never sends one.
+- **Socket appearing (measured in tests):** a socket bound and only then put into `listen` can be seen by a client
+  watching its folder in between, which then gets `ECONNREFUSED` and waits for a change that already happened. So
+  the broker binds and listens under a temporary name and renames the socket into place. A vnode watch on the
+  folder (`NOTE_WRITE`) fired for both the bind and the rename. The watch must also be set before checking for a
+  folder that may be created at the same moment (a parent watched while the child is made is otherwise missed).
+- **Code signatures of the browsers (measured, `codesign -dv`):** Brave 159 is `com.brave.Browser`, team
+  `KL8N8XSYF4`, Developer ID; these are `BrowserFamily`'s values. Chrome for Testing 148 is signed **ad hoc**
+  (identifier "Google Chrome for Testing", no team), so the bridge's launch check (`BrowserLaunchCheck`: an
+  Apple-anchored signature with a supported browser's identifier and team) refuses it as a parent: the bridge
+  can't be exercised from Chrome for Testing, only from a release browser. Chrome stable: `com.google.Chrome`,
+  team `EQHXZ8M8AV`, helpers `com.google.Chrome.helper` and `com.google.Chrome.helper.renderer` (measured by the
+  reviewer with `codesign -dv`). Chrome Beta, Dev and Canary and every Edge channel weren't measured; their
+  identifiers and teams are the widely reported ones (follow-up: confirm in the M7 QA).
+- **A browser's process tree as the bridge's parent: NOT MEASURED.** The check takes the bridge's parent pid and
+  accepts the browser's app or any of its helpers (an identifier that extends the app's); which process actually
+  starts the host wasn't seen (part of A2).

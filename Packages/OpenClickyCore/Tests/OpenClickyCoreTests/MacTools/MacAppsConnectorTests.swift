@@ -73,6 +73,28 @@ struct MacAppsConnectorTests {
         }
     }
 
+    // The turn's browser token is the one variable the helper may get, plain, in its own
+    // server's env; any other variable, or a token that isn't one, stops the turn.
+    @Test func theBrowserTurnTokenIsTheOnlyVariableTheHelperGets() async throws {
+        let macApps = try #require(MacAppsConnector.definition(helperExecutablePath: Self.helperPath, enabledGroups: [.contacts], grantedConsentFolderPaths: []))
+        let turnToken = BrowserHelperTurnToken.generate()
+        let withToken = MacAppsConnector.addingBrowserTurnToken(turnToken, to: macApps)
+        let configurationData = try await ClaudeJobMCPConfiguration.configurationData(for: JobConnectorTests.turnConnectors([withToken]), jobFolderPath: "/j", secretReader: FakeConnectorSecretReader())
+        let servers = try JSONDecoder().decode(JobJSONValue.self, from: configurationData)["mcpServers"]
+        #expect(servers?[withToken.attachment.serverName]?["env"] == .object([BrowserHelperTurnToken.environmentVariableName: .string(turnToken)]))
+        #expect(!configurationData.isEmpty && !withToken.arguments.contains(turnToken))
+
+        let malformedToken = JobConnector(id: MacAppsConnector.connectorID, displayName: "Mac apps", executablePath: Self.helperPath, arguments: ["--group", "files"], environmentVariables: [.init(name: BrowserHelperTurnToken.environmentVariableName, value: .plain("not-a-token"))])
+        let tokenAsSecret = JobConnector(id: MacAppsConnector.connectorID, displayName: "Mac apps", executablePath: Self.helperPath, arguments: ["--group", "files"], environmentVariables: [.init(name: BrowserHelperTurnToken.environmentVariableName, value: .keychainSecret)])
+        let tokenAndAnother = JobConnector(id: MacAppsConnector.connectorID, displayName: "Mac apps", executablePath: Self.helperPath, arguments: ["--group", "files"], environmentVariables: withToken.environmentVariables + [.init(name: "X", value: .plain("1"))])
+        for invalidDefinition in [malformedToken, tokenAsSecret, tokenAndAnother] {
+            #expect(!MacAppsConnector.hasOnlyTurnEnvironment(invalidDefinition))
+            await #expect(throws: ClaudeJobMCPConfigurationError.self) {
+                try await ClaudeJobMCPConfiguration.configurationData(for: JobConnectorTests.turnConnectors([invalidDefinition]), jobFolderPath: "/j", secretReader: FakeConnectorSecretReader())
+            }
+        }
+    }
+
     // A Mac apps server listing a tool of a group the turn didn't enable breaks the lockdown.
     @Test func initCheckHoldsTheMacAppsServerToItsEnabledGroups() throws {
         let macApps = try #require(MacAppsConnector.definition(helperExecutablePath: Self.helperPath, enabledGroups: [.calendar], grantedConsentFolderPaths: []))

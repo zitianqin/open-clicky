@@ -41,12 +41,16 @@ public actor ClaudeJobSession {
         // their secrets as it starts.
         public var connectorLookup: any JobConnectorLookup
         public var connectorSecretReader: any JobConnectorSecretReading
+        // Gives each turn that starts the Mac apps helper a one-shot token for the browser
+        // broker, dropped when the turn ends. Nil: no token, so the helper can't reach it.
+        public var browserTurnTokenIssuer: (any BrowserTurnTokenIssuing)?
 
-        public init(executableURL: URL, resolvedEnvironment: [String: String], connectorLookup: any JobConnectorLookup, connectorSecretReader: any JobConnectorSecretReading) {
+        public init(executableURL: URL, resolvedEnvironment: [String: String], connectorLookup: any JobConnectorLookup, connectorSecretReader: any JobConnectorSecretReading, browserTurnTokenIssuer: (any BrowserTurnTokenIssuing)? = nil) {
             self.executableURL = executableURL
             self.resolvedEnvironment = resolvedEnvironment
             self.connectorLookup = connectorLookup
             self.connectorSecretReader = connectorSecretReader
+            self.browserTurnTokenIssuer = browserTurnTokenIssuer
         }
     }
 
@@ -96,6 +100,8 @@ public actor ClaudeJobSession {
     // known once the launch is prepared: what init may list, and how the card names a
     // connector's tool.
     private var turnConnectors: [JobTurnConnector] = []
+    // This turn's browser token, given to the Mac apps helper; dropped in `finishTurn`.
+    private var browserTurnToken: String?
     // The approvals waiting on the user, kept to echo their input in an allow.
     private var pendingApprovalRequestsByID: [String: JobApprovalRequest] = [:]
     // The turn's outcome once it is known (its `result`, a lockdown violation, a record
@@ -381,6 +387,15 @@ public actor ClaudeJobSession {
         // the turn resumably: its card says what to fix in Settings, and Resume reads it
         // all again.
         var mcpConfigurationData: Data?
+        if let browserTurnTokenIssuer = configuration.browserTurnTokenIssuer,
+           let macAppsConnectorIndex = turnConnectors.firstIndex(where: { MacAppsConnector.isReserved($0.definition.id) }) {
+            let turnToken = await browserTurnTokenIssuer.issueTurnToken()
+            browserTurnToken = turnToken
+            let macAppsConnector = turnConnectors[macAppsConnectorIndex]
+            turnConnectors[macAppsConnectorIndex] = JobTurnConnector(
+                attachment: macAppsConnector.attachment,
+                definition: MacAppsConnector.addingBrowserTurnToken(turnToken, to: macAppsConnector.definition))
+        }
         if !turnConnectors.isEmpty {
             do throws(ClaudeJobMCPConfigurationError) {
                 mcpConfigurationData = try await ClaudeJobMCPConfiguration.configurationData(for: turnConnectors, jobFolderPath: workspace.folderURL.path, secretReader: configuration.connectorSecretReader)
@@ -756,6 +771,10 @@ public actor ClaudeJobSession {
     }
 
     private func finishTurn(with turnOutcome: JobOutcome) async {
+        if let browserTurnToken, let browserTurnTokenIssuer = configuration.browserTurnTokenIssuer {
+            self.browserTurnToken = nil
+            await browserTurnTokenIssuer.dropTurnToken(browserTurnToken)
+        }
         do {
             publish(try await store.applyLifecycleEvent(.turnFinished(turnOutcome), to: jobID, at: .now))
         } catch {
