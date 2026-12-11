@@ -4,7 +4,7 @@ import { refusalNames } from "../wire-names.js";
 import { siteRefusalKinds } from "../site-policy.js";
 import {
   withTabShared, withoutTab, sharedTabEntry, shareRefusalKind, isSameOrigin, staysSharedAfterUpdate, readingRefusal,
-  listingDecision, addressWithoutFragment,
+  listingDecision, addressWithoutFragment, withoutTabIfStillSharingDocument, isStillSharingDocument,
 } from "../shared-tabs.js";
 
 const sharedTabs = withTabShared({}, { tabId: 42, documentId: "DOCUMENT-1", url: "https://mail.example.com/inbox#top" });
@@ -94,4 +94,14 @@ test("listing keeps, omits or drops each shared tab by the reading rules", () =>
 test("drops only the fragment of an address", () => {
   assert.equal(addressWithoutFragment("https://example.com/a?b=c#d"), "https://example.com/a?b=c");
   assert.equal(addressWithoutFragment("https://example.com/a"), "https://example.com/a");
+});
+
+test("a reading drops a tab only while it is still shared with the document it used", () => {
+  assert.ok(isStillSharingDocument(sharedTabs, 42, "DOCUMENT-1"));
+  assert.ok(!isStillSharingDocument(sharedTabs, 42, "DOCUMENT-2"));
+  assert.ok(!isStillSharingDocument(sharedTabs, 7, "DOCUMENT-1"));
+  assert.deepEqual(withoutTabIfStillSharingDocument(sharedTabs, 42, "DOCUMENT-1"), {});
+  // The user shared the tab again meanwhile: the newer share stays.
+  const sharedAgain = withTabShared(sharedTabs, { tabId: 42, documentId: "DOCUMENT-2", url: "https://mail.example.com/" });
+  assert.equal(withoutTabIfStillSharingDocument(sharedAgain, 42, "DOCUMENT-1"), sharedAgain);
 });

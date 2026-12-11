@@ -21,6 +21,18 @@ export function withoutTab(sharedTabs, tabId) {
   return remainingTabs;
 }
 
+// Drops a tab only while it is still shared with the document a reading or listing found
+// gone: the user may have shared the tab again meanwhile, and that newer share stays.
+export function withoutTabIfStillSharingDocument(sharedTabs, tabId, documentId) {
+  return isStillSharingDocument(sharedTabs, tabId, documentId) ? withoutTab(sharedTabs, tabId) : sharedTabs;
+}
+
+// Whether the tab is still shared with that document, read again after a reading, since an
+// Unshare (or a new Share) can land while the page is read.
+export function isStillSharingDocument(sharedTabs, tabId, documentId) {
+  return sharedTabEntry(sharedTabs, tabId)?.documentId === documentId;
+}
+
 export function sharedTabEntry(sharedTabs, tabId) {
   return Object.hasOwn(sharedTabs, String(tabId)) ? sharedTabs[String(tabId)] : null;
 }

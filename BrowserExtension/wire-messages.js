@@ -8,42 +8,46 @@ import { isAcceptableBlockedHostName } from "./site-policy.js";
 
 // A command from OpenClicky checked field by field. Gives
 // `{ kind: "command", command: { id, name, blockedHostNames, limits, tabId, url } }`
-// (`tabId` and `url` for `read_page` only); `{ kind: "otherVersion", id }` for a command of
-// another protocol version, which is answered with `otherVersionResponse`; or
-// `{ kind: "unreadable", reason }`, which can't be answered, since its id can't be trusted.
+// (`tabId` and `url` for `read_page` only, each limit clamped to its ceiling); or
+// `{ kind: "mismatch", id, reason }` for a message with a readable id that isn't a command
+// of this version in this shape, answered with `otherVersionResponse` (the version is raised
+// whenever a message's shape changes, so a shape this extension can't read is another
+// version's); or `{ kind: "unreadable", reason }` when there is no id to answer to.
 export function readCommand(message) {
   if (!isPlainObject(message)) return unreadable("not an object");
   const id = message[commandKeys.id];
   if (!Number.isSafeInteger(id)) return unreadable("no id");
-  if (message[commandKeys.version] !== wireProtocol.version) return { kind: "otherVersion", id };
+  const mismatch = (reason) => ({ kind: "mismatch", id, reason });
+  if (message[commandKeys.version] !== wireProtocol.version) return mismatch("another version");
 
   const name = message[commandKeys.command];
-  if (!wireProtocol.commands.includes(name)) return unreadable("unknown command");
+  if (!wireProtocol.commands.includes(name)) return mismatch("unknown command");
   const expectedKeys = [commandKeys.version, commandKeys.id, commandKeys.command, commandKeys.blockedSites, commandKeys.limits];
   if (name === commandNames.readPage) expectedKeys.push(commandKeys.tab, commandKeys.url);
-  if (!hasExactlyKeys(message, expectedKeys)) return unreadable("unexpected or missing keys");
+  if (!hasExactlyKeys(message, expectedKeys)) return mismatch("unexpected or missing keys");
 
   const blockedHostNames = message[commandKeys.blockedSites];
   if (!Array.isArray(blockedHostNames) || !blockedHostNames.every(isAcceptableBlockedHostName)) {
-    return unreadable("blocked sites aren't host names");
+    return mismatch("blocked sites aren't host names");
   }
   const limits = message[commandKeys.limits];
   if (!isPlainObject(limits) || !hasExactlyKeys(limits, wireProtocol.keys.limits)
     || !Object.values(limits).every((limit) => Number.isSafeInteger(limit) && limit >= 0)) {
-    return unreadable("limits aren't counts");
+    return mismatch("limits aren't counts");
   }
-  const command = { id, name, blockedHostNames, limits };
+  const command = { id, name, blockedHostNames, limits: clampedToCeilings(limits) };
   if (name === commandNames.readPage) {
     const tabId = message[commandKeys.tab];
     const url = message[commandKeys.url];
-    if (!Number.isSafeInteger(tabId) || typeof url !== "string") return unreadable("tab or url isn't readable");
+    if (!Number.isSafeInteger(tabId) || typeof url !== "string") return mismatch("tab or url isn't readable");
     Object.assign(command, { tabId, url });
   }
   return { kind: "command", command };
 }
 
-// OpenClicky reads a response's version first, so for another version this is all it needs
-// to report the mismatch (`BrowserWireProtocolVersionMismatch`).
+// OpenClicky reads a response's version first, so for another version, or a command shape
+// this extension can't read, this is all it needs to report the mismatch
+// (`BrowserWireProtocolVersionMismatch`).
 export function otherVersionResponse(id) {
   return { [responseKeys.version]: wireProtocol.version, [responseKeys.id]: id };
 }
@@ -121,6 +125,12 @@ export function wholeCharacterPrefix(text, maximumUnicodeScalarCount) {
     keptCodeUnitCount += segment.length;
   }
   return { text, isTruncated: false };
+}
+
+// Each limit at most its ceiling in wire-protocol.json, which OpenClicky's own limits are
+// held within by a test: a command can't make the extension collect without bound.
+function clampedToCeilings(limits) {
+  return Object.fromEntries(Object.entries(limits).map(([limitKey, limit]) => [limitKey, Math.min(limit, wireProtocol.limitCeilings[limitKey])]));
 }
 
 const characterSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });

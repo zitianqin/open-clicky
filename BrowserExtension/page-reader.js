@@ -31,8 +31,11 @@ const characterCrossingTheCapCodeUnitCount = 256;
 //
 // It reads the page's rendered text (`innerText`, which leaves out hidden elements and the
 // contents of form fields) and the visible headings, links, buttons and form fields in
-// document order, each by its label. It never reads a field's value: only an `<input>`
-// button's `value`, which is its caption, so a password or card number can't be returned.
+// document order, each by its label. It never reads what a field holds: inputs, text areas,
+// selects and editable regions are told apart by tag and type alone (a `role` attribute
+// can't turn a password field into a "button" whose text is its value), the only `value`
+// read is that of an `<input>` whose type makes it a button (its caption), and no field's
+// text is ever read, its own or as another element's label.
 export function readVisibleTextAndElements(collectionLimits) {
   const { roleNames } = collectionLimits;
   const buttonInputTypes = new Set(["button", "submit", "reset", "image"]);
@@ -40,28 +43,34 @@ export function readVisibleTextAndElements(collectionLimits) {
   const collapsedWhitespace = (text) => (text ?? "").replace(/\s+/g, " ").trim();
   const cutTo = (text, maximumCodeUnitCount) => text.slice(0, maximumCodeUnitCount);
 
+  const isInputButton = (element) => element.localName === "input" && buttonInputTypes.has(element.type);
+  // Anything that holds what the user typed or chose, whatever role the page gave it.
+  const isField = (element) => (element.localName === "input" && !buttonInputTypes.has(element.type))
+    || element.localName === "textarea" || element.localName === "select" || element.isContentEditable === true;
+
   const roleOf = (element) => {
+    if (isField(element)) return roleNames.field;
+    if (isInputButton(element)) return roleNames.button;
     const tagName = element.localName;
     const ariaRole = element.getAttribute("role");
     if (/^h[1-6]$/.test(tagName) || ariaRole === "heading") return roleNames.heading;
     if ((tagName === "a" && element.hasAttribute("href")) || ariaRole === "link") return roleNames.link;
-    if (tagName === "button" || ariaRole === "button") return roleNames.button;
-    if (tagName === "input") return buttonInputTypes.has(element.type) ? roleNames.button : roleNames.field;
-    return roleNames.field;
+    return roleNames.button;
   };
 
   const labelledByText = (element) => (element.getAttribute("aria-labelledby") ?? "")
     .split(/\s+/)
-    .map((labellingId) => document.getElementById(labellingId)?.textContent ?? "")
+    .map((labellingId) => document.getElementById(labellingId))
+    .map((labellingElement) => (labellingElement === null || isField(labellingElement) ? "" : labellingElement.textContent))
     .join(" ");
 
-  // The name a person sees for it, without ever touching a field's value.
-  const labelOf = (element, role) => {
+  // The name a person sees for it, without ever touching what a field holds.
+  const labelOf = (element) => {
     const candidates = [element.getAttribute("aria-label"), labelledByText(element)];
-    if (role === roleNames.field) {
+    if (isField(element)) {
       candidates.push(...Array.from(element.labels ?? [], (label) => label.innerText));
       candidates.push(element.getAttribute("placeholder"), element.getAttribute("title"));
-    } else if (element.localName === "input") {
+    } else if (isInputButton(element)) {
       candidates.push(element.type === "image" ? element.getAttribute("alt") : element.value);
     } else {
       candidates.push(element.innerText, element.querySelector("img[alt]")?.getAttribute("alt"), element.getAttribute("title"));
@@ -80,13 +89,13 @@ export function readVisibleTextAndElements(collectionLimits) {
   const elements = [];
   const candidateSelector = [
     "h1", "h2", "h3", "h4", "h5", "h6", "[role=heading]", "a[href]", "[role=link]", "button", "[role=button]",
-    "input:not([type=hidden])", "textarea", "select",
+    "input:not([type=hidden])", "textarea", "select", "[contenteditable]:not([contenteditable=false])",
   ].join(",");
   for (const element of document.querySelectorAll(candidateSelector)) {
     if (elements.length >= collectionLimits.maximumCollectedElementCount) break;
     if (!isVisible(element)) continue;
     const role = roleOf(element);
-    const label = cutTo(labelOf(element, role), collectionLimits.maximumLabelCodeUnitCount);
+    const label = cutTo(labelOf(element), collectionLimits.maximumLabelCodeUnitCount);
     if (label === "") continue;
     elements.push({ role, label, url: role === roleNames.link ? linkAddressOf(element) : null });
   }

@@ -43,21 +43,19 @@ test("reads a read_page command", () => {
 test("reads a list_shared_tabs command, which carries no tab", () => {
   const { [commandKeys.tab]: _tab, [commandKeys.url]: _url, ...listCommand } = readPageCommand({ [commandKeys.command]: commandNames.listSharedTabs });
   assert.equal(readCommand(listCommand).command.name, commandNames.listSharedTabs);
-  assert.equal(readCommand({ ...listCommand, [commandKeys.tab]: 42 }).kind, "unreadable");
+  assert.equal(readCommand({ ...listCommand, [commandKeys.tab]: 42 }).kind, "mismatch");
 });
 
 test("a command of another version is answered with the extension's version only", () => {
-  assert.deepEqual(readCommand(readPageCommand({ [commandKeys.version]: wireProtocol.version + 1 })), { kind: "otherVersion", id: 7 });
+  assert.deepEqual(readCommand(readPageCommand({ [commandKeys.version]: wireProtocol.version + 1 })), { kind: "mismatch", id: 7, reason: "another version" });
   assert.deepEqual(otherVersionResponse(7), { [responseKeys.version]: wireProtocol.version, [responseKeys.id]: 7 });
 });
 
-test("refuses to read commands that aren't exactly what OpenClicky sends", () => {
-  const unreadableCommands = [
-    null,
-    [],
-    "read_page",
-    readPageCommand({ [commandKeys.id]: "7" }),
-    readPageCommand({ [commandKeys.id]: 2 ** 53 }),
+// A shape this extension can't read is answered like another version, since the version is
+// raised whenever a message's shape changes; only a message with no readable id goes
+// unanswered.
+test("a command with a readable id but not exactly this version's shape is a mismatch", () => {
+  const mismatchedCommands = [
     readPageCommand({ [commandKeys.command]: "click" }),
     readPageCommand({ extra: true }),
     readPageCommand({ [commandKeys.blockedSites]: "example.org" }),
@@ -71,10 +69,25 @@ test("refuses to read commands that aren't exactly what OpenClicky sends", () =>
     readPageCommand({ [commandKeys.url]: null }),
   ];
   const { [commandKeys.limits]: _limits, ...commandWithoutLimits } = readPageCommand();
-  unreadableCommands.push(commandWithoutLimits);
-  for (const unreadableCommand of unreadableCommands) {
-    assert.equal(readCommand(unreadableCommand).kind, "unreadable", JSON.stringify(unreadableCommand));
+  mismatchedCommands.push(commandWithoutLimits);
+  for (const mismatchedCommand of mismatchedCommands) {
+    const reading = readCommand(mismatchedCommand);
+    assert.equal(reading.kind, "mismatch", JSON.stringify(mismatchedCommand));
+    assert.equal(reading.id, 7);
   }
+});
+
+test("a message with no readable id goes unanswered", () => {
+  for (const unreadableMessage of [null, [], "read_page", readPageCommand({ [commandKeys.id]: "7" }), readPageCommand({ [commandKeys.id]: 2 ** 53 })]) {
+    assert.equal(readCommand(unreadableMessage).kind, "unreadable", JSON.stringify(unreadableMessage));
+  }
+});
+
+test("each limit is clamped to its ceiling in wire-protocol.json", () => {
+  assert.deepEqual(Object.keys(wireProtocol.limitCeilings).sort(), [...wireProtocol.keys.limits].sort());
+  const overCeilings = Object.fromEntries(wireProtocol.keys.limits.map((limitKey) => [limitKey, Number.MAX_SAFE_INTEGER]));
+  assert.deepEqual(readCommand(readPageCommand({ [commandKeys.limits]: overCeilings })).command.limits, wireProtocol.limitCeilings);
+  assert.deepEqual(readCommand(readPageCommand()).command.limits, limitsOf({}));
 });
 
 test("a refusal carries only its code", () => {

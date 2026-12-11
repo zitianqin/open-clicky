@@ -16,7 +16,7 @@ The extension's id is always `kfdeclbmfkaeleegmcjnedngclaccfog`: `manifest.json`
 
 Click the OpenClicky button in the toolbar on a tab:
 
-- **Share** lets OpenClicky read this tab. The share ends when you click **Unshare**, close the tab, reload it, or it goes to another site or subdomain.
+- **Share** lets OpenClicky read this tab. The share ends when you click **Unshare**, close the tab, or another page loads in it, a reload included.
 - **Pause** stops every reading, of every tab, until you click **Resume**.
 
 Pages that are never shared: browser pages, pages at an IP address and pages on your Mac or local network (`localhost`, `.local`, `home.arpa`, `.internal`, single-word names). Sites you block in OpenClicky's settings are refused at every reading.

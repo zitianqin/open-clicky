@@ -19,5 +19,13 @@
       "maximumSharedTabCount",
       "maximumTitleUnicodeScalarCount"
     ]
+  },
+  "limitCeilings": {
+    "maximumAddressUTF8ByteCount": 8192,
+    "maximumElementLabelUnicodeScalarCount": 500,
+    "maximumListedElementCount": 300,
+    "maximumPageTextUnicodeScalarCount": 50000,
+    "maximumSharedTabCount": 100,
+    "maximumTitleUnicodeScalarCount": 1000
   }
 }

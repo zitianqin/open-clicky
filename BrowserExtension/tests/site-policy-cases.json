@@ -1,5 +1,5 @@
 {
-  "comment": "Site policy cases both BrowserSitePolicyTests (Swift) and tests/site-policy.test.js read. blockedSite is the pattern as typed in Settings, blockedHostName the host name it is stored and sent as; refusal names BrowserSiteRefusal's case, null when the page may be read.",
+  "comment": "Site policy cases both BrowserSitePolicyTests (Swift) and tests/site-policy.test.js read. blockedSite is the pattern as typed in Settings, blockedHostName the host name it is stored and sent as; refusal names BrowserSiteRefusal's case, null when the page may be read. Addresses Foundation can't parse at all are left out: Swift calls them schemeNotAllowed and the extension hostUnreadable, and both refuse them.",
   "cases": [
     {
       "address": "https://example.com/",

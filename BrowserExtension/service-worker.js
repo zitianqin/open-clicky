@@ -2,7 +2,7 @@ import { wireProtocol, commandNames, refusalNames } from "./wire-names.js";
 import { readCommand, otherVersionResponse, refusedResponse, sharedTabsResponse, pageResponse } from "./wire-messages.js";
 import { siteRefusalKinds } from "./site-policy.js";
 import {
-  withTabShared, withoutTab, sharedTabEntry, shareRefusalKind, isSameOrigin, staysSharedAfterUpdate, readingRefusal, listingDecision,
+  withTabShared, withoutTab, withoutTabIfStillSharingDocument, isStillSharingDocument, sharedTabEntry, shareRefusalKind, isSameOrigin, staysSharedAfterUpdate, readingRefusal, listingDecision,
 } from "./shared-tabs.js";
 import { pageCollectionLimits, readVisibleTextAndElements } from "./page-reader.js";
 import { popupRequests } from "./popup-requests.js";
@@ -59,40 +59,50 @@ function connectToOpenClicky() {
   });
 }
 
-// The response to one message from OpenClicky, or null when it can't be answered.
+// The response to one message from OpenClicky, or null when it has no id to answer to.
 async function answerCommand(message) {
   const reading = readCommand(message);
   if (reading.kind === "unreadable") {
     console.warn("Ignored a message from OpenClicky:", reading.reason);
     return null;
   }
-  if (reading.kind === "otherVersion") return otherVersionResponse(reading.id);
+  if (reading.kind === "mismatch") {
+    console.warn("A message from OpenClicky doesn't match this extension's protocol:", reading.reason);
+    return otherVersionResponse(reading.id);
+  }
   const { command } = reading;
   if (await isPaused()) return refusedResponse(command.id, refusalNames.paused);
-  if (command.name === commandNames.listSharedTabs) {
-    return sharedTabsResponse(command.id, await listSharedTabs(command.blockedHostNames), command.limits);
-  }
-  return readSharedPage(command);
+  const response = command.name === commandNames.listSharedTabs
+    ? sharedTabsResponse(command.id, await listSharedTabs(command.blockedHostNames), command.limits)
+    : await readSharedPage(command);
+  // Pause wins over a listing or reading it interrupted.
+  if (await isPaused()) return refusedResponse(command.id, refusalNames.paused);
+  return response;
 }
 
 // The shared tabs as `{ tabId, url, title }`, checking each again and dropping those that
-// left. A tab is listed only while its shared document is still the one in it.
+// left. A tab is listed only while its shared document is still the one in it, and still
+// shared with that document once every tab has been checked (an Unshare may land meanwhile).
 async function listSharedTabs(blockedHostNames) {
-  const listedTabs = [];
+  const listedEntriesAndTabs = [];
   for (const entry of Object.values(await loadSharedTabs())) {
     const liveTab = await openTab(entry.tabId);
     const decision = listingDecision({ entry, isTabOpen: liveTab !== null, liveUrl: liveTab?.url, blockedHostNames });
     if (decision === "drop" || (decision === "list" && !(await isSharedDocumentStillThere(entry)))) {
-      await changeSharedTabs((sharedTabs) => withoutTab(sharedTabs, entry.tabId));
+      await changeSharedTabs((sharedTabs) => withoutTabIfStillSharingDocument(sharedTabs, entry.tabId, entry.documentId));
     } else if (decision === "list") {
-      listedTabs.push({ tabId: entry.tabId, url: liveTab.url, title: liveTab.title ?? "" });
+      listedEntriesAndTabs.push({ entry, liveTab });
     }
   }
-  return listedTabs;
+  const sharedTabsNow = await loadSharedTabs();
+  return listedEntriesAndTabs
+    .filter(({ entry }) => isStillSharingDocument(sharedTabsNow, entry.tabId, entry.documentId))
+    .map(({ entry, liveTab }) => ({ tabId: entry.tabId, url: liveTab.url, title: liveTab.title ?? "" }));
 }
 
 // `read_page`: checks the tab at the browser's address, reads the shared document, then
-// checks the page's own address again, since the page may have changed it meanwhile.
+// checks the page's own address again, since the page may have changed it meanwhile, and
+// that the tab is still shared with that document, since the user may have unshared it.
 async function readSharedPage(command) {
   const entry = sharedTabEntry(await loadSharedTabs(), command.tabId);
   const liveTab = await openTab(command.tabId);
@@ -100,7 +110,7 @@ async function readSharedPage(command) {
     entry, isTabOpen: liveTab !== null, liveUrl, commandUrl: command.url, blockedHostNames: command.blockedHostNames,
   });
   const refusalBefore = checkedAt(liveTab?.url);
-  if (refusalBefore !== null) return refused(command, refusalBefore);
+  if (refusalBefore !== null) return refused(command, entry, refusalBefore);
 
   let injectionResult;
   try {
@@ -113,20 +123,25 @@ async function readSharedPage(command) {
     // The browser runs nothing in a document other than the shared one: the tab was
     // reloaded or went elsewhere since it was shared.
     console.info("Couldn't read a shared tab:", error.message);
-    return refused(command, { refusal: refusalNames.tabNotShared, dropsTab: true });
+    return refused(command, entry, { refusal: refusalNames.tabNotShared, dropsTab: true });
+  }
+  if (!isStillSharingDocument(await loadSharedTabs(), entry.tabId, entry.documentId)) {
+    return refusedResponse(command.id, refusalNames.tabNotShared);
   }
   const collectedPage = injectionResult?.result;
   if (collectedPage === undefined || collectedPage === null) return refusedResponse(command.id, refusalNames.pageUnreadable);
 
   const refusalAfter = checkedAt(collectedPage.url);
-  if (refusalAfter !== null) return refused(command, refusalAfter);
-  // Pause wins over a reading it interrupted.
-  if (await isPaused()) return refusedResponse(command.id, refusalNames.paused);
+  if (refusalAfter !== null) return refused(command, entry, refusalAfter);
   return pageResponse(command.id, collectedPage, command.limits);
 }
 
-async function refused(command, { refusal, dropsTab }) {
-  if (dropsTab) await changeSharedTabs((sharedTabs) => withoutTab(sharedTabs, command.tabId));
+// A refusal of a reading of `entry`, dropping the tab when the refusal says so, but only
+// while it is still shared with the document this reading used.
+async function refused(command, entry, { refusal, dropsTab }) {
+  if (dropsTab && entry !== null) {
+    await changeSharedTabs((sharedTabs) => withoutTabIfStillSharingDocument(sharedTabs, entry.tabId, entry.documentId));
+  }
   return refusedResponse(command.id, refusal);
 }
 
@@ -253,7 +268,7 @@ async function popupState(tab, shareFailureReason) {
   let isShared = false;
   if (entry !== null) {
     isShared = staysSharedAfterUpdate(entry, tab.url) && await isSharedDocumentStillThere(entry);
-    if (!isShared) await changeSharedTabs((sharedTabs) => withoutTab(sharedTabs, tab.id));
+    if (!isShared) await changeSharedTabs((sharedTabs) => withoutTabIfStillSharingDocument(sharedTabs, tab.id, entry.documentId));
   }
   const refusalKind = shareRefusalKind(tab.url);
   const shareRefusalReason = isShared ? null : (shareFailureReason ?? shareRefusalReasons[refusalKind] ?? null);

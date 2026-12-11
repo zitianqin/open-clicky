@@ -6,6 +6,9 @@
 // one of `siteRefusalKinds` (with the blocked host name for `blocked`). The blocked host
 // names are the ones the latest command carried; with none, only the rules no setting can
 // change are checked, as Share does.
+//
+// One known difference: an address Foundation can't parse at all (`https://exa mple.com/`)
+// is `schemeNotAllowed` in Swift and `hostUnreadable` here; both refuse it.
 
 export const siteRefusalKinds = Object.freeze({
   schemeNotAllowed: "schemeNotAllowed",
