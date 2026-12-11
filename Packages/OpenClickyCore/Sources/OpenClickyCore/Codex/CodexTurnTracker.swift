@@ -1,25 +1,24 @@
-// Decides what happens to OpenClicky's turns as Codex reports on them, and enforces
-// the rule that a Codex turn may only answer. Pure state, no I/O: `CodexHarness`
-// feeds it what Codex said and carries out the actions it returns, which keeps the
-// safety check and the turn matching testable without a process.
+// Decides what happens to the chat's turns as Codex reports on them, and enforces
+// the rule that a chat turn may only answer (`CodexActivityCheck` with the chat
+// policy). Pure state, no I/O: `CodexHarness` feeds it what Codex said and carries out
+// the actions it returns, which keeps the safety check and the turn matching testable
+// without a process.
 //
 // Turn slots (one running, one pending) come from `AgentTurnScheduler`. On top of it:
 // - Matching by turn id. Codex names each turn in its `turn/start` answer, and every
 //   delta and `turn/completed` carries that id. Only events for the running turn's id
 //   count, so a late `turn/completed` of an interrupted turn can't complete the next.
-// - Fail closed. A turn may contain only `userMessage`, `reasoning` and
-//   `agentMessage` items. Any other item (a command, a tool call, a file change…), any
-//   item event that can't be read, any hook or turn diff event, and any request Codex
-//   makes of us (an approval, a tool call) is declined, the turn is interrupted, and
+// - Fail closed. Whatever the check forbids (any item but `userMessage`, `reasoning`
+//   and `agentMessage`, an unreadable item event, a hook or turn diff event, a request
+//   Codex makes of us) is declined where it is a request, the turn is interrupted, and
 //   its caller gets `AgentTurnError.forbiddenAgentActivity`. With no turn running the
 //   thread is still discarded. This check is OpenClicky's guarantee; the lockdown
 //   flags only make it unlikely to trigger.
-// - The one exception is Codex asking us to refresh its ChatGPT sign-in
-//   (`authTokenRefreshRequestMethod`): it acts on nothing, so it is only declined,
-//   whether or not a turn is running.
+// - Codex asking us to refresh its ChatGPT sign-in acts on nothing, so it is only
+//   declined, whether or not a turn is running.
 // - Sub-agents. Anything Codex reports for a thread other than OpenClicky's is a
-//   sub-agent the model started (no flag turns `spawn_agent` off on 0.167.0): that
-//   thread's turn is interrupted and the running turn fails the same way.
+//   sub-agent the model started: that thread's turn is interrupted and the running
+//   turn fails the same way.
 // - Discarding the thread. After any forbidden activity the thread's context may hold
 //   a tool's output, and a sub-agent may still be running, so no further turn starts
 //   on it: `discardThread` asks for a fresh process and thread, re-seeded from the
@@ -59,18 +58,13 @@ struct CodexTurnTracker: Sendable {
     }
 
     private var turnScheduler = AgentTurnScheduler()
-    // OpenClicky's thread on the current process, once `thread/start` has answered.
-    private var currentCodexThreadID: String?
+    // Knows OpenClicky's thread on the current process, once `thread/start` has answered.
+    private var activityCheck = CodexActivityCheck(policy: .chat)
     // Set exactly while `turnScheduler` has a running turn.
     private var runningCodexTurn: RunningCodexTurn?
     // From the latest `account/rateLimits/updated`: non-nil while the account is over
     // one of its limits.
     private var latestRateLimitReachedType: String?
-
-    // The request Codex makes after a 401 from its backend, asking the client for
-    // fresh ChatGPT tokens (named in the 0.167.0 schema). OpenClicky holds no tokens,
-    // so it is declined; Codex then fails its request on its own.
-    static let authTokenRefreshRequestMethod = "account/chatgptAuthTokens/refresh"
 
     var runningAgentTurnID: AgentTurnID? {
         turnScheduler.runningTurn?.turnID
@@ -83,12 +77,12 @@ struct CodexTurnTracker: Sendable {
     // MARK: - Threads
 
     mutating func threadStarted(codexThreadID: String) {
-        currentCodexThreadID = codexThreadID
+        activityCheck.threadStarted(codexThreadID: codexThreadID)
     }
 
     // The process is being replaced; its thread's events no longer matter.
     mutating func threadDiscarded() {
-        currentCodexThreadID = nil
+        activityCheck.threadDiscarded()
     }
 
     // MARK: - Turn slots
@@ -148,21 +142,17 @@ struct CodexTurnTracker: Sendable {
     }
 
     mutating func receiveServerRequest(id requestID: CodexRequestID, method: String, scope: CodexMessageScope) -> [Action] {
-        guard method != Self.authTokenRefreshRequestMethod else {
+        switch activityCheck.verdict(onServerRequestMethod: method, scope: scope) {
+        case .declineOnly:
             return [.declineServerRequest(requestID)]
+        case .declineAndStop(let forbiddenActivity):
+            return [.declineServerRequest(requestID)] + stopForbiddenActivity(forbiddenActivity)
         }
-        return [.declineServerRequest(requestID)] + stopForbiddenActivity(
-            description: "Codex asked to \(method), which OpenClicky doesn't allow, so the request was stopped",
-            scope: scope
-        )
     }
 
     mutating func receive(_ notification: CodexServerNotification, scope: CodexMessageScope) -> [Action] {
-        if isInOtherThread(scope) {
-            return stopForbiddenActivity(
-                description: "Codex started a sub-agent, which OpenClicky doesn't allow, so the request was stopped",
-                scope: scope
-            )
+        if let forbiddenActivity = activityCheck.forbiddenActivity(in: notification, scope: scope) {
+            return stopForbiddenActivity(forbiddenActivity)
         }
         switch notification {
         case .agentMessageDelta(let codexTurnID, let delta):
@@ -171,26 +161,12 @@ struct CodexTurnTracker: Sendable {
             runningCodexTurn = answeringTurn
             guard isRunningTurnCallerWaiting else { return [] }
             return [.deliverTextDelta(answeringTurn.agentTurnID, delta)]
-        case .itemLifecycle(let codexTurnID, let itemType):
-            return enforceAllowedItemType(itemType, scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: codexTurnID))
-        case .itemActivity(let codexTurnID, let itemType):
-            return enforceAllowedItemType(itemType, scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: codexTurnID))
-        case .forbiddenActivity(let method):
-            return stopForbiddenActivity(
-                description: "Codex ran a hook or changed files (\(method)), which OpenClicky doesn't allow, so the request was stopped",
-                scope: scope
-            )
-        case .unreadableItemNotification(let method):
-            return stopForbiddenActivity(
-                description: "Codex sent an item event OpenClicky couldn't read (\(method)), so the request was stopped to be safe",
-                scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: nil)
-            )
         case .turnCompleted(let completedTurn):
             guard let finishingTurn = runningCodexTurn, finishingTurn.codexTurnID == completedTurn.id else {
                 // A turn we already gave up on, or one we never started.
                 return []
             }
-            let forbiddenItemType = completedTurn.items.first { !$0.type.isAllowedInOpenClickyTurns }?.type
+            let forbiddenItemType = activityCheck.firstForbiddenItemType(in: completedTurn)
             if forbiddenItemType != nil {
                 // Keeps the pending turn off this thread (see `discardThread`).
                 turnScheduler.suspendTurnStarts()
@@ -204,43 +180,32 @@ struct CodexTurnTracker: Sendable {
         case .rateLimitsUpdated(let rateLimitSnapshot):
             latestRateLimitReachedType = rateLimitSnapshot.rateLimitReachedType
             return []
-        case .error, .unreadableNotification, .unknown:
+        // Items, hooks and settings the check allowed need nothing more; the chat
+        // doesn't track plans or usage.
+        case .itemLifecycle, .itemActivity, .unreadableItemNotification, .hookActivity, .turnDiffUpdated,
+             .threadSettingsUpdated, .turnPlanUpdated, .threadTokenUsageUpdated,
+             .error, .unreadableNotification, .unknown:
             return []
         }
     }
 
     // MARK: - Internals
 
-    // Whether a message belongs to a thread other than OpenClicky's. Before
-    // `thread/start` has answered there is no thread of ours to compare with, and no
-    // turn can be running.
-    private func isInOtherThread(_ scope: CodexMessageScope) -> Bool {
-        guard let currentCodexThreadID, let messageCodexThreadID = scope.codexThreadID else { return false }
-        return messageCodexThreadID != currentCodexThreadID
-    }
-
-    private mutating func enforceAllowedItemType(_ itemType: CodexThreadItemType, scope: CodexMessageScope) -> [Action] {
-        guard !itemType.isAllowedInOpenClickyTurns else { return [] }
-        return stopForbiddenActivity(
-            description: "Codex tried to use a tool (\(itemType)), which OpenClicky doesn't allow, so the request was stopped",
-            scope: scope
-        )
-    }
-
     // Interrupts the turn the forbidden activity belongs to, fails the running turn's
     // caller when the activity is its own or a sub-agent's, and always discards the
     // thread. Activity in OpenClicky's thread without a turn id is pinned on the
     // running turn; with no turn running there is nothing to interrupt, but a thread
     // that acted on its own isn't trusted with the next turn either.
-    private mutating func stopForbiddenActivity(description: String, scope: CodexMessageScope) -> [Action] {
-        let isSubAgentActivity = isInOtherThread(scope)
+    private mutating func stopForbiddenActivity(_ forbiddenActivity: CodexForbiddenActivity) -> [Action] {
+        let scope = forbiddenActivity.scope
+        let isSubAgentActivity = activityCheck.isInOtherThread(scope)
         let belongsToRunningTurn = !isSubAgentActivity
             && runningCodexTurn != nil
             && (scope.codexTurnID == nil || runningCodexTurn?.codexTurnID == scope.codexTurnID)
         var otherTurnToInterrupt: Action?
         if !belongsToRunningTurn,
            let codexTurnID = scope.codexTurnID,
-           let codexThreadID = scope.codexThreadID ?? currentCodexThreadID {
+           let codexThreadID = scope.codexThreadID ?? activityCheck.ownCodexThreadID {
             otherTurnToInterrupt = .interruptOtherCodexTurn(codexThreadID: codexThreadID, codexTurnID: codexTurnID)
         }
 
@@ -251,7 +216,7 @@ struct CodexTurnTracker: Sendable {
             // Returns nothing when no turn is running, or when its caller was already
             // answered and the interrupt already sent (an earlier violation, a cancel
             // or a stall).
-            actions += translate(turnScheduler.abandonRunningTurn(failingWith: .forbiddenAgentActivity(description: description)))
+            actions += translate(turnScheduler.abandonRunningTurn(failingWith: .forbiddenAgentActivity(description: forbiddenActivity.description)))
         }
         return actions + [.discardThread]
     }

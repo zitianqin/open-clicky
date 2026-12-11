@@ -176,14 +176,14 @@ struct CodexTurnTrackerTests {
         idleTurnTracker.threadStarted(codexThreadID: codexThreadID)
         #expect(idleTurnTracker.receiveServerRequest(
             id: .number(3),
-            method: CodexTurnTracker.authTokenRefreshRequestMethod,
+            method: CodexActivityCheck.authTokenRefreshRequestMethod,
             scope: CodexMessageScope(codexThreadID: nil, codexTurnID: nil)
         ) == [.declineServerRequest(.number(3))])
 
         var busyTurnTracker = trackerWithAcceptedTurn()
         #expect(busyTurnTracker.receiveServerRequest(
             id: .number(4),
-            method: CodexTurnTracker.authTokenRefreshRequestMethod,
+            method: CodexActivityCheck.authTokenRefreshRequestMethod,
             scope: CodexMessageScope(codexThreadID: codexThreadID, codexTurnID: codexTurnID)
         ) == [.declineServerRequest(.number(4))])
         #expect(busyTurnTracker.runningAgentTurnID == firstTurnID && busyTurnTracker.isRunningTurnCallerWaiting)

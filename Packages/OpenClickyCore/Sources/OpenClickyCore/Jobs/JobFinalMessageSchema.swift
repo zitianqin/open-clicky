@@ -34,4 +34,15 @@ enum JobFinalMessageSchema {
             preconditionFailure("Encoding the final message schema failed: \(error)")
         }
     }()
+
+    // The same schema as a JSON value, for an agent that takes it inside a request
+    // (Codex's `outputSchema` on `turn/start`).
+    static let jsonValue: JobJSONValue = {
+        do {
+            return try JSONDecoder().decode(JobJSONValue.self, from: Data(json.utf8))
+        } catch {
+            // `json` is encoded from a dictionary just above.
+            preconditionFailure("Decoding the final message schema failed: \(error)")
+        }
+    }()
 }

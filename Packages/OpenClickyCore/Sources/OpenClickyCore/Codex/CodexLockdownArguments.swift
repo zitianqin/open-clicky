@@ -21,30 +21,43 @@ enum CodexLockdownArgumentsError: Error, Sendable, Equatable, CustomStringConver
     }
 }
 
-// The `codex app-server` flags that strip Codex down to a model that only answers:
-// its tool-bearing features, the user's MCP servers, and the instructions describing
-// them. Measured on 0.167.0, these cut a turn's input from about 22k tokens to 6.5k.
+// Which kind of Codex session the lockdown is for. Both get the same MCP, notify and
+// instruction lockdown; they differ in the tools the model keeps.
+enum CodexLockdownProfile: Sendable, Equatable {
+    // The chat: a model that only looks and answers, with no tools at all.
+    case chat
+    // A background job: runs commands and edits files, but only inside Codex's
+    // workspace-write sandbox (the job folder writable, no network for commands), which
+    // the job's `thread/start` and every `turn/start` ask for. See FINDINGS §7, §34–38.
+    case job
+}
+
+// The `codex app-server` flags that strip Codex down to what a session of its profile
+// needs: its tool-bearing features, the user's MCP servers, and the instructions
+// describing them. Measured on 0.167.0, the chat flags cut a turn's input from about
+// 22k tokens to 6.5k.
 //
-// These flags are not the only safety measure: `CodexTurnTracker` stops any turn in
-// which Codex acts anyway. They are still required: if they can't be built or Codex
-// refuses to start with them, `CodexHarness` fails rather than run Codex without them.
+// These flags are not the only safety measure: the activity check (see
+// `CodexActivityCheck`) stops any turn in which Codex does something its profile
+// doesn't allow. They are still required: if they can't be built or Codex refuses to
+// start with them, the session fails rather than run Codex without them.
 //
 // Every MCP server must be turned off, because an MCP tool call goes out before the
-// turn tracker can react, and MCP servers aren't bound by Codex's sandbox. A server
+// activity check can react, and MCP servers aren't bound by Codex's sandbox. A server
 // whose name `-c` can't address stops start-up with
 // `CodexLockdownArgumentsError.mcpServersCannotBeTurnedOff`, naming it so the user can
 // rename or remove it.
 //
 // No flag turns off sub-agents: measured on 0.167.0 with every flag here, a turn asked
-// to call `spawn_agent` did, and the child thread ran. The turn tracker stops that turn
-// and interrupts the child thread, and the harness discards the process with both.
+// to call `spawn_agent` did, and the child thread ran. The activity check stops that
+// turn and the child thread's, and the session discards the process with both.
 enum CodexLockdownArguments {
-    // The features that give the model tools, or describe them in its instructions,
-    // measured on 0.167.0. Passed as `-c features.<name>=false` rather than
-    // `--disable <name>`: `--disable` stops start-up on a name the installed version
-    // doesn't know, while `-c` only logs a warning, so a renamed or removed feature
-    // can't break OpenClicky.
-    static let disabledFeatureNames = [
+    // The features that give the chat's model tools, or describe them in its
+    // instructions, measured on 0.167.0. Passed as `-c features.<name>=false` rather
+    // than `--disable <name>`: `--disable` stops start-up on a name the installed
+    // version doesn't know, while `-c` only logs a warning, so a renamed or removed
+    // feature can't break OpenClicky.
+    static let disabledFeatureNamesForChat = [
         "shell_tool",
         "unified_exec",
         "apps",
@@ -81,24 +94,67 @@ enum CodexLockdownArguments {
         // offered with the flags above.
     ]
 
-    // Config overrides that drop instruction sections OpenClicky has no use for
-    // (permissions, apps, environment, collaboration modes, skills) and the remaining
-    // built-in tools (web search, asking the user questions). Measured on 0.167.0.
+    // The chat features a job keeps: the shell, through which it runs commands and
+    // edits files in its sandbox.
+    static let featureNamesJobsKeep = [
+        "shell_tool",
+        "unified_exec",
+    ]
+
+    // Features only jobs turn off. Code mode runs commands through its own `exec` tool,
+    // which reports no items (FINDINGS §7, §38). Turning these off doesn't remove that
+    // path on 0.167.0 (§38): the sandbox, not the activity check, is what bounds a
+    // job's commands; this only makes the path rarer.
+    static let featureNamesOnlyJobsTurnOff = [
+        "code_mode",
+        "code_mode_only",
+    ]
+
+    // Config overrides that drop instruction sections a session has no use for (apps,
+    // collaboration modes, skills, the project's own AGENTS.md) and the built-in tools
+    // neither profile offers (web search, asking the user questions). Measured on
+    // 0.167.0. A job keeps the permissions and environment sections, which tell its
+    // model it is sandboxed without network (FINDINGS §34–35, run with them on); the
+    // chat has no sandbox to describe.
     // A key a later version renames or removes is safe: Codex only reports an unknown
     // key as a `configWarning` and starts anyway (measured). A value it can't parse
-    // stops start-up instead, which the harness reports and never retries without
+    // stops start-up instead, which the session reports and never retries without
     // these flags.
-    static let instructionTrimOverrides = [
-        "project_doc_max_bytes=0",
-        "include_permissions_instructions=false",
-        "include_apps_instructions=false",
-        "include_environment_context=false",
-        "include_collaboration_mode_instructions=false",
-        "web_search=\"disabled\"",
-        "skills.include_instructions=false",
-        "skills.bundled.enabled=false",
-        "tools.experimental_request_user_input.enabled=false",
+    private static func instructionTrimOverrides(describingTheSandbox describesTheSandbox: Bool) -> [String] {
+        [
+            "project_doc_max_bytes=0",
+            "include_permissions_instructions=\(describesTheSandbox)",
+            "include_apps_instructions=false",
+            "include_environment_context=\(describesTheSandbox)",
+            "include_collaboration_mode_instructions=false",
+            "web_search=\"disabled\"",
+            "skills.include_instructions=false",
+            "skills.bundled.enabled=false",
+            "tools.experimental_request_user_input.enabled=false",
+        ]
+    }
+
+    // Overrides only jobs get, so the user's own config can't loosen a job's sandbox:
+    // - the plan tool, which the lockdown otherwise leaves out (FINDINGS §7); plans
+    //   arrive as `turn/plan/updated`;
+    // - no network for commands and no writable roots beyond the job folder, even if
+    //   the user's `[sandbox_workspace_write]` table grants them (each `turn/start` also
+    //   names the job folder as the only root);
+    // - the commands' environment: the user's `[shell_environment_policy]` table is
+    //   replaced whole, so its `set` variables, filters and shell profile never reach a
+    //   job. Commands get the job process's own environment (`JobProcessEnvironment`)
+    //   minus Codex's default `*KEY*`, `*SECRET*` and `*TOKEN*` excludes. Checked on
+    //   0.167.0 with `codex mcp list`, which loads the same configuration: Codex
+    //   accepts this value and stops on a bad one. What commands then see was not
+    //   measured.
+    static let jobOnlyOverrides = [
+        "tools.update_plan.enabled=true",
+        "sandbox_workspace_write.network_access=false",
+        "sandbox_workspace_write.writable_roots=[]",
+        jobShellEnvironmentPolicyOverride,
     ]
+
+    static let jobShellEnvironmentPolicyOverride = "shell_environment_policy={inherit=\"all\",ignore_default_excludes=false}"
 
     // Overrides that stop Codex running anything on its own outside a turn. `notify`
     // runs the user's configured program after every turn; measured during
@@ -123,21 +179,49 @@ enum CodexLockdownArguments {
     private static let configOverrideFlag = "-c"
     private static let logger = Logger(subsystem: "com.openclicky.core", category: "CodexLockdownArguments")
 
-    static var featureOverrideArguments: [String] {
-        disabledFeatureNames.flatMap { featureName in [configOverrideFlag, "features.\(featureName)=false"] }
+    // What sets one profile's flags apart: the features it turns off, its instruction
+    // trims, and the overrides only it gets.
+    struct ProfileSpecification: Sendable, Equatable {
+        let disabledFeatureNames: [String]
+        let instructionTrimOverrides: [String]
+        let profileOnlyOverrides: [String]
     }
 
-    // The full flag set for `codex app-server`, given the names of the user's MCP
-    // servers. Throws `mcpServersCannotBeTurnedOff` when any name can't be addressed.
-    static func arguments(disablingMCPServersNamed mcpServerNames: [String]) throws -> [String] {
+    // The one place the profiles differ.
+    static func specification(for profile: CodexLockdownProfile) -> ProfileSpecification {
+        switch profile {
+        case .chat:
+            return ProfileSpecification(
+                disabledFeatureNames: disabledFeatureNamesForChat,
+                instructionTrimOverrides: instructionTrimOverrides(describingTheSandbox: false),
+                profileOnlyOverrides: []
+            )
+        case .job:
+            return ProfileSpecification(
+                disabledFeatureNames: disabledFeatureNamesForChat.filter { !featureNamesJobsKeep.contains($0) } + featureNamesOnlyJobsTurnOff,
+                instructionTrimOverrides: instructionTrimOverrides(describingTheSandbox: true),
+                profileOnlyOverrides: jobOnlyOverrides
+            )
+        }
+    }
+
+    static func featureOverrideArguments(for profile: CodexLockdownProfile) -> [String] {
+        specification(for: profile).disabledFeatureNames.flatMap { featureName in [configOverrideFlag, "features.\(featureName)=false"] }
+    }
+
+    // The full flag set for a profile's `codex app-server`, given the names of the
+    // user's MCP servers. Throws `mcpServersCannotBeTurnedOff` when any name can't be
+    // addressed.
+    static func arguments(for profile: CodexLockdownProfile, disablingMCPServersNamed mcpServerNames: [String]) throws -> [String] {
         let unaddressableMCPServerNames = mcpServerNames.filter { configOverrideDisablingMCPServer(named: $0) == nil }
         guard unaddressableMCPServerNames.isEmpty else {
             logger.error("Can't turn off Codex MCP servers \(unaddressableMCPServerNames.joined(separator: ", "), privacy: .private) with -c; not starting Codex")
             throw CodexLockdownArgumentsError.mcpServersCannotBeTurnedOff(mcpServerNames: unaddressableMCPServerNames)
         }
         let mcpServerOverrides = mcpServerNames.compactMap(configOverrideDisablingMCPServer(named:))
-        return featureOverrideArguments
-            + (mcpServerOverrides + instructionTrimOverrides + backgroundProgramOverrides)
+        let profileSpecification = specification(for: profile)
+        return featureOverrideArguments(for: profile)
+            + (mcpServerOverrides + profileSpecification.instructionTrimOverrides + profileSpecification.profileOnlyOverrides + backgroundProgramOverrides)
                 .flatMap { configOverride in [configOverrideFlag, configOverride] }
     }
 
@@ -157,14 +241,15 @@ enum CodexLockdownArguments {
     }
 
     // Lists the user's MCP servers with `codex mcp list --json` and builds the full
-    // flag set. The listing runs with the feature overrides applied, and in
-    // `app-server`'s working directory, so it lists exactly the servers `app-server`
-    // would start: without the overrides it also lists servers that the plugins turned
-    // off here bring along, and elsewhere a project's own config could add or drop some.
-    static func query(executableURL: URL, environment: [String: String], workingDirectoryURL: URL) async throws -> [String] {
+    // flag set. The listing runs with the profile's feature overrides applied, and in
+    // `app-server`'s working directory (a job's folder for a job), so it lists exactly
+    // the servers `app-server` would start: without the overrides it also lists servers
+    // that the plugins turned off here bring along, and elsewhere a project's own config
+    // (one a job wrote into its folder included) could add or drop some.
+    static func query(for profile: CodexLockdownProfile, executableURL: URL, environment: [String: String], workingDirectoryURL: URL) async throws -> [String] {
         let commandOutput = try await OneShotCommandRunner.run(
             executableURL: executableURL,
-            arguments: featureOverrideArguments + ["mcp", "list", "--json"],
+            arguments: featureOverrideArguments(for: profile) + ["mcp", "list", "--json"],
             environment: environment,
             workingDirectoryURL: workingDirectoryURL,
             timeout: mcpServerListTimeout
@@ -175,7 +260,7 @@ enum CodexLockdownArguments {
                 standardError: commandOutput.standardErrorText
             )
         }
-        return try arguments(disablingMCPServersNamed: decodeMCPServerNames(commandOutput.standardOutput))
+        return try arguments(for: profile, disablingMCPServersNamed: decodeMCPServerNames(commandOutput.standardOutput))
     }
 
     static func decodeMCPServerNames(_ mcpServerListJSON: Data) throws -> [String] {
