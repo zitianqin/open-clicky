@@ -204,7 +204,8 @@ sign_nested_executables_then_app() {
   verify_nested_executable "$bridge_path"
 }
 
-# Prints the top-level keys of the property list at $1, one per line. plutil reads any
+# Prints the top-level keys of the property list at $1 ("-" for standard input), one per
+# line, for the expected and the signed entitlements alike. plutil reads any
 # plist format and writes XML with each top-level key on its own line, one tab in.
 top_level_plist_keys() {
   plutil -convert xml1 -o - "$1" | sed -n $'s/^\t<key>\\(.*\\)<\\/key>$/\\1/p'
@@ -218,16 +219,18 @@ verify_nested_executable() {
   local executable_name
   executable_name=$(basename "$executable_path")
   codesign --verify --strict --verbose=2 "$executable_path"
-  local signed_entitlements
+  local signed_entitlements signed_entitlement_keys=""
   signed_entitlements=$(codesign -d --entitlements - --xml "$executable_path" 2>/dev/null)
+  # No entitlements prints nothing, which plutil can't read: no keys.
+  if [[ -n "$signed_entitlements" ]]; then
+    signed_entitlement_keys=$(top_level_plist_keys - <<<"$signed_entitlements")
+  fi
   local entitlement_key
   for entitlement_key in "$@"; do
-    grep -q "$entitlement_key" <<<"$signed_entitlements" || die "$executable_name isn't signed with $entitlement_key"
+    grep -qxF "$entitlement_key" <<<"$signed_entitlement_keys" || die "$executable_name isn't signed with $entitlement_key"
   done
-  local signed_entitlement_count
-  # Counted per occurrence: codesign may print the whole plist on one line. No match
-  # (no entitlements) is a count of 0, not a failure under pipefail.
-  signed_entitlement_count=$({ grep -o '<key>' <<<"$signed_entitlements" || true; } | wc -l | tr -d ' ')
+  local signed_entitlement_count=0
+  [[ -z "$signed_entitlement_keys" ]] || signed_entitlement_count=$(wc -l <<<"$signed_entitlement_keys" | tr -d ' ')
   [[ "$signed_entitlement_count" -eq "$#" ]] \
     || die "$executable_name is signed with $signed_entitlement_count entitlements, expected $#"
   # Read into a variable first: `grep -q` stops reading early, and under

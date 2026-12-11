@@ -818,8 +818,10 @@ stand-in host. Only OpenClicky's own manifest was added to a `NativeMessagingHos
   `KL8N8XSYF4`, Developer ID; these are `BrowserFamily`'s values. Chrome for Testing 148 is signed **ad hoc**
   (identifier "Google Chrome for Testing", no team), so the bridge's launch check (`BrowserLaunchCheck`: an
   Apple-anchored signature with a supported browser's identifier and team) refuses it as a parent: the bridge
-  can't be exercised from Chrome for Testing, only from a release browser. Chrome and Edge weren't installed, so
-  their identifiers and teams are the widely reported ones, not measured (follow-up: confirm in the M7 QA).
+  can't be exercised from Chrome for Testing, only from a release browser. Chrome stable: `com.google.Chrome`,
+  team `EQHXZ8M8AV`, helpers `com.google.Chrome.helper` and `com.google.Chrome.helper.renderer` (measured by the
+  reviewer with `codesign -dv`). Chrome Beta, Dev and Canary and every Edge channel weren't measured; their
+  identifiers and teams are the widely reported ones (follow-up: confirm in the M7 QA).
 - **A browser's process tree as the bridge's parent: NOT MEASURED.** The check takes the bridge's parent pid and
   accepts the browser's app or any of its helpers (an identifier that extends the app's); which process actually
   starts the host wasn't seen (part of A2).

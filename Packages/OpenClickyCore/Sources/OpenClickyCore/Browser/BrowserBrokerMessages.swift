@@ -24,6 +24,17 @@ struct BrowserBrokerHello: Codable, Hashable, Sendable {
     }
 }
 
+// The broker's answer to a bridge's hello, sent before any command: the bridge was let
+// in. A connection that closes before it was a refusal (another build, or no readable
+// hello), so the bridge ends; one that closes after it is OpenClicky quitting or
+// crashing, so the bridge waits for it to come back.
+struct BrowserBrokerAccepted: Codable, Hashable, Sendable {
+    let version: Int
+    let accepted: Bool
+
+    static let current = BrowserBrokerAccepted(version: BrowserWireProtocol.version, accepted: true)
+}
+
 // A tool call from the helper, by an id the helper picks.
 struct BrowserBrokerToolCall: Hashable, Sendable {
     let callID: Int64

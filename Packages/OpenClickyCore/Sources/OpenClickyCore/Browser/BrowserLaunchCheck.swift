@@ -16,12 +16,20 @@ struct BrowserLaunchCheck: Sendable {
     static let real = BrowserLaunchCheck(parentProcessReader: SecurityFrameworkParentProcessReader())
 
     // Nil when the bridge may connect, else why not (for the log).
-    func refusal(commandLineArguments: [String], parentProcessIdentifier: pid_t) -> String? {
+    // `currentParentProcessIdentifier` is `getppid()`, read twice: the parent is checked
+    // by pid, so after the check it must still be the parent. Had it died and its pid
+    // been reused by another process, the bridge would have been reparented (to launchd,
+    // pid 1) and the second read differs.
+    func refusal(commandLineArguments: [String], currentParentProcessIdentifier: () -> pid_t) -> String? {
         guard commandLineArguments.count >= 2, commandLineArguments[1] == BrowserExtensionIdentity.origin else {
             return "it wasn't started for OpenClicky's extension"
         }
-        guard parentProcessReader.browserFamily(ofProcess: parentProcessIdentifier) != nil else {
+        let checkedParentProcessIdentifier = currentParentProcessIdentifier()
+        guard parentProcessReader.browserFamily(ofProcess: checkedParentProcessIdentifier) != nil else {
             return "the process that started it isn't a supported browser"
+        }
+        guard currentParentProcessIdentifier() == checkedParentProcessIdentifier else {
+            return "the browser that started it went away during the check"
         }
         return nil
     }
@@ -36,8 +44,8 @@ protocol BrowserParentProcessReading: Sendable {
 // The real reader: the running code of the pid, validly signed, with an identifier of a
 // `BrowserFamily` and satisfying "anchor apple generic" with that family's team as the
 // leaf certificate's organisational unit. An ad-hoc-signed browser (Chrome for Testing,
-// FINDINGS §39) never passes. The parent's pid is read by the bridge at start; if the
-// browser had already gone, the parent is launchd, which fails.
+// FINDINGS §39) never passes. If the browser had already gone, the parent is launchd,
+// which fails.
 struct SecurityFrameworkParentProcessReader: BrowserParentProcessReading {
     func browserFamily(ofProcess processIdentifier: pid_t) -> BrowserFamily? {
         guard processIdentifier > 1,

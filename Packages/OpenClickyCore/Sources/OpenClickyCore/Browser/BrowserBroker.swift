@@ -20,6 +20,8 @@ import os
 public actor BrowserBroker: BrowserTurnTokenIssuing {
     static let defaultRequestTimeout: Duration = .seconds(20)
     static let defaultHelloTimeout: Duration = .seconds(5)
+    // How long accepting rests after a failure other than an interruption.
+    static let acceptFailurePause: DispatchTimeInterval = .milliseconds(500)
     // A hello is a version, a role and a 64-character token; anything bigger is refused
     // before the peer is accepted.
     static let maximumHelloByteCount = 4 * 1024
@@ -90,16 +92,33 @@ public actor BrowserBroker: BrowserTurnTokenIssuing {
         guard acceptSource == nil else { return }
         try BrowserBrokerSocketLocation.prepareFolder(inBaseFolder: baseFolderURL)
         let listeningSocket = try UnixDomainSocket.listen(at: BrowserBrokerSocketLocation.socketURL(inBaseFolder: baseFolderURL))
-        let newAcceptSource = DispatchSource.makeReadSource(fileDescriptor: listeningSocket, queue: DispatchQueue(label: "OpenClicky browser broker accept"))
-        newAcceptSource.setEventHandler { [weak self] in
+        let acceptQueue = DispatchQueue(label: "OpenClicky browser broker accept")
+        let newAcceptSource = DispatchSource.makeReadSource(fileDescriptor: listeningSocket, queue: acceptQueue)
+        // Touched only on the accept queue.
+        let acceptPause = AcceptPause()
+        newAcceptSource.setEventHandler { [weak self, weak newAcceptSource] in
             let connectedSocket = accept(listeningSocket, nil, nil)
-            guard connectedSocket >= 0 else { return }
+            guard connectedSocket >= 0 else {
+                let acceptErrorNumber = errno
+                guard ![EINTR, EAGAIN, ECONNABORTED].contains(acceptErrorNumber), let newAcceptSource else { return }
+                // Out of descriptors (EMFILE, ENFILE) or worse: the pending connection
+                // stays readable, so the source would fire again at once. It rests for a
+                // moment instead, logged once per run of failures.
+                if !acceptPause.hasLoggedFailure {
+                    acceptPause.hasLoggedFailure = true
+                    Logger(subsystem: "com.openclicky", category: "BrowserBroker").error("Accepting a browser connection failed: \(String(cString: strerror(acceptErrorNumber)), privacy: .public); pausing")
+                }
+                newAcceptSource.suspend()
+                acceptQueue.asyncAfter(deadline: .now() + Self.acceptFailurePause) { newAcceptSource.resume() }
+                return
+            }
+            acceptPause.hasLoggedFailure = false
             guard let self else {
                 close(connectedSocket)
                 return
             }
             UnixDomainSocket.prepare(connectedSocket)
-            Task { await self.adoptConnection(connectedSocket) }
+            self.admitConnection(connectedSocket)
         }
         newAcceptSource.setCancelHandler { close(listeningSocket) }
         newAcceptSource.resume()
@@ -129,16 +148,27 @@ public actor BrowserBroker: BrowserTurnTokenIssuing {
         helperChannelsByTurnToken.removeValue(forKey: token)?.close()
     }
 
-    // One accepted (or, in tests, paired) socket. The peer's identity is read before
-    // anything else, and a peer that is neither bundled program is closed unread; its
-    // first message must be a small hello, within `helloTimeout`, for the role it is.
-    func adoptConnection(_ connectedSocket: Int32) async {
-        let peerIdentity = peerIdentityReader.identityOfPeer(onSocket: connectedSocket)
-        guard let peerIdentity, peerIdentity == expectedBridgeIdentity || peerIdentity == expectedHelperIdentity else {
-            logger.error("Refused a browser connection: not the bundled bridge or helper")
+    private final class AcceptPause: @unchecked Sendable {
+        var hasLoggedFailure = false
+    }
+
+    // One accepted (or, in tests, paired) socket. The peer's identity is read here, on
+    // the caller's queue rather than the actor (Security's calls can take a while), and
+    // a peer that is neither bundled program, another build of the bridge included, is
+    // closed unread; only a matching one reaches the actor.
+    nonisolated func admitConnection(_ connectedSocket: Int32) {
+        guard let peerIdentity = peerIdentityReader.identityOfPeer(onSocket: connectedSocket),
+              peerIdentity == expectedBridgeIdentity || peerIdentity == expectedHelperIdentity else {
+            Logger(subsystem: "com.openclicky", category: "BrowserBroker").error("Refused a browser connection: not the bundled bridge or helper")
             close(connectedSocket)
             return
         }
+        Task { await self.adoptConnection(connectedSocket, peerIdentity: peerIdentity) }
+    }
+
+    // Its first message must be a small hello, within `helloTimeout`, for the role the
+    // peer is. A bridge is answered with `BrowserBrokerAccepted`.
+    private func adoptConnection(_ connectedSocket: Int32, peerIdentity: BrowserCodeIdentity) async {
         let channel = NativeMessagingChannel(connectedSocket: connectedSocket, maximumIncomingMessageByteCount: Self.maximumSocketMessageByteCount, maximumFirstIncomingMessageByteCount: Self.maximumHelloByteCount, maximumOutgoingMessageByteCount: Self.maximumSocketMessageByteCount, label: "browser broker connection")
         let helloTimeout = self.helloTimeout
         let helloDeadline = Task {
@@ -146,7 +176,6 @@ public actor BrowserBroker: BrowserTurnTokenIssuing {
             guard !Task.isCancelled else { return }
             channel.close()
         }
-        defer { helloDeadline.cancel() }
         var acceptedPeer: AcceptedPeer?
         for await message in channel.messages {
             switch acceptedPeer {
@@ -173,9 +202,8 @@ public actor BrowserBroker: BrowserTurnTokenIssuing {
                 finishExtensionRequest(requestID, with: .refused(.browserNotConnected))
             }
         case .helper(let turnToken):
-            if helperChannelsByTurnToken[turnToken] === channel {
-                helperChannelsByTurnToken.removeValue(forKey: turnToken)
-            }
+            // Tokens are one-shot, so this channel is the only one ever under its token.
+            helperChannelsByTurnToken.removeValue(forKey: turnToken)
         }
     }
 
@@ -198,6 +226,10 @@ public actor BrowserBroker: BrowserTurnTokenIssuing {
             }
             let bridgeConnectionNumber = nextBridgeConnectionNumber
             nextBridgeConnectionNumber += 1
+            guard let encodedAccepted = try? JSONEncoder().encode(BrowserBrokerAccepted.current), channel.send(encodedAccepted) else {
+                logger.error("Couldn't tell a bridge it was accepted")
+                return nil
+            }
             bridgeChannelsByConnectionNumber[bridgeConnectionNumber] = channel
             logger.info("Browser \(bridgeConnectionNumber) connected")
             return .bridge(connectionNumber: bridgeConnectionNumber)

@@ -54,7 +54,7 @@ struct BrowserBrokerTests {
     func connectPeer(to broker: BrowserBroker, signedAs identity: BrowserCodeIdentity) throws -> Int32 {
         let (brokerSocket, peerSocket) = try #require(UnixDomainSocket.connectedPair())
         identityReader.setIdentity(identity, forSocket: brokerSocket)
-        Task { await broker.adoptConnection(brokerSocket) }
+        broker.admitConnection(brokerSocket)
         return peerSocket
     }
 
@@ -98,6 +98,15 @@ struct BrowserBrokerTests {
 
     static func page(at address: String) -> BrowserPageContent {
         BrowserPageContent(title: "Title", address: address, text: "Text", isTextTruncated: false, elements: [], isElementListTruncated: false)
+    }
+
+    @Test func anAcceptedBridgeIsToldSoBeforeAnyCommand() async throws {
+        let broker = makeBroker()
+        let bridgeChannel = try connectBridge(to: broker)
+        var bridgeMessages = bridgeChannel.messages.makeAsyncIterator()
+        let firstMessage = try #require(await bridgeMessages.next())
+        #expect(try JSONDecoder().decode(BrowserBrokerAccepted.self, from: firstMessage) == .current)
+        bridgeChannel.close()
     }
 
     @Test func aBridgeWithAnotherSignatureIsRefused() async throws {
@@ -308,7 +317,6 @@ struct BrowserBrokerTests {
         try await Task.sleep(for: .milliseconds(50))
         try BrowserBrokerSocketLocation.prepareFolder(inBaseFolder: scratchFolderURL)
         let listeningSocket = try UnixDomainSocket.listen(at: socketURL)
-        defer { close(listeningSocket) }
         // `accept` blocks, so it runs off Swift's cooperative pool, which the bridge needs.
         let acceptedSocket = await withCheckedContinuation { continuation in
             DispatchQueue.global().async { continuation.resume(returning: accept(listeningSocket, nil, nil)) }
@@ -318,6 +326,7 @@ struct BrowserBrokerTests {
         var brokerMessages = brokerSideChannel.messages.makeAsyncIterator()
         let hello = try JSONDecoder().decode(BrowserBrokerHello.self, from: try #require(await brokerMessages.next()))
         #expect(hello == .bridge())
+        brokerSideChannel.send(try JSONEncoder().encode(BrowserBrokerAccepted.current))
 
         // Broker to browser, then browser to broker, each frame as it was.
         let commandBytes = Data(#"{"any":"bytes, not read by the bridge"}"#.utf8)
@@ -333,9 +342,24 @@ struct BrowserBrokerTests {
         brokerSideChannel.send(commandBytes)
         #expect(await browserMessages.next() == commandBytes)
 
+        // OpenClicky quitting after accepting the bridge doesn't end it: it waits, and
+        // connects again when OpenClicky listens again.
+        brokerSideChannel.close()
+        close(listeningSocket)
+        try await Task.sleep(for: .milliseconds(50))
+        let relaunchedListeningSocket = try UnixDomainSocket.listen(at: socketURL)
+        defer { close(relaunchedListeningSocket) }
+        let reacceptedSocket = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: accept(relaunchedListeningSocket, nil, nil)) }
+        }
+        let relaunchedBrokerChannel = Self.testChannel(reacceptedSocket, label: "relaunched broker")
+        var relaunchedBrokerMessages = relaunchedBrokerChannel.messages.makeAsyncIterator()
+        #expect(try JSONDecoder().decode(BrowserBrokerHello.self, from: try #require(await relaunchedBrokerMessages.next())) == .bridge())
+
         // The browser closing the port ends the bridge.
         browserChannel.close()
         #expect(await relayTask.value == .browserClosedThePort)
+        relaunchedBrokerChannel.close()
     }
 
     // After an update the app refuses the old bridge, which has relayed nothing: it ends
@@ -374,10 +398,14 @@ struct BrowserBrokerTests {
         }
         let launchCheck = BrowserLaunchCheck(parentProcessReader: FakeParentProcessReader(browserFamilyByProcess: [500: .brave]))
         let bridgePath = "/Applications/OpenClicky.app/Contents/MacOS/openclicky-browser-bridge"
-        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, BrowserExtensionIdentity.origin], parentProcessIdentifier: 500) == nil)
-        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, BrowserExtensionIdentity.origin], parentProcessIdentifier: 501) != nil)
-        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"], parentProcessIdentifier: 500) != nil)
-        #expect(launchCheck.refusal(commandLineArguments: [bridgePath], parentProcessIdentifier: 500) != nil)
+        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, BrowserExtensionIdentity.origin], currentParentProcessIdentifier: { 500 }) == nil)
+        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, BrowserExtensionIdentity.origin], currentParentProcessIdentifier: { 501 }) != nil)
+        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"], currentParentProcessIdentifier: { 500 }) != nil)
+        #expect(launchCheck.refusal(commandLineArguments: [bridgePath], currentParentProcessIdentifier: { 500 }) != nil)
+        // The browser died during the check (its pid may now be another process's): the
+        // bridge was reparented to launchd.
+        var parentProcessIdentifierReads: [pid_t] = [500, 1]
+        #expect(launchCheck.refusal(commandLineArguments: [bridgePath, BrowserExtensionIdentity.origin], currentParentProcessIdentifier: { parentProcessIdentifierReads.removeFirst() }) != nil)
     }
 
     @Test func aSigningIdentifierBelongsToTheBrowserWhoseIdentifierItIsOrExtends() {
@@ -386,6 +414,7 @@ struct BrowserBrokerTests {
         #expect(BrowserFamily.family(ofSigningIdentifier: "com.google.Chrome.beta") == .chromeBeta)
         #expect(BrowserFamily.family(ofSigningIdentifier: "com.google.Chrome.beta.helper") == .chromeBeta)
         #expect(BrowserFamily.family(ofSigningIdentifier: "com.google.Chrome.helper") == .chrome)
+        #expect(BrowserFamily.family(ofSigningIdentifier: "com.google.Chrome.helper.renderer") == .chrome)
         #expect(BrowserFamily.family(ofSigningIdentifier: "com.google.ChromeImpostor") == nil)
         #expect(BrowserFamily.family(ofSigningIdentifier: "Google Chrome for Testing") == nil)
     }

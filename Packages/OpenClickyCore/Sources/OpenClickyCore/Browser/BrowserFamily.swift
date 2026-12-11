@@ -42,9 +42,10 @@ public enum BrowserFamily: String, CaseIterable, Hashable, Sendable {
     // that signs it. What the bridge requires of the process that started it
     // (`BrowserLaunchCheck`). Sources:
     // - Brave: measured on Brave 159 (`codesign -dv`: com.brave.Browser, KL8N8XSYF4).
-    // - Chrome and Edge: not measured (neither is installed on the Mac this was written
-    //   on) and not checked against a published source: the bundle identifiers and
-    //   team ids widely reported for them (Google LLC EQHXZ8M8AV, Microsoft Corporation
+    // - Chrome stable: measured (`codesign -dv`: com.google.Chrome, team EQHXZ8M8AV;
+    //   helpers com.google.Chrome.helper and com.google.Chrome.helper.renderer).
+    // - Chrome Beta, Dev and Canary, and Edge in every channel: not measured; the bundle
+    //   identifiers and team ids widely reported for them (Microsoft Corporation
     //   UBF8T346G9). A wrong value only makes the bridge refuse that browser, never
     //   accept another. To be confirmed with `codesign -dv` in the M7 QA (follow-up).
     var signingIdentifier: String {

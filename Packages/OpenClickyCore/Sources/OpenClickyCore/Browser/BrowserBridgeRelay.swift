@@ -10,15 +10,17 @@ import os
 // the app it is bundled in. While OpenClicky isn't running (no socket, or one another
 // program holds) it waits for the socket's folder to change rather than polling. It ends
 // when the browser closes stdin (the port was disconnected, or the browser quit), and
-// also when OpenClicky refuses it before anything was relayed (an old bridge after an
-// update), so the port disconnects and the extension starts the new one.
+// also when OpenClicky closes the connection before saying it accepted this bridge
+// (`BrowserBrokerAccepted`; an old bridge after an update is closed at accept), so the
+// port disconnects and the extension starts the new one. A connection closed after
+// that is OpenClicky quitting or crashing: the bridge waits for it to come back.
 public enum BrowserBridgeRelay {
     private static let logger = Logger(subsystem: "com.openclicky", category: "BrowserBridge")
 
     // Runs until the browser closes the port. Exit status 0, or 1 when the launch check
     // refuses or the socket's folder can't be watched.
     public static func run() async -> Int32 {
-        if let refusal = BrowserLaunchCheck.real.refusal(commandLineArguments: CommandLine.arguments, parentProcessIdentifier: getppid()) {
+        if let refusal = BrowserLaunchCheck.real.refusal(commandLineArguments: CommandLine.arguments, currentParentProcessIdentifier: { getppid() }) {
             logger.error("The browser bridge won't run: \(refusal, privacy: .public)")
             return 1
         }
@@ -43,12 +45,10 @@ public enum BrowserBridgeRelay {
             await keepConnectedToBroker(socketURL: socketURL, serverCheck: serverCheck, browserChannel: browserChannel, brokerConnection: brokerConnection)
         }
         for await browserMessage in browserChannel.messages {
-            // With OpenClicky not connected there is nobody to give it to; the extension
-            // only answers commands, and its waiter has gone with the old connection.
-            if let brokerChannel = brokerConnection.current {
-                brokerConnection.noteTrafficRelayed()
-                brokerChannel.send(browserMessage)
-            }
+            // With OpenClicky not connected (or not yet accepted) there is nobody to give
+            // it to; the extension only answers commands, and its waiter has gone with the
+            // old connection.
+            brokerConnection.current?.send(browserMessage)
         }
         // The port closed, or the broker loop closed it to end the bridge.
         brokerTask.cancel()
@@ -76,19 +76,27 @@ public enum BrowserBridgeRelay {
             defer { folderWatch.stop() }
             if watchedFolderURL.standardizedFileURL.path == socketFolderURL.standardizedFileURL.path {
                 if let brokerChannel = connectedBrokerChannel(socketURL: socketURL, serverCheck: serverCheck) {
-                    brokerConnection.start(brokerChannel)
-                    for await brokerMessage in brokerChannel.messages {
-                        brokerConnection.noteTrafficRelayed()
-                        browserChannel.send(brokerMessage)
+                    var brokerMessages = brokerChannel.messages.makeAsyncIterator()
+                    let firstBrokerMessage = await brokerMessages.next()
+                    if Task.isCancelled {
+                        brokerChannel.close()
+                        return nil
                     }
-                    if !brokerConnection.finishAndReportWhetherTrafficFlowed() {
-                        // OpenClicky closed the connection before anything was relayed:
-                        // it refused this bridge (another build). Ending lets the browser
-                        // start the bridge the app now holds.
-                        logger.notice("OpenClicky refused this browser bridge; ending so the browser starts the current one")
+                    guard let firstBrokerMessage,
+                          (try? JSONDecoder().decode(BrowserBrokerAccepted.self, from: firstBrokerMessage)) == .current else {
+                        // Closed (or answered otherwise) before saying it accepted this
+                        // bridge: OpenClicky refused it, being another build. Ending lets
+                        // the browser start the bridge the app now holds.
+                        logger.notice("OpenClicky didn't accept this browser bridge; ending so the browser starts the current one")
+                        brokerChannel.close()
                         browserChannel.close()
                         return .refusedByOpenClicky
                     }
+                    brokerConnection.current = brokerChannel
+                    while let brokerMessage = await brokerMessages.next() {
+                        browserChannel.send(brokerMessage)
+                    }
+                    brokerConnection.current = nil
                 }
             } else if nearestExistingFolder(of: socketFolderURL).standardizedFileURL.path != watchedFolderURL.standardizedFileURL.path {
                 continue
@@ -121,33 +129,15 @@ public enum BrowserBridgeRelay {
         return candidateURL
     }
 
-    // The broker channel the browser's messages go to, and whether anything has been
-    // relayed over it, set and read from the relay's two tasks.
+    // The accepted broker channel the browser's messages go to, set and read from the
+    // relay's two tasks.
     private final class BrokerConnectionHolder: @unchecked Sendable {
         private let lock = NSLock()
         private var channel: NativeMessagingChannel?
-        private var hasRelayedTraffic = false
 
         var current: NativeMessagingChannel? {
-            lock.withLock { channel }
-        }
-
-        func start(_ newChannel: NativeMessagingChannel) {
-            lock.withLock {
-                channel = newChannel
-                hasRelayedTraffic = false
-            }
-        }
-
-        func noteTrafficRelayed() {
-            lock.withLock { hasRelayedTraffic = true }
-        }
-
-        func finishAndReportWhetherTrafficFlowed() -> Bool {
-            lock.withLock {
-                channel = nil
-                return hasRelayedTraffic
-            }
+            get { lock.withLock { channel } }
+            set { lock.withLock { channel = newValue } }
         }
     }
 }

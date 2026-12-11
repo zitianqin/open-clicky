@@ -388,16 +388,8 @@ public struct JobAttachmentCopy: Sendable {
             if bytesRead == 0 { break }
             copiedByteCount += Int64(bytesRead)
             guard copiedByteCount <= expectedByteCount else { throw .changedWhileCopying }
-            var writtenByteCount = 0
-            while writtenByteCount < bytesRead {
-                let bytesWritten = buffer.withUnsafeBytes { bufferPointer in
-                    write(destinationDescriptor, bufferPointer.baseAddress! + writtenByteCount, bytesRead - writtenByteCount)
-                }
-                if bytesWritten < 0 {
-                    if errno == EINTR { continue }
-                    throw .couldNotWrite(detail: String(cString: strerror(errno)))
-                }
-                writtenByteCount += bytesWritten
+            if let writeErrorNumber = FileDescriptorWriting.writeFully(buffer[..<bytesRead], to: destinationDescriptor) {
+                throw .couldNotWrite(detail: String(cString: strerror(writeErrorNumber)))
             }
         }
         guard copiedByteCount == expectedByteCount else { throw .changedWhileCopying }
