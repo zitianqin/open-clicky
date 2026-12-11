@@ -65,6 +65,9 @@ struct SettingsView: View {
     /// Refreshed by SettingsWindowController each time the window opens or
     /// becomes key; this view is created once and kept between openings.
     @ObservedObject var launchAtLoginManager: LaunchAtLoginManager
+    /// Sparkle's updater: the automatic-checks switch reads and writes
+    /// Sparkle's own setting.
+    @ObservedObject var appUpdater: AppUpdater
     @ObservedObject var localSpeechSynthesizer: LocalSpeechSynthesizer
     /// Passed on to the Microphone and Speaker rows, which observe them
     /// themselves so the level meter's updates redraw only that row.
@@ -204,7 +207,32 @@ struct SettingsView: View {
                 isHintAFailure: launchAtLoginManager.isLaunchAtLoginHintAFailure
             )
 
+            SettingsToggleRow(
+                systemImageName: "arrow.triangle.2.circlepath",
+                title: "Check for updates automatically",
+                isOn: Binding(
+                    get: { appUpdater.automaticallyChecksForUpdates },
+                    set: { appUpdater.setAutomaticallyChecksForUpdates($0) }
+                )
+            )
+
+            checkForUpdatesRow
+
             onboardingTourRow
+        }
+    }
+
+    /// The installed version, with the way to check for a newer one now.
+    /// The button is off while Sparkle is already checking or updating.
+    private var checkForUpdatesRow: some View {
+        let installedVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        return SettingsRow(
+            systemImageName: "info.circle",
+            title: "Version \(installedVersion)"
+        ) {
+            SettingsSecondaryButton(title: "Check for Updates…", isEnabled: appUpdater.canCheckForUpdates) {
+                appUpdater.checkForUpdates()
+            }
         }
     }
 

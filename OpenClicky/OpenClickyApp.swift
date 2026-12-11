@@ -49,11 +49,13 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     /// Made with the delegate, not on first use: it opens Settings on a
     /// routine the chat creates, even if Settings was never opened before.
     private let settingsWindowController: SettingsWindowController
+    /// Starts Sparkle's daily update check as the app launches.
+    private let appUpdater = AppUpdater()
 
     override init() {
         let companionManager = CompanionManager()
         self.companionManager = companionManager
-        settingsWindowController = SettingsWindowController(companionManager: companionManager)
+        settingsWindowController = SettingsWindowController(companionManager: companionManager, appUpdater: appUpdater)
         super.init()
     }
 
@@ -63,8 +65,11 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
 
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 0])
 
+        let appUpdater = appUpdater
         menuBarPanelManager = MenuBarPanelManager(
             companionManager: companionManager,
+            scheduledUpdateReminder: appUpdater.scheduledUpdateReminder,
+            checkForUpdates: { appUpdater.checkForUpdates() },
             openSettingsWindow: { [weak self] in
                 self?.showSettingsWindow()
             }

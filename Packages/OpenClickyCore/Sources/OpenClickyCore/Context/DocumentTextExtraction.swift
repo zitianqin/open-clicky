@@ -323,8 +323,8 @@ public actor DocumentTextExtractionCache {
     }
 }
 
-// A file evicted to iCloud (dataless) would be downloaded by reading it, and OpenClicky
-// makes no network requests of its own: `body`'s reads on this thread fail instead of
+// A file evicted to iCloud (dataless) would be downloaded by reading it, and OpenClicky's
+// only network request of its own is its update check: `body`'s reads on this thread fail instead of
 // downloading. The thread's previous policy is restored before returning, since the
 // thread is shared. Callers still check `SF_DATALESS` on what they open.
 enum DatalessFileReads {

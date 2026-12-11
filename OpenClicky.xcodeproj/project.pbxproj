@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		28F22D012F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D032F56440300A0FC59 /* OpenClickyCore */; };
 		28F22D152F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D162F56440300A0FC59 /* OpenClickyCore */; };
+		28F22D1E2F56440300A0FC59 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D402F56440300A0FC59 /* Sparkle */; };
 		28F22D1D2F56440300A0FC59 /* openclicky-mac-tools in Embed Mac apps helper */ = {isa = PBXBuildFile; fileRef = 28F22D102F56440300A0FC59 /* openclicky-mac-tools */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		28F22D252F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D262F56440300A0FC59 /* OpenClickyCore */; };
 		28F22D2D2F56440300A0FC59 /* openclicky-browser-bridge in Embed browser bridge */ = {isa = PBXBuildFile; fileRef = 28F22D202F56440300A0FC59 /* openclicky-browser-bridge */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
@@ -99,6 +100,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				28F22D012F56440300A0FC59 /* OpenClickyCore in Frameworks */,
+				28F22D1E2F56440300A0FC59 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -176,6 +178,7 @@
 			name = OpenClicky;
 			packageProductDependencies = (
 				28F22D032F56440300A0FC59 /* OpenClickyCore */,
+				28F22D402F56440300A0FC59 /* Sparkle */,
 			);
 			productName = OpenClicky;
 			productReference = 28F22CBF2F56440300A0FC59 /* OpenClicky.app */;
@@ -284,6 +287,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				28F22D022F56440300A0FC59 /* XCLocalSwiftPackageReference "Packages/OpenClickyCore" */,
+				28F22D1F2F56440300A0FC59 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 28F22CC02F56440300A0FC59 /* Products */;
@@ -536,6 +540,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.openclicky.OpenClicky;
 				PRODUCT_NAME = OpenClicky;
 				REGISTER_APP_GROUPS = YES;
+				RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -734,6 +739,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		28F22D1F2F56440300A0FC59 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.10.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		28F22D032F56440300A0FC59 /* OpenClickyCore */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -746,6 +762,11 @@
 		28F22D262F56440300A0FC59 /* OpenClickyCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = OpenClickyCore;
+		};
+		28F22D402F56440300A0FC59 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 28F22D1F2F56440300A0FC59 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

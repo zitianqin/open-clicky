@@ -17,6 +17,11 @@ MAC_TOOLS_HELPER_ENTITLEMENTS="OpenClickyMacTools/openclicky-mac-tools.entitleme
 # The browser extension's native-messaging host, also in Contents/MacOS, signed with
 # the hardened runtime and no entitlements (it reads nothing of the user's).
 BROWSER_BRIDGE_NAME="openclicky-browser-bridge"
+# Sparkle's settings (feed, update-signing public key) are in the app's Info.plist.
+APP_INFO_PLIST="OpenClicky/Info.plist"
+# The app's own entitlement that lets an ad-hoc build load Sparkle.framework
+# (see the archive step).
+DISABLE_LIBRARY_VALIDATION_ENTITLEMENT="com.apple.security.cs.disable-library-validation"
 
 # The 1-minute load average must stay below this fraction of the core count
 # before the build starts, so a release never piles onto an already busy Mac.
@@ -29,8 +34,10 @@ usage() {
 usage: scripts/release.sh <version> [--dry-run]
 
   <version>   plain semver, for example 0.2.0
-  --dry-run   build the zip and release notes, but commit, tag and publish nothing.
-              Allowed off main (with a warning); a real release must run on main.
+  --dry-run   build the zip, appcast and release notes, but commit, tag and publish
+              nothing. Allowed off main (with a warning); a real release must run on main.
+
+Needs the update-signing key in the login Keychain (see scripts/README.md).
 USAGE
 }
 
@@ -114,6 +121,41 @@ cleanup() {
 project_file_modified=false
 trap cleanup EXIT
 
+# --- Update signing ------------------------------------------------------------
+
+step "Checking the update-signing key"
+# Sparkle's tools come with the pinned Sparkle package, so they always match the
+# framework the app ships with. Resolving now puts them in the scratch folder
+# before anything is built; the archive below reuses the same folder.
+source_packages_dir="$build_scratch/SourcePackages"
+xcodebuild -resolvePackageDependencies -quiet -project OpenClicky.xcodeproj \
+  -clonedSourcePackagesDirPath "$source_packages_dir"
+sparkle_tools_dir="$source_packages_dir/artifacts/sparkle/Sparkle/bin"
+for sparkle_tool in generate_keys generate_appcast sign_update; do
+  [[ -x "$sparkle_tools_dir/$sparkle_tool" ]] || die "Sparkle's $sparkle_tool isn't at $sparkle_tools_dir"
+done
+
+# The private key lives only in the login Keychain, where generate_keys put it.
+# -p only reads it; it never creates one.
+if ! keychain_public_key=$("$sparkle_tools_dir/generate_keys" -p 2>&1); then
+  echo "$keychain_public_key" >&2
+  die "no update-signing key in your login Keychain. Create it once, as scripts/README.md (\"Update signing key\") explains, then rerun"
+fi
+info_plist_public_key=$(plutil -extract SUPublicEDKey raw "$APP_INFO_PLIST" 2>/dev/null || true)
+if [[ -z "$info_plist_public_key" ]]; then
+  die "$APP_INFO_PLIST has no SUPublicEDKey. Add your public key, commit it, then rerun:
+  plutil -insert SUPublicEDKey -string '$keychain_public_key' $APP_INFO_PLIST"
+fi
+# A different key would ship an app that can't verify its own updates, and break
+# updates for everyone on the release before.
+[[ "$info_plist_public_key" == "$keychain_public_key" ]] \
+  || die "$APP_INFO_PLIST's SUPublicEDKey ($info_plist_public_key) isn't the public half of the key in your Keychain ($keychain_public_key). Releases must keep the key apps already have; import that key with generate_keys -f rather than changing Info.plist."
+expected_feed_url="https://github.com/$release_repository/releases/latest/download/appcast.xml"
+info_plist_feed_url=$(plutil -extract SUFeedURL raw "$APP_INFO_PLIST" 2>/dev/null || true)
+[[ "$info_plist_feed_url" == "$expected_feed_url" ]] \
+  || die "$APP_INFO_PLIST's SUFeedURL is '$info_plist_feed_url', but this release's appcast will be at $expected_feed_url"
+echo "Update-signing key: $keychain_public_key"
+
 step "Setting version $version (build $build_number)"
 version_lines_before=$(grep -c 'MARKETING_VERSION = ' "$PROJECT_FILE")
 build_lines_before=$(grep -c 'CURRENT_PROJECT_VERSION = ' "$PROJECT_FILE")
@@ -155,7 +197,14 @@ else
   signing_mode="ad-hoc"
   # "Sign to Run Locally": Xcode signs ad hoc with the project's entitlements and
   # hardened runtime. Base entitlements (get-task-allow) are left out of a release.
-  signing_settings=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO)
+  # Library validation only loads frameworks signed by the app's own team, and an
+  # ad-hoc signature has no team, so the hardened runtime would refuse
+  # Sparkle.framework at launch (measured: dyld "mapping process and mapped file
+  # (non-platform) have different Team IDs"). An ad-hoc build therefore turns
+  # library validation off; a Developer ID build keeps it, since its app and
+  # framework share a team.
+  signing_settings=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
+    RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION=YES)
 fi
 
 step "Archiving ($signing_mode signing)"
@@ -165,33 +214,81 @@ xcodebuild archive -quiet \
   -destination 'generic/platform=macOS' \
   -archivePath "$archive_path" \
   -derivedDataPath "$build_scratch/DerivedData" \
-  -clonedSourcePackagesDirPath "$build_scratch/SourcePackages" \
+  -clonedSourcePackagesDirPath "$source_packages_dir" \
   "${signing_settings[@]}"
 
 # --- Signing -----------------------------------------------------------------------
 
-# Signs the app inside-out: each embedded executable first (the Mac apps helper with its
-# own entitlements, the browser bridge with none), each with the hardened runtime, then
-# the app over them, keeping the app's identifier, entitlements, requirements and runtime
-# flags. Xcode already signed them while archiving or exporting; this makes the nested
-# signatures explicit (a helper signed without its entitlements would make its Calendars
-# or Contacts writes fail silently, spike R5; the broker accepts a bridge or helper only
-# by the code directory hash of the copy in the app) and reseals the app around them,
-# as notarization requires.
-sign_nested_executables_then_app() {
+# Fails unless the code at the path verifies and is signed with the hardened
+# runtime, and, with a Developer ID, by the release's team (library validation
+# only loads Sparkle.framework when its team is the app's).
+verify_nested_signature() {
+  local signed_code_path="$1" description="$2"
+  codesign --verify --strict --verbose=2 "$signed_code_path"
+  # Read into a variable first: `grep -q` stops reading early, and under
+  # pipefail codesign's SIGPIPE would fail the check.
+  local signature_details
+  signature_details=$(codesign -d --verbose=2 "$signed_code_path" 2>&1)
+  grep -q 'flags=.*runtime' <<<"$signature_details" \
+    || die "$description isn't signed with the hardened runtime"
+  if [[ "$signing_mode" == "developer-id" ]]; then
+    grep -qx "TeamIdentifier=$team_id" <<<"$signature_details" \
+      || die "$description isn't signed by team $team_id"
+  fi
+}
+
+# Signs the app inside-out, as Sparkle's documentation lays out
+# (sparkle-project.org/documentation/sandboxing, "Code Signing"; never --deep):
+# Sparkle's XPC services, Autoupdate and Updater.app, then Sparkle.framework,
+# then each embedded executable (the Mac apps helper with its own entitlements,
+# the browser bridge with none), then the app over all of it, keeping the app's
+# identifier, entitlements, requirements and runtime flags. Everything gets the
+# hardened runtime. Xcode already signed it all while archiving or exporting;
+# this makes the nested signatures explicit (a helper signed without its
+# entitlements would make its Calendars or Contacts writes fail silently, spike
+# R5; the broker accepts a bridge or helper only by the code directory hash of
+# the copy in the app) and reseals the app around them, as notarization
+# requires.
+sign_app_inside_out() {
   local signed_app_path="$1" signing_identity="$2" timestamp_option="$3"
+  local sign_options=(--force --sign "$signing_identity" "$timestamp_option" --options runtime)
+
+  local sparkle_framework_path="$signed_app_path/Contents/Frameworks/Sparkle.framework"
+  local sparkle_version_path="$sparkle_framework_path/Versions/B"
+  [[ -d "$sparkle_version_path" ]] || die "the app has no Sparkle.framework at $sparkle_framework_path"
+  local sparkle_helper_paths=(
+    "$sparkle_version_path/XPCServices/Installer.xpc"
+    "$sparkle_version_path/XPCServices/Downloader.xpc"
+    "$sparkle_version_path/Autoupdate"
+    "$sparkle_version_path/Updater.app"
+  )
+  local sparkle_helper_path
+  for sparkle_helper_path in "${sparkle_helper_paths[@]}"; do
+    [[ -e "$sparkle_helper_path" ]] || die "Sparkle.framework has no ${sparkle_helper_path#"$sparkle_version_path/"}"
+  done
+  codesign "${sign_options[@]}" "$sparkle_version_path/XPCServices/Installer.xpc"
+  # The downloader keeps the entitlements Sparkle gave it (network client).
+  codesign "${sign_options[@]}" --preserve-metadata=entitlements "$sparkle_version_path/XPCServices/Downloader.xpc"
+  codesign "${sign_options[@]}" "$sparkle_version_path/Autoupdate"
+  codesign "${sign_options[@]}" "$sparkle_version_path/Updater.app"
+  codesign "${sign_options[@]}" "$sparkle_framework_path"
+
   local helper_path="$signed_app_path/Contents/MacOS/$MAC_TOOLS_HELPER_NAME"
   local bridge_path="$signed_app_path/Contents/MacOS/$BROWSER_BRIDGE_NAME"
   [[ -f "$helper_path" ]] || die "the app has no Mac apps helper at $helper_path"
   [[ -f "$bridge_path" ]] || die "the app has no browser bridge at $bridge_path"
-  codesign --force --sign "$signing_identity" "$timestamp_option" --options runtime \
+  codesign "${sign_options[@]}" \
     --entitlements "$MAC_TOOLS_HELPER_ENTITLEMENTS" --preserve-metadata=identifier "$helper_path"
-  codesign --force --sign "$signing_identity" "$timestamp_option" --options runtime \
-    --preserve-metadata=identifier "$bridge_path"
-  codesign --force --sign "$signing_identity" "$timestamp_option" --options runtime \
+  codesign "${sign_options[@]}" --preserve-metadata=identifier "$bridge_path"
+  codesign "${sign_options[@]}" \
     --preserve-metadata=identifier,entitlements,requirements,flags,runtime "$signed_app_path"
 
   # Check what was signed rather than trusting the commands.
+  for sparkle_helper_path in "${sparkle_helper_paths[@]}"; do
+    verify_nested_signature "$sparkle_helper_path" "Sparkle's ${sparkle_helper_path#"$sparkle_version_path/"}"
+  done
+  verify_nested_signature "$sparkle_framework_path" "Sparkle.framework"
+  verify_nested_signature "$signed_app_path" "the app"
   # The helper's expected keys are read from its entitlements file, so the check follows
   # the file; the bridge has none.
   local helper_entitlement_keys=()
@@ -202,6 +299,16 @@ sign_nested_executables_then_app() {
   [[ ${#helper_entitlement_keys[@]} -gt 0 ]] || die "no entitlements read from $MAC_TOOLS_HELPER_ENTITLEMENTS"
   verify_nested_executable "$helper_path" "${helper_entitlement_keys[@]}"
   verify_nested_executable "$bridge_path"
+  # An ad-hoc app can only load Sparkle without library validation; a
+  # Developer ID app keeps it (see the archive step).
+  local app_entitlements
+  app_entitlements=$(codesign -d --entitlements - --xml "$signed_app_path" 2>/dev/null)
+  if [[ "$signing_mode" == "ad-hoc" ]]; then
+    grep -q "$DISABLE_LIBRARY_VALIDATION_ENTITLEMENT" <<<"$app_entitlements" \
+      || die "the ad-hoc app isn't signed with $DISABLE_LIBRARY_VALIDATION_ENTITLEMENT, so it couldn't load Sparkle"
+  elif grep -q "$DISABLE_LIBRARY_VALIDATION_ENTITLEMENT" <<<"$app_entitlements"; then
+    die "the Developer ID app is signed with $DISABLE_LIBRARY_VALIDATION_ENTITLEMENT; it should keep library validation"
+  fi
 }
 
 # Prints the top-level keys of the property list at $1 ("-" for standard input), one per
@@ -211,14 +318,14 @@ top_level_plist_keys() {
   plutil -convert xml1 -o - "$1" | sed -n $'s/^\t<key>\\(.*\\)<\\/key>$/\\1/p'
 }
 
-# Stops unless the executable at $1 verifies, has the hardened runtime, and is signed
+# Stops unless the executable at $1 passes verify_nested_signature and is signed
 # with exactly the entitlement keys given after it (none when none are given).
 verify_nested_executable() {
   local executable_path="$1"
   shift
   local executable_name
   executable_name=$(basename "$executable_path")
-  codesign --verify --strict --verbose=2 "$executable_path"
+  verify_nested_signature "$executable_path" "$executable_name"
   local signed_entitlements signed_entitlement_keys=""
   signed_entitlements=$(codesign -d --entitlements - --xml "$executable_path" 2>/dev/null)
   # No entitlements prints nothing, which plutil can't read: no keys.
@@ -233,12 +340,6 @@ verify_nested_executable() {
   [[ -z "$signed_entitlement_keys" ]] || signed_entitlement_count=$(wc -l <<<"$signed_entitlement_keys" | tr -d ' ')
   [[ "$signed_entitlement_count" -eq "$#" ]] \
     || die "$executable_name is signed with $signed_entitlement_count entitlements, expected $#"
-  # Read into a variable first: `grep -q` stops reading early, and under
-  # pipefail codesign's SIGPIPE would fail the check.
-  local signature_details
-  signature_details=$(codesign -d --verbose=2 "$executable_path" 2>&1)
-  grep -q 'flags=.*runtime' <<<"$signature_details" \
-    || die "$executable_name isn't signed with the hardened runtime"
 }
 
 zip_name="$APP_NAME-$version.zip"
@@ -256,11 +357,11 @@ if [[ "$signing_mode" == "developer-id" ]]; then
     -exportOptionsPlist "$export_options" -exportPath "$build_scratch/export"
   app_path="$build_scratch/export/$APP_NAME.app"
 
-  step "Signing the Mac apps helper and the browser bridge, then the app"
-  sign_nested_executables_then_app "$app_path" "$developer_id_identity" --timestamp
+  step "Signing Sparkle, the Mac apps helper and the browser bridge, then the app"
+  sign_app_inside_out "$app_path" "$developer_id_identity" --timestamp
 
   step "Notarizing"
-  ditto -c -k --keepParent "$app_path" "$build_scratch/notarize.zip"
+  ditto -c -k --sequesterRsrc --keepParent "$app_path" "$build_scratch/notarize.zip"
   if ! notary_result=$(xcrun notarytool submit "$build_scratch/notarize.zip" \
     --keychain-profile "$notary_profile" --wait --output-format json); then
     echo "$notary_result" >&2
@@ -275,8 +376,8 @@ if [[ "$signing_mode" == "developer-id" ]]; then
   spctl --assess --type execute --verbose=2 "$app_path"
 else
   app_path="$archive_path/Products/Applications/$APP_NAME.app"
-  step "Signing the Mac apps helper and the browser bridge, then the app (ad hoc)"
-  sign_nested_executables_then_app "$app_path" - --timestamp=none
+  step "Signing Sparkle, the Mac apps helper and the browser bridge, then the app (ad hoc)"
+  sign_app_inside_out "$app_path" - --timestamp=none
 fi
 
 [[ -d "$app_path" ]] || die "no app at $app_path"
@@ -289,11 +390,16 @@ built_build_number=$(plutil -extract CFBundleVersion raw "$app_path/Contents/Inf
 [[ "$built_version" == "$version" && "$built_build_number" == "$build_number" ]] \
   || die "built app is $built_version ($built_build_number), expected $version ($build_number)"
 minimum_macos_version=$(plutil -extract LSMinimumSystemVersion raw "$app_path/Contents/Info.plist")
+built_public_key=$(plutil -extract SUPublicEDKey raw "$app_path/Contents/Info.plist" 2>/dev/null || true)
+[[ "$built_public_key" == "$keychain_public_key" ]] \
+  || die "the built app's SUPublicEDKey is '$built_public_key', expected $keychain_public_key"
 
 # --- Package -------------------------------------------------------------------------
 
 step "Packaging"
-ditto -c -k --keepParent "$app_path" "$zip_path"
+# --sequesterRsrc as Sparkle's publishing guide does, so the framework's links
+# and signatures survive.
+ditto -c -k --sequesterRsrc --keepParent "$app_path" "$zip_path"
 (cd "$output_dir" && shasum -a 256 "$zip_name" > "$zip_name.sha256")
 zip_sha256=$(cut -d ' ' -f 1 "$zip_path.sha256")
 
@@ -313,7 +419,7 @@ generated_notes=$(gh api "repos/$release_repository/releases/generate-notes" \
 if [[ "$signing_mode" == "ad-hoc" ]]; then
   first_open_note="This build isn't notarized by Apple, so macOS blocks the first launch. On macOS 14, right-click OpenClicky in Applications and choose **Open**. On macOS 15 or later, open it once, then go to System Settings › Privacy & Security and click **Open Anyway**."
   update_note="
-**Updating:** an ad-hoc build's identity to macOS is its code hash, so each update loses the Screen Recording, Accessibility and Microphone permissions. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone if asked). A Developer ID build avoids this.
+**Updating:** an ad-hoc build's identity to macOS is its code hash, so each update, including one OpenClicky installs itself, loses the Screen Recording, Accessibility and Microphone permissions. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone if asked). A Developer ID build avoids this.
 "
 else
   first_open_note="The app is signed with a Developer ID and notarized by Apple."
@@ -335,6 +441,37 @@ SHA-256 of \`$zip_name\`: \`$zip_sha256\`
 $generated_notes
 NOTES
 
+# --- Appcast ---------------------------------------------------------------------------
+
+step "Writing the appcast"
+# generate_appcast reads the version, minimum macOS and architectures from the
+# app in the zip, signs the zip with the Keychain's EdDSA key (only when the
+# app's SUPublicEDKey matches it, as checked above) and embeds GitHub's notes,
+# which Sparkle's update alert shows. It works on a folder of its own holding
+# just this zip and its notes, so no older release can end up in the feed. Each
+# release publishes its own appcast.xml, and apps read the latest release's.
+appcast_input_dir="$build_scratch/appcast-input"
+mkdir "$appcast_input_dir"
+cp "$zip_path" "$appcast_input_dir/"
+printf '%s\n' "$generated_notes" > "$appcast_input_dir/${zip_name%.zip}.md"
+appcast_path="$output_dir/appcast.xml"
+"$sparkle_tools_dir/generate_appcast" \
+  --download-url-prefix "https://github.com/$release_repository/releases/download/$tag/" \
+  --embed-release-notes \
+  --link "https://github.com/$release_repository" \
+  -o "$appcast_path" "$appcast_input_dir"
+# Check the feed rather than trusting the tool: one item, this version, this
+# zip's address, and a signature that verifies against this zip.
+[[ "$(grep -c '<item>' "$appcast_path")" == 1 ]] || die "the appcast should have exactly one item"
+grep -q "<sparkle:version>$build_number</sparkle:version>" "$appcast_path" \
+  || die "the appcast doesn't name build $build_number"
+grep -q "url=\"https://github.com/$release_repository/releases/download/$tag/$zip_name\"" "$appcast_path" \
+  || die "the appcast doesn't point at $zip_name in release $tag"
+zip_ed_signature=$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$appcast_path")
+[[ -n "$zip_ed_signature" ]] || die "the appcast has no EdDSA signature for the zip"
+"$sparkle_tools_dir/sign_update" --verify "$zip_path" "$zip_ed_signature" \
+  || die "the appcast's EdDSA signature doesn't verify against $zip_name"
+
 # --- Publish -------------------------------------------------------------------------
 
 if $dry_run; then
@@ -343,6 +480,7 @@ if $dry_run; then
   echo "Zip:       $zip_path ($(du -h "$zip_path" | cut -f 1 | tr -d ' '))"
   echo "SHA-256:   $zip_path.sha256"
   echo "Notes:     $notes_path"
+  echo "Appcast:   $appcast_path"
   exit 0
 fi
 
@@ -368,9 +506,9 @@ print_release_recovery() {
   cat >&2 <<RECOVERY
 error: $1.
 If no release exists yet (gh release view $tag --repo $release_repository), create it:
-  gh release create $tag --repo $release_repository --title 'OpenClicky $version' --notes-file $notes_path $zip_path $zip_path.sha256
+  gh release create $tag --repo $release_repository --title 'OpenClicky $version' --notes-file $notes_path $zip_path $zip_path.sha256 $appcast_path
 If a partial or draft release was left behind, finish it:
-  gh release upload $tag --clobber --repo $release_repository $zip_path $zip_path.sha256
+  gh release upload $tag --clobber --repo $release_repository $zip_path $zip_path.sha256 $appcast_path
   gh release edit $tag --draft=false --repo $release_repository
 RECOVERY
 }
@@ -395,7 +533,7 @@ if ! git push --atomic origin main "$tag"; then
   die "push rejected (for example because origin/main moved); undid $undone; pull and rerun"
 fi
 if ! gh release create "$tag" --repo "$release_repository" --title "OpenClicky $version" \
-  --notes-file "$notes_path" "$zip_path" "$zip_path.sha256"; then
+  --notes-file "$notes_path" "$zip_path" "$zip_path.sha256" "$appcast_path"; then
   print_release_recovery "tag $tag is pushed but creating the GitHub release failed"
   exit 1
 fi

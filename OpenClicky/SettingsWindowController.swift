@@ -38,6 +38,7 @@ final class SettingsWindowState: ObservableObject {
 @MainActor
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let companionManager: CompanionManager
+    private let appUpdater: AppUpdater
     private let launchAtLoginManager = LaunchAtLoginManager()
     private let shortcutRecorder: ShortcutRecorder
     private let settingsWindowState = SettingsWindowState()
@@ -45,8 +46,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var microphoneLevelMeterVisibilityCancellable: AnyCancellable?
     private var routineReviewRequestCancellable: AnyCancellable?
 
-    init(companionManager: CompanionManager) {
+    init(companionManager: CompanionManager, appUpdater: AppUpdater) {
         self.companionManager = companionManager
+        self.appUpdater = appUpdater
         self.shortcutRecorder = ShortcutRecorder(
             globalShortcutMonitor: companionManager.globalShortcutMonitor
         )
@@ -181,6 +183,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             companionManager: companionManager,
             settingsWindowState: settingsWindowState,
             launchAtLoginManager: launchAtLoginManager,
+            appUpdater: appUpdater,
             localSpeechSynthesizer: companionManager.localSpeechSynthesizer,
             audioDeviceCatalog: companionManager.audioDeviceCatalog,
             speechRecognitionSettings: companionManager.speechRecognitionSettings,

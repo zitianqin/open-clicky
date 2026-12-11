@@ -2,7 +2,7 @@
 
 OpenClicky is a small blue cursor that lives next to yours on macOS. Hold **Control + Option** (or your own shortcut), ask a question out loud, and it looks at your screen, answers in a spoken voice, and can fly over to point at the button, menu or line you need.
 
-Its brain is the agent CLI you already have on your Mac, signed in with your own account: [Claude Code](https://docs.claude.com/en/docs/claude-code) or [Codex](https://github.com/openai/codex), whichever you pick. Speech recognition and the voice run on-device. There is no OpenClicky server, account or API key.
+Its brain is the agent CLI you already have on your Mac, signed in with your own account: [Claude Code](https://docs.claude.com/en/docs/claude-code) or [Codex](https://github.com/openai/codex), whichever you pick. Speech recognition and the voice run on-device. There is no OpenClicky server, account or API key; the app's only network request of its own is its update check against GitHub.
 
 ## Requirements
 
@@ -18,7 +18,11 @@ Its brain is the agent CLI you already have on your Mac, signed in with your own
 2. Move OpenClicky.app to your Applications folder.
 3. Open it. If the release says it isn't notarized, macOS blocks the first launch: right-click the app and choose **Open** (macOS 14), or open it once and then click **Open Anyway** in System Settings › Privacy & Security (macOS 15 and later).
 
-Updating a build that isn't notarized (signed ad hoc) loses its permissions, because macOS identifies it by its code hash, which changes with every build. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone, and Calendars, Reminders, Contacts and the Desktop, Documents and Downloads folders if you use Calendar in chat or Mac apps, if asked; for the folders, turn **Desktop, Documents and Downloads** off and on in Settings › Connectors). A Developer ID build avoids this. An ad hoc update also makes the Keychain ask again, once per saved connector secret, the first time a job uses it; click Always Allow.
+### Updates
+
+OpenClicky (any release after 0.8.0) checks GitHub Releases for a new version once a day (on by default) and offers to install it; the update is verified with OpenClicky's update-signing key before it's installed. Turn the daily check off with **Check for updates automatically** in Settings › General; **Check for Updates…** there checks at any time. If an update turns up while you're in another app, the menu bar panel says so until you look at it. Version 0.8.0 and earlier can't update themselves: download a newer release once by hand.
+
+Updating a build that isn't notarized (signed ad hoc), by hand or through the update check, loses its permissions, because macOS identifies it by its code hash, which changes with every build. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone, and Calendars, Reminders, Contacts and the Desktop, Documents and Downloads folders if you use Calendar in chat or Mac apps, if asked; for the folders, turn **Desktop, Documents and Downloads** off and on in Settings › Connectors). A Developer ID build avoids this. An ad hoc update also makes the Keychain ask again, once per saved connector secret, the first time a job uses it; click Always Allow.
 
 ## Build and run
 
@@ -26,10 +30,12 @@ Updating a build that isn't notarized (signed ad hoc) loses its permissions, bec
 2. Select the **OpenClicky** scheme, choose your signing team, and press **Cmd+R**.
 3. Click the triangle in the menu bar. Grant the permissions the panel asks for (Microphone, Speech Recognition, Accessibility, Screen Recording, Screen Content), check that the Agent section says **Ready**, then press **Start**.
 
+A build you run from Xcode checks for updates too, and can offer to replace itself with a newer release; turn **Check for updates automatically** off in its Settings › General if you don't want that.
+
 Click the agent and model in the Agent section (for example "Claude Code · Sonnet") to switch between Claude Code and Codex or pick any model that agent offers (each agent remembers its own pick; older and hidden ones are under More models). The same menu is under the message box in the shelf. Changing the model keeps the conversation; switching agent starts a new one. The section also shows how the agent is signed in (for example Claude subscription or ChatGPT).
 
 **Settings…** in the panel (or Cmd+, while the panel is open) opens the Settings window:
-- **General:** launch at login, and replay the onboarding tour.
+- **General:** launch at login, **Check for updates automatically** (on by default) and **Check for Updates…** next to the installed version, and replay the onboarding tour.
 - **Shortcut:** the **Push to talk**, **Dictate** and **Open Message** shortcuts. Click **Record** and either press a key with modifiers (like ⇧⌘Space) or hold modifiers and let go (like ⌃⌥); Esc cancels. **Default** puts push to talk back on Control + Option; dictation and Open Message are off until you record a shortcut, and **Clear** turns them off again. A key needs Control or Command (Option plus a key types a character, and Command plus one key is left to apps), and a modifier-only shortcut needs at least two modifiers. Shortcuts macOS or another app already uses are refused, with the reason, and so are two shortcuts where holding one would also start the other (like ⌃⌥ and ⌃⌥⇧).
 - **Voice:** the microphone OpenClicky listens to (with its live level while the tab is open); the **Language** it listens in, System default or any language your Mac can recognise on-device (add more in System Settings › Keyboard › Dictation; if one you picked is removed, OpenClicky goes back to System default and says so); **Custom words**, names and terms it should listen for (up to 92, the rest of Apple's limit of 100 after OpenClicky's own); the speaker it answers on, System default or a specific device; then the voice that speaks answers (offered for the listening language, so French is answered in a French voice, and the agent is asked to reply in the language you spoke) and its speed, and **Captions**, which shows the sentence being spoken at the bottom of the screen the cursor is on (off by default), and **Stay quiet during calls** (on by default; see below). If a device you picked isn't connected, OpenClicky uses the system default and says so until it's back. A voice you picked for another language comes back when you switch back to it. Switching speakers while OpenClicky is talking stops the sentence it's on. Better voices can be downloaded in System Settings › Accessibility › Spoken Content.
 - **Cursor:** **Always show cursor** (off: the cursor only appears while you ask), and **Show in screen recordings**, whether the cursor and panel show up in screenshots, screen recordings and screen sharing. An open pop-up menu or tooltip may still show up in a capture.
@@ -134,7 +140,7 @@ The agent logic lives in the `Packages/OpenClickyCore` Swift package, which has 
 - **Mac apps** (only the groups you turn on): what a job's call reads from Calendar, Reminders, Contacts or Spotlight goes to the job, and from there to Claude under your account; each call asks you first.
 - **Browser tabs** (only with Read pages on, and only tabs you shared): the text a job reads from a page goes to the job, and from there to Claude under your account; each read asks you first.
 - **Connector secrets** stay in your login keychain and go only to the connector they belong to, as it starts for a job's turn. They aren't written to job records or logs.
-- OpenClicky has **no server, no telemetry and no keys**. The app itself makes no network requests.
+- OpenClicky has **no server, no telemetry and no keys**. The app's only network request of its own is the update check: once a day (unless you turn it off in Settings › General) and when you click **Check for Updates…**, it downloads the release feed from GitHub (`github.com/zitianqin/openclicky/releases`), and the new version if you choose to install it. Like any web request, this tells GitHub your IP address; it also names OpenClicky's version (the user agent `OpenClicky/<version> Sparkle/<version>`) and sends no other information about your Mac.
 
 ## Terms
 
