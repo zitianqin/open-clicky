@@ -20,6 +20,8 @@ BROWSER_BRIDGE_NAME="openclicky-browser-bridge"
 # Sparkle's settings (feed, update-signing public key) are in the app's Info.plist.
 APP_INFO_PLIST="OpenClicky/Info.plist"
 # The app that runs Sparkle for OpenClicky, with Sparkle.framework inside it.
+# Must match UpdaterMessage.updaterPathInApp (Packages/OpenClickyCore,
+# OpenClickyUpdaterMessages).
 UPDATER_PATH_IN_APP="Contents/Helpers/OpenClicky Updater.app"
 # The updater's entitlements. Without a Developer ID it is also signed with
 # DISABLE_LIBRARY_VALIDATION_ENTITLEMENT, which nothing else may carry (see the
@@ -485,8 +487,8 @@ minimum_macos_version=$(plutil -extract LSMinimumSystemVersion raw "$app_path/Co
 built_public_key=$(plutil -extract SUPublicEDKey raw "$app_path/Contents/Info.plist" 2>/dev/null || true)
 [[ "$built_public_key" == "$keychain_public_key" ]] \
   || die "the built app's SUPublicEDKey is '$built_public_key', expected $keychain_public_key"
-# Release builds check daily (Debug builds don't), and Sparkle only accepts a
-# signed feed and verifies the zip before unpacking it.
+# Releases check daily, and Sparkle only accepts a signed feed and verifies
+# the zip before unpacking it.
 for sparkle_setting in SUEnableAutomaticChecks SURequireSignedFeed SUVerifyUpdateBeforeExtraction; do
   sparkle_setting_value=$(plutil -extract "$sparkle_setting" raw "$app_path/Contents/Info.plist" 2>/dev/null || true)
   [[ "$sparkle_setting_value" == "true" || "$sparkle_setting_value" == "YES" ]] \

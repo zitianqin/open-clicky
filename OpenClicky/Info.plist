@@ -17,7 +17,7 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>OpenClicky transcribes your voice on this Mac when you talk to it</string>
 	<key>SUEnableAutomaticChecks</key>
-	<string>$(OPENCLICKY_AUTOMATIC_UPDATE_CHECKS)</string>
+	<true/>
 	<key>SUFeedURL</key>
 	<string>https://github.com/zitianqin/openclicky/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>

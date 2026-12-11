@@ -5,7 +5,7 @@
 
 import AppKit
 import Combine
-import OpenClickyCore
+import OpenClickyUpdaterMessages
 import os
 import Sparkle
 
@@ -24,6 +24,18 @@ final class UpdaterAppDelegate: NSObject, NSApplicationDelegate {
     private var checkForUpdatesObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // OpenClicky opens a new instance each time; one is enough, and two
+        // installers would undo each other's install.
+        let isAnotherCopyRunning = NSWorkspace.shared.runningApplications.contains { runningApplication in
+            runningApplication.processIdentifier != ProcessInfo.processInfo.processIdentifier
+                && runningApplication.bundleURL?.resolvingSymlinksInPath() == Bundle.main.bundleURL.resolvingSymlinksInPath()
+        }
+        if isAnotherCopyRunning {
+            logger.info("Another copy of the updater is running; quitting")
+            NSApp.terminate(nil)
+            return
+        }
+
         let arguments = CommandLine.arguments
         guard let hostProcessIdentifierIndex = arguments.firstIndex(of: UpdaterMessage.hostProcessIdentifierArgument),
               arguments.indices.contains(hostProcessIdentifierIndex + 1),
@@ -83,12 +95,15 @@ final class UpdaterAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// OpenClicky.app, from Contents/Helpers/OpenClicky Updater.app.
+    /// OpenClicky.app: this bundle with `UpdaterMessage.updaterPathInApp`'s
+    /// components taken off the end.
     private static var enclosingAppBundleURL: URL {
-        Bundle.main.bundleURL
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
+        let updaterPathComponentCount = UpdaterMessage.updaterPathInApp.split(separator: "/").count
+        var enclosingAppBundleURL = Bundle.main.bundleURL
+        for _ in 0..<updaterPathComponentCount {
+            enclosingAppBundleURL.deleteLastPathComponent()
+        }
+        return enclosingAppBundleURL
     }
 }
 

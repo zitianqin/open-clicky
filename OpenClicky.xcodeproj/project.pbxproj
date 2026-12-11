@@ -10,7 +10,8 @@
 		28F22D012F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D032F56440300A0FC59 /* OpenClickyCore */; };
 		28F22D152F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D162F56440300A0FC59 /* OpenClickyCore */; };
 		28F22D1E2F56440300A0FC59 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D402F56440300A0FC59 /* Sparkle */; };
-		28F22D502F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D512F56440300A0FC59 /* OpenClickyCore */; };
+		28F22D502F56440300A0FC59 /* OpenClickyUpdaterMessages in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D512F56440300A0FC59 /* OpenClickyUpdaterMessages */; };
+		28F22D522F56440300A0FC59 /* OpenClickyUpdaterMessages in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D532F56440300A0FC59 /* OpenClickyUpdaterMessages */; };
 		28F22D4E2F56440300A0FC59 /* OpenClicky Updater.app in Embed updater */ = {isa = PBXBuildFile; fileRef = 28F22D422F56440300A0FC59 /* OpenClicky Updater.app */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		28F22D1D2F56440300A0FC59 /* openclicky-mac-tools in Embed Mac apps helper */ = {isa = PBXBuildFile; fileRef = 28F22D102F56440300A0FC59 /* openclicky-mac-tools */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		28F22D252F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D262F56440300A0FC59 /* OpenClickyCore */; };
@@ -126,6 +127,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				28F22D012F56440300A0FC59 /* OpenClickyCore in Frameworks */,
+				28F22D522F56440300A0FC59 /* OpenClickyUpdaterMessages in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -157,7 +159,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				28F22D1E2F56440300A0FC59 /* Sparkle in Frameworks */,
-				28F22D502F56440300A0FC59 /* OpenClickyCore in Frameworks */,
+				28F22D502F56440300A0FC59 /* OpenClickyUpdaterMessages in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -216,6 +218,7 @@
 			name = OpenClicky;
 			packageProductDependencies = (
 				28F22D032F56440300A0FC59 /* OpenClickyCore */,
+				28F22D532F56440300A0FC59 /* OpenClickyUpdaterMessages */,
 			);
 			productName = OpenClicky;
 			productReference = 28F22CBF2F56440300A0FC59 /* OpenClicky.app */;
@@ -306,7 +309,7 @@
 			name = OpenClickyUpdater;
 			packageProductDependencies = (
 				28F22D402F56440300A0FC59 /* Sparkle */,
-				28F22D512F56440300A0FC59 /* OpenClickyCore */,
+				28F22D512F56440300A0FC59 /* OpenClickyUpdaterMessages */,
 			);
 			productName = OpenClickyUpdater;
 			productReference = 28F22D422F56440300A0FC59 /* OpenClicky Updater.app */;
@@ -621,7 +624,6 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 0.8.0;
-				OPENCLICKY_AUTOMATIC_UPDATE_CHECKS = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = com.openclicky.OpenClicky;
 				PRODUCT_NAME = OpenClicky;
 				REGISTER_APP_GROUPS = YES;
@@ -658,7 +660,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 0.8.0;
-				OPENCLICKY_AUTOMATIC_UPDATE_CHECKS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "OPENCLICKY_SELF_UPDATE $(inherited)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.openclicky.OpenClicky;
 				PRODUCT_NAME = OpenClicky;
 				REGISTER_APP_GROUPS = YES;
@@ -788,7 +790,6 @@
 				MARKETING_VERSION = 0.8.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.openclicky.OpenClicky.Updater;
 				PRODUCT_NAME = "OpenClicky Updater";
-				RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = YES;
 				SKIP_INSTALL = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -921,9 +922,13 @@
 			package = 28F22D1F2F56440300A0FC59 /* XCRemoteSwiftPackageReference "Sparkle" */;
 			productName = Sparkle;
 		};
-		28F22D512F56440300A0FC59 /* OpenClickyCore */ = {
+		28F22D512F56440300A0FC59 /* OpenClickyUpdaterMessages */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = OpenClickyCore;
+			productName = OpenClickyUpdaterMessages;
+		};
+		28F22D532F56440300A0FC59 /* OpenClickyUpdaterMessages */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenClickyUpdaterMessages;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

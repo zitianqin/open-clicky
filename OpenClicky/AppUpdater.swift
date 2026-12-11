@@ -5,20 +5,24 @@
 //  Automatic updates. Sparkle runs in "OpenClicky Updater", a small app in
 //  Contents/Helpers (see OpenClickyUpdater/main.swift for why), which updates
 //  this app. The feed (SUFeedURL), the EdDSA public key (SUPublicEDKey) and
-//  the default for automatic checks (SUEnableAutomaticChecks, from the
-//  OPENCLICKY_AUTOMATIC_UPDATE_CHECKS build setting) stay in this app's
-//  Info.plist, where Sparkle reads them; scripts/release.sh signs each release
-//  and publishes its appcast.
+//  the default for automatic checks (SUEnableAutomaticChecks) stay in this
+//  app's Info.plist, where Sparkle reads them; scripts/release.sh signs each
+//  release and publishes its appcast.
+//
+//  Only builds compiled with OPENCLICKY_SELF_UPDATE (the Release
+//  configuration) ever start the updater. A Debug build shares the release's
+//  defaults domain, so it would otherwise follow the user's switch and could
+//  install a release over itself.
 //
 
 import AppKit
 import Combine
-import OpenClickyCore
+import OpenClickyUpdaterMessages
 import os
 
-/// Created once by CompanionAppDelegate, which starts the updater with it, and
-/// shared with the settings window (the automatic-checks switch and Check for
-/// Updates) and the menu bar panel (the line for an update that's waiting).
+/// Created once by CompanionAppDelegate and shared with the settings window
+/// (the automatic-checks switch and Check for Updates) and the menu bar panel
+/// (the line for an update that's waiting).
 ///
 /// The automatic-checks choice lives only in Sparkle's own user default,
 /// `SUEnableAutomaticChecks`, in this app's defaults, which is where Sparkle
@@ -26,6 +30,15 @@ import os
 /// that key and keeps a published copy for SwiftUI; nothing else writes it.
 @MainActor
 final class AppUpdater: ObservableObject {
+    /// False in development builds, which never start the updater.
+    static let canUpdateThisBuild: Bool = {
+        #if OPENCLICKY_SELF_UPDATE
+        return true
+        #else
+        return false
+        #endif
+    }()
+
     @Published private(set) var automaticallyChecksForUpdates: Bool
     /// The version of an update a scheduled check found that the user hasn't
     /// looked at yet, as the updater reports it; nil otherwise.
@@ -34,23 +47,46 @@ final class AppUpdater: ObservableObject {
     private static let automaticChecksDefaultsKey = "SUEnableAutomaticChecks"
     private let logger = Logger(subsystem: "com.openclicky.OpenClicky", category: "AppUpdater")
     private var updaterApplication: NSRunningApplication?
+    /// True from asking LaunchServices to open the updater until it answers,
+    /// so a click meanwhile can't open a second one (two updaters would
+    /// install over each other).
+    private var isUpdaterLaunchPending = false
+    /// A check asked for while the launch was pending, sent once it's running.
+    private var isCheckWaitingForUpdaterLaunch = false
     private var waitingUpdateObservers: [NSObjectProtocol] = []
 
     init() {
         automaticallyChecksForUpdates = Self.savedAutomaticallyChecksForUpdates()
+        guard Self.canUpdateThisBuild else { return }
         observeWaitingUpdate()
-        launchUpdater(checkingForUpdatesAtLaunch: false)
+        // Only scheduled checks need the updater running from launch; a
+        // manual check or turning the switch on opens it later.
+        if automaticallyChecksForUpdates {
+            launchUpdater(checkingForUpdatesAtLaunch: false)
+        }
     }
 
     func setAutomaticallyChecksForUpdates(_ automaticallyChecksForUpdates: Bool) {
+        guard Self.canUpdateThisBuild else { return }
         UserDefaults.standard.set(automaticallyChecksForUpdates, forKey: Self.automaticChecksDefaultsKey)
         self.automaticallyChecksForUpdates = automaticallyChecksForUpdates
+        if automaticallyChecksForUpdates && !isUpdaterRunningOrLaunching {
+            launchUpdater(checkingForUpdatesAtLaunch: false)
+        }
     }
 
     /// Checks now and shows the result; also brings a waiting update's alert
     /// to the front. The updater's window can only come forward if this app
-    /// hands it the activation (cooperative activation, macOS 14).
+    /// is active and hands it the activation (cooperative activation, macOS
+    /// 14). The panel and the click that got here don't activate the app, so
+    /// it activates itself first, which macOS honours during a click.
     func checkForUpdates() {
+        guard Self.canUpdateThisBuild else { return }
+        NSApp.activate()
+        if isUpdaterLaunchPending {
+            isCheckWaitingForUpdaterLaunch = true
+            return
+        }
         guard let updaterApplication, !updaterApplication.isTerminated else {
             launchUpdater(checkingForUpdatesAtLaunch: true)
             return
@@ -64,17 +100,25 @@ final class AppUpdater: ObservableObject {
         )
     }
 
+    private var isUpdaterRunningOrLaunching: Bool {
+        if isUpdaterLaunchPending { return true }
+        guard let updaterApplication else { return false }
+        return !updaterApplication.isTerminated
+    }
+
     /// Starts the updater through LaunchServices, never as a child process:
     /// a child would be attributed to OpenClicky and share its privacy grants
     /// (measured: an app opened with NSWorkspace is its own responsible
     /// process, a spawned child is its parent's).
     private func launchUpdater(checkingForUpdatesAtLaunch: Bool) {
+        isUpdaterLaunchPending = true
         let updaterURL = Bundle.main.bundleURL
             .appending(path: UpdaterMessage.updaterPathInApp, directoryHint: .isDirectory)
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = checkingForUpdatesAtLaunch
         configuration.addsToRecentItems = false
-        // A new instance, so the arguments always reach it.
+        // A new instance, so the arguments always reach it. The updater quits
+        // at once if another copy of it is already running.
         configuration.createsNewApplicationInstance = true
         configuration.arguments = [UpdaterMessage.hostProcessIdentifierArgument, String(getpid())]
         if checkingForUpdatesAtLaunch {
@@ -90,11 +134,17 @@ final class AppUpdater: ObservableObject {
     }
 
     private func updaterDidLaunch(_ updaterApplication: NSRunningApplication?, errorDescription: String?) {
+        isUpdaterLaunchPending = false
         if let errorDescription {
+            isCheckWaitingForUpdaterLaunch = false
             logger.error("Couldn't start the updater: \(errorDescription, privacy: .public)")
             return
         }
         self.updaterApplication = updaterApplication
+        if isCheckWaitingForUpdaterLaunch {
+            isCheckWaitingForUpdaterLaunch = false
+            checkForUpdates()
+        }
     }
 
     private func observeWaitingUpdate() {
@@ -104,7 +154,9 @@ final class AppUpdater: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            let waitingUpdateVersion = notification.userInfo?[UpdaterMessage.waitingUpdateVersionKey] as? String
+            // Any local process can post this, so only a version-shaped
+            // string is ever shown.
+            guard let waitingUpdateVersion = UpdaterMessage.waitingUpdateVersion(fromUserInfo: notification.userInfo) else { return }
             MainActor.assumeIsolated {
                 self?.waitingUpdateVersion = waitingUpdateVersion
             }
@@ -120,19 +172,10 @@ final class AppUpdater: ObservableObject {
         })
     }
 
-    /// Read the way Sparkle reads it: the user default if set, else Info.plist,
-    /// either a boolean or a string such as "YES" (the build setting gives a
-    /// string).
+    /// Read the way Sparkle reads it: the user default if set, else Info.plist.
     private static func savedAutomaticallyChecksForUpdates() -> Bool {
         let savedValue = UserDefaults.standard.object(forKey: automaticChecksDefaultsKey)
             ?? Bundle.main.object(forInfoDictionaryKey: automaticChecksDefaultsKey)
-        switch savedValue {
-        case let number as NSNumber:
-            return number.boolValue
-        case let string as NSString:
-            return string.boolValue
-        default:
-            return false
-        }
+        return (savedValue as? NSNumber)?.boolValue ?? false
     }
 }

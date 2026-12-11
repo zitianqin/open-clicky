@@ -39,6 +39,8 @@ What it does, in order:
 
 The zip, checksum, notes and appcast stay in a temporary folder whose path is printed at the end. The build folder is deleted on exit, and the version change is undone if the script stops before committing.
 
+Only builds made by this script (the Release configuration, signed as above) can update themselves: a Debug build from Xcode never starts the updater, and its updater isn't signed to load Sparkle.
+
 `--dry-run` stops before step 8 and undoes the version change. It still needs the update-signing key, since it writes the signed appcast.
 
 ### Signing modes

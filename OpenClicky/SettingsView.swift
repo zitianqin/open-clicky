@@ -207,19 +207,37 @@ struct SettingsView: View {
                 isHintAFailure: launchAtLoginManager.isLaunchAtLoginHintAFailure
             )
 
-            SettingsToggleRow(
-                systemImageName: "arrow.triangle.2.circlepath",
-                title: "Check for updates automatically",
-                isOn: Binding(
-                    get: { appUpdater.automaticallyChecksForUpdates },
-                    set: { appUpdater.setAutomaticallyChecksForUpdates($0) }
+            if AppUpdater.canUpdateThisBuild {
+                SettingsToggleRow(
+                    systemImageName: "arrow.triangle.2.circlepath",
+                    title: "Check for updates automatically",
+                    isOn: Binding(
+                        get: { appUpdater.automaticallyChecksForUpdates },
+                        set: { appUpdater.setAutomaticallyChecksForUpdates($0) }
+                    )
                 )
-            )
 
-            checkForUpdatesRow
+                checkForUpdatesRow
+            } else {
+                updatesOffInDevelopmentBuildsRow
+            }
 
             onboardingTourRow
         }
+    }
+
+    /// Instead of the switch and Check for Updates in a build that can't
+    /// update itself (see AppUpdater).
+    private var updatesOffInDevelopmentBuildsRow: some View {
+        let updatesOffText = "Updates are off in development builds."
+        return SettingsRow(
+            systemImageName: "arrow.triangle.2.circlepath",
+            title: updatesOffText
+        ) {
+            EmptyView()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(updatesOffText)
     }
 
     /// The installed version, with the way to check for a newer one now.
