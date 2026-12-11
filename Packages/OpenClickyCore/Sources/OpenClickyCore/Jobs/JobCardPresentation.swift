@@ -224,9 +224,9 @@ public struct JobApprovalCardText: Hashable, Sendable {
     }
 
     // Replaces every format (Cf), control (Cc), line separator (Zl) and paragraph
-    // separator (Zp) scalar in `text`, other than those in `keptScalars`, and every scalar
-    // `isAlsoShown` picks, with `\u{XXXX}` (`escaped(_:)`).
-    public static func showingInvisibleScalars(in text: String, keeping keptScalars: Set<Unicode.Scalar> = [], alsoShowing isAlsoShown: (Unicode.Scalar) -> Bool = { _ in false }) -> String {
+    // separator (Zp) scalar in `text`, other than those in `keptScalars`, with
+    // `\u{XXXX}` (`escaped(_:)`).
+    public static func showingInvisibleScalars(in text: String, keeping keptScalars: Set<Unicode.Scalar> = []) -> String {
         var shownText = ""
         for unicodeScalar in text.unicodeScalars {
             let generalCategory = unicodeScalar.properties.generalCategory
@@ -234,7 +234,7 @@ public struct JobApprovalCardText: Hashable, Sendable {
                 || generalCategory == .control
                 || generalCategory == .lineSeparator
                 || generalCategory == .paragraphSeparator
-            if (isHiddenOrLineBreakingScalar && !keptScalars.contains(unicodeScalar)) || isAlsoShown(unicodeScalar) {
+            if isHiddenOrLineBreakingScalar && !keptScalars.contains(unicodeScalar) {
                 shownText += escaped(unicodeScalar)
             } else {
                 shownText.unicodeScalars.append(unicodeScalar)
@@ -263,41 +263,25 @@ public struct JobApprovalCardText: Hashable, Sendable {
         case .browserTabList:
             return ["List the browser tabs you shared with OpenClicky"]
         case .browserPageRead(let pageTitle, let address):
-            return [browserReadLine(pageTitle: pageTitle, address: address), address]
+            return browserReadLines(pageTitle: pageTitle, address: address)
         case .unspecified:
             return []
         }
     }
 
-    // "Read “<title>” on <host>": the title is the page's own words, quoted, so every mark
-    // that could pass for a quotation mark (`isQuotationMarkLookalike`) is written out as
-    // `\u{…}` and a title can't close the quote early and add text that reads as the
-    // card's ("Inbox” on mail.example.com"). The host comes from the one host reader;
-    // without one the card says to check the full address, which the next line shows.
-    private static func browserReadLine(pageTitle: String?, address: String) -> String {
-        let pageNamed = pageTitle.map { "“\(showingInvisibleScalars(in: $0, alsoShowing: isQuotationMarkLookalike))”" } ?? "a shared tab"
-        guard let host = WebAddressHost.unambiguousHost(of: address) else {
-            return "Read \(pageNamed) (check the full address below)"
+    // "Read a page on <host>", then "Title: <title>" on its own line (the page's own words,
+    // never quoted inline, so nothing in them can pass for the card's text), then the
+    // address. The host comes from the one host reader; without one the card says to
+    // check the full address. Each line goes through `showingInvisibleScalars`.
+    private static func browserReadLines(pageTitle: String?, address: String) -> [String] {
+        let readLine: String
+        if let host = WebAddressHost.unambiguousHost(of: address) {
+            readLine = "Read a page on \(host)"
+        } else {
+            readLine = "Read a page (check the full address below)"
         }
-        return "Read \(pageNamed) on \(host)"
+        return [readLine] + (pageTitle.map { ["Title: \($0)"] } ?? []) + [address]
     }
-
-    // Opening and closing quotation punctuation of every script (general categories Pi and
-    // Pf), plus the double quotation marks Unicode files under other categories.
-    static func isQuotationMarkLookalike(_ unicodeScalar: Unicode.Scalar) -> Bool {
-        let generalCategory = unicodeScalar.properties.generalCategory
-        return generalCategory == .initialPunctuation
-            || generalCategory == .finalPunctuation
-            || otherQuotationMarkScalars.contains(unicodeScalar)
-    }
-
-    // Double quotation marks outside Pi and Pf: the ASCII and fullwidth quotation marks
-    // (Po), the ornament quotes (So), the low double reversed comma (Po), the double
-    // acute accent (Sk) and the CJK double prime quotes (Ps, Pe).
-    static let otherQuotationMarkScalars: Set<Unicode.Scalar> = [
-        "\u{0022}", "\u{FF02}", "\u{275D}", "\u{275E}", "\u{2E42}", "\u{02DD}",
-        "\u{301D}", "\u{301E}", "\u{301F}", "\u{201E}", "\u{2033}",
-    ]
 
     private static func hostLine(for address: String) -> String {
         guard let host = WebAddressHost.unambiguousHost(of: address) else {

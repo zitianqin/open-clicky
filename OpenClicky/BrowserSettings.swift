@@ -54,6 +54,9 @@ final class BrowserSettings: ObservableObject {
 
     private let hostManifestInstallation: BrowserHostManifestInstallation?
     private let extensionCopy: BrowserExtensionCopy
+    /// Each Set up or Remove of a browser is numbered, so only the latest may
+    /// write its failure.
+    private var latestSetupAttemptNumberByBrowser: [BrowserFamily: Int] = [:]
     /// Each read of the disk is numbered so a newer one wins over an older
     /// one finishing late.
     private var latestRefreshNumber = 0
@@ -183,6 +186,8 @@ final class BrowserSettings: ObservableObject {
     private func changeManifest(of browserFamily: BrowserFamily, _ change: @escaping @Sendable (BrowserHostManifestInstallation) throws(NoFollowFolderFilesError) -> Void) {
         guard let hostManifestInstallation else { return }
         setupFailureDescriptionsByBrowser[browserFamily] = nil
+        let attemptNumber = (latestSetupAttemptNumberByBrowser[browserFamily] ?? 0) + 1
+        latestSetupAttemptNumberByBrowser[browserFamily] = attemptNumber
         Task {
             let failure = await Task.detached(priority: .userInitiated) { () -> NoFollowFolderFilesError? in
                 do throws(NoFollowFolderFilesError) {
@@ -194,7 +199,11 @@ final class BrowserSettings: ObservableObject {
             }.value
             if let failure {
                 Self.logger.error("Changing OpenClicky's manifest for \(browserFamily.displayName, privacy: .public) failed: \(failure.description, privacy: .public)")
-                setupFailureDescriptionsByBrowser[browserFamily] = failure.description
+                // Only the latest attempt for the browser may show its failure: an
+                // earlier, slower one finishing now is out of date.
+                if latestSetupAttemptNumberByBrowser[browserFamily] == attemptNumber {
+                    setupFailureDescriptionsByBrowser[browserFamily] = failure.description
+                }
             }
             refresh()
         }

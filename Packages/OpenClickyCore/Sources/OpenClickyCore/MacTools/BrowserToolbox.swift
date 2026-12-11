@@ -35,7 +35,7 @@ actor BrowserBrokerConnection: BrowserToolCalling {
 // after each call, with the blocked sites as they were then.
 //
 // A read must name a tab this turn's listing gave, with its url and title exactly as given:
-// the approval card quotes that title, so it is the page's own, not one the job made up.
+// the approval card shows that title, so it is the page's own, not one the job made up.
 actor BrowserToolbox {
     private struct ListedTab: Hashable {
         let tab: BrowserTabReference

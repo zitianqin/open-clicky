@@ -16,8 +16,8 @@ enum BrowserToolRequest: Hashable, Sendable {
 
 // A checked call as the job made it: the request, and for a read the tab's title as the
 // listing gave it. The title stays in the helper, which holds the read to a tab it listed
-// in this turn with exactly that title, address, browser and tab, so the approval card's
-// "Read “<title>” on <host>" is the page's own title (plan Revision 1 item 10).
+// in this turn with exactly that title, address, browser and tab, so the title the approval
+// card shows is the page's own (plan Revision 1 item 10).
 struct BrowserToolCall: Hashable, Sendable {
     let request: BrowserToolRequest
     let listedTitle: String?

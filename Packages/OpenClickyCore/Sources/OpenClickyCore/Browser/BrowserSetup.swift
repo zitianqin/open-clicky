@@ -151,7 +151,7 @@ public struct BrowserExtensionCopy: Sendable {
     }
 
     // The bundled extension's files, by name: the regular files directly in the folder
-    // (the shipped extension is flat; the build stops on anything else).
+    // (the build copies only the allow list's files, all flat).
     func bundledFiles() throws(BrowserExtensionCopyError) -> [String: Data] {
         guard let bundledFolderURL,
               let bundledFolder = try? NoFollowOpenFolder.open([], in: bundledFolderURL) else {

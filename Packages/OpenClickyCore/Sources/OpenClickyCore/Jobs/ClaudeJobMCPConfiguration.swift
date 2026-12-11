@@ -324,8 +324,7 @@ enum ClaudeJobMCPLogCleanup {
         }
     }
 
-    // The folder's entries but `.` and `..`, read through a duplicate of the descriptor
-    // (closing the listing closes the descriptor it was given).
+    // The folder's entry names, from `FolderEntryListing`.
     private static func entryNames(inFolder folderDescriptor: Int32, path: String) throws(ClaudeJobMCPLogCleanupError) -> [String] {
         do throws(FolderEntryListingError) {
             return try FolderEntryListing.entries(inFolder: folderDescriptor).map(\.name)
