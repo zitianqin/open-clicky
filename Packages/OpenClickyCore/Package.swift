@@ -14,7 +14,10 @@ let package = Package(
         .macOS("14.2")
     ],
     products: [
-        .library(name: "OpenClickyCore", targets: ["OpenClickyCore"])
+        .library(name: "OpenClickyCore", targets: ["OpenClickyCore"]),
+        // What OpenClicky and its updater app say to each other; the updater
+        // links only this.
+        .library(name: "OpenClickyUpdaterMessages", targets: ["OpenClickyUpdaterMessages"]),
     ],
     targets: [
         .target(
@@ -22,6 +25,15 @@ let package = Package(
             // The bundled skills and their licence notices, copied as they are (folder
             // structure kept) into the package's resource bundle, which the app embeds.
             resources: [.copy("Resources/BundledSkills")],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .target(
+            name: "OpenClickyUpdaterMessages",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .testTarget(
+            name: "OpenClickyUpdaterMessagesTests",
+            dependencies: ["OpenClickyUpdaterMessages"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(

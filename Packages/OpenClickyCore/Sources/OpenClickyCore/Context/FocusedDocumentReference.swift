@@ -44,8 +44,8 @@ public struct FocusedDocumentReference: Hashable, Sendable {
         case tooLarge = "it is too large"
         // On a network volume or other non-local file system; reading could wait on it.
         case notLocal = "it isn't on this Mac's own disks"
-        // A cloud placeholder: reading it would download it, and OpenClicky makes no
-        // network requests of its own.
+        // A cloud placeholder: reading it would download it, and OpenClicky never
+        // downloads the user's files.
         case notDownloaded = "it isn't downloaded"
         case missing = "it couldn't be found"
         case notPermitted = "OpenClicky isn't allowed to read its folder"

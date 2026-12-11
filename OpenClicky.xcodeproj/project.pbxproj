@@ -9,6 +9,10 @@
 /* Begin PBXBuildFile section */
 		28F22D012F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D032F56440300A0FC59 /* OpenClickyCore */; };
 		28F22D152F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D162F56440300A0FC59 /* OpenClickyCore */; };
+		28F22D1E2F56440300A0FC59 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D402F56440300A0FC59 /* Sparkle */; };
+		28F22D502F56440300A0FC59 /* OpenClickyUpdaterMessages in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D512F56440300A0FC59 /* OpenClickyUpdaterMessages */; };
+		28F22D522F56440300A0FC59 /* OpenClickyUpdaterMessages in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D532F56440300A0FC59 /* OpenClickyUpdaterMessages */; };
+		28F22D4E2F56440300A0FC59 /* OpenClicky Updater.app in Embed updater */ = {isa = PBXBuildFile; fileRef = 28F22D422F56440300A0FC59 /* OpenClicky Updater.app */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		28F22D1D2F56440300A0FC59 /* openclicky-mac-tools in Embed Mac apps helper */ = {isa = PBXBuildFile; fileRef = 28F22D102F56440300A0FC59 /* openclicky-mac-tools */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		28F22D252F56440300A0FC59 /* OpenClickyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28F22D262F56440300A0FC59 /* OpenClickyCore */; };
 		28F22D2D2F56440300A0FC59 /* openclicky-browser-bridge in Embed browser bridge */ = {isa = PBXBuildFile; fileRef = 28F22D202F56440300A0FC59 /* openclicky-browser-bridge */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
@@ -36,6 +40,13 @@
 			remoteGlobalIDString = 28F22D222F56440300A0FC59;
 			remoteInfo = "openclicky-browser-bridge";
 		};
+		28F22D4B2F56440300A0FC59 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 28F22CB72F56440300A0FC59 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 28F22D472F56440300A0FC59;
+			remoteInfo = OpenClickyUpdater;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -61,6 +72,17 @@
 			name = "Embed browser bridge";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		28F22D4D2F56440300A0FC59 /* Embed updater */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
+			files = (
+				28F22D4E2F56440300A0FC59 /* OpenClicky Updater.app in Embed updater */,
+			);
+			name = "Embed updater";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -68,6 +90,7 @@
 		28F22CCC2F56440300A0FC59 /* OpenClickyTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OpenClickyTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		28F22D102F56440300A0FC59 /* openclicky-mac-tools */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "openclicky-mac-tools"; sourceTree = BUILT_PRODUCTS_DIR; };
 		28F22D202F56440300A0FC59 /* openclicky-browser-bridge */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "openclicky-browser-bridge"; sourceTree = BUILT_PRODUCTS_DIR; };
+		28F22D422F56440300A0FC59 /* OpenClicky Updater.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "OpenClicky Updater.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -91,6 +114,11 @@
 			path = OpenClickyBrowserBridge;
 			sourceTree = "<group>";
 		};
+		28F22D432F56440300A0FC59 /* OpenClickyUpdater */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = OpenClickyUpdater;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -99,6 +127,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				28F22D012F56440300A0FC59 /* OpenClickyCore in Frameworks */,
+				28F22D522F56440300A0FC59 /* OpenClickyUpdaterMessages in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -125,6 +154,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		28F22D442F56440300A0FC59 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				28F22D1E2F56440300A0FC59 /* Sparkle in Frameworks */,
+				28F22D502F56440300A0FC59 /* OpenClickyUpdaterMessages in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -135,6 +173,7 @@
 				28F22CCF2F56440300A0FC59 /* OpenClickyTests */,
 				28F22D112F56440300A0FC59 /* OpenClickyMacTools */,
 				28F22D212F56440300A0FC59 /* OpenClickyBrowserBridge */,
+				28F22D432F56440300A0FC59 /* OpenClickyUpdater */,
 				28F22CC02F56440300A0FC59 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -146,6 +185,7 @@
 				28F22CCC2F56440300A0FC59 /* OpenClickyTests.xctest */,
 				28F22D102F56440300A0FC59 /* openclicky-mac-tools */,
 				28F22D202F56440300A0FC59 /* openclicky-browser-bridge */,
+				28F22D422F56440300A0FC59 /* OpenClicky Updater.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -163,12 +203,14 @@
 				28F22D3A2F56440300A0FC59 /* Copy browser extension */,
 				28F22D1C2F56440300A0FC59 /* Embed Mac apps helper */,
 				28F22D2C2F56440300A0FC59 /* Embed browser bridge */,
+				28F22D4D2F56440300A0FC59 /* Embed updater */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				28F22D1B2F56440300A0FC59 /* PBXTargetDependency */,
 				28F22D2B2F56440300A0FC59 /* PBXTargetDependency */,
+				28F22D4C2F56440300A0FC59 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				28F22CC12F56440300A0FC59 /* OpenClicky */,
@@ -176,6 +218,7 @@
 			name = OpenClicky;
 			packageProductDependencies = (
 				28F22D032F56440300A0FC59 /* OpenClickyCore */,
+				28F22D532F56440300A0FC59 /* OpenClickyUpdaterMessages */,
 			);
 			productName = OpenClicky;
 			productReference = 28F22CBF2F56440300A0FC59 /* OpenClicky.app */;
@@ -248,6 +291,30 @@
 			productReference = 28F22D202F56440300A0FC59 /* openclicky-browser-bridge */;
 			productType = "com.apple.product-type.tool";
 		};
+		28F22D472F56440300A0FC59 /* OpenClickyUpdater */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 28F22D482F56440300A0FC59 /* Build configuration list for PBXNativeTarget OpenClickyUpdater */;
+			buildPhases = (
+				28F22D452F56440300A0FC59 /* Sources */,
+				28F22D442F56440300A0FC59 /* Frameworks */,
+				28F22D462F56440300A0FC59 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				28F22D432F56440300A0FC59 /* OpenClickyUpdater */,
+			);
+			name = OpenClickyUpdater;
+			packageProductDependencies = (
+				28F22D402F56440300A0FC59 /* Sparkle */,
+				28F22D512F56440300A0FC59 /* OpenClickyUpdaterMessages */,
+			);
+			productName = OpenClickyUpdater;
+			productReference = 28F22D422F56440300A0FC59 /* OpenClicky Updater.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -271,6 +338,9 @@
 					28F22D222F56440300A0FC59 = {
 						CreatedOnToolsVersion = 26.2;
 					};
+					28F22D472F56440300A0FC59 = {
+						CreatedOnToolsVersion = 26.2;
+					};
 				};
 			};
 			buildConfigurationList = 28F22CBA2F56440300A0FC59 /* Build configuration list for PBXProject OpenClicky */;
@@ -284,6 +354,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				28F22D022F56440300A0FC59 /* XCLocalSwiftPackageReference "Packages/OpenClickyCore" */,
+				28F22D1F2F56440300A0FC59 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 28F22CC02F56440300A0FC59 /* Products */;
@@ -294,6 +365,7 @@
 				28F22CCB2F56440300A0FC59 /* OpenClickyTests */,
 				28F22D122F56440300A0FC59 /* openclicky-mac-tools */,
 				28F22D222F56440300A0FC59 /* openclicky-browser-bridge */,
+				28F22D472F56440300A0FC59 /* OpenClickyUpdater */,
 			);
 		};
 /* End PBXProject section */
@@ -307,6 +379,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		28F22CCA2F56440300A0FC59 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		28F22D462F56440300A0FC59 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -368,6 +447,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		28F22D452F56440300A0FC59 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -385,6 +471,11 @@
 			isa = PBXTargetDependency;
 			target = 28F22D222F56440300A0FC59 /* openclicky-browser-bridge */;
 			targetProxy = 28F22D2A2F56440300A0FC59 /* PBXContainerItemProxy */;
+		};
+		28F22D4C2F56440300A0FC59 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 28F22D472F56440300A0FC59 /* OpenClickyUpdater */;
+			targetProxy = 28F22D4B2F56440300A0FC59 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -569,6 +660,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 0.8.0;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "OPENCLICKY_SELF_UPDATE $(inherited)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.openclicky.OpenClicky;
 				PRODUCT_NAME = OpenClicky;
 				REGISTER_APP_GROUPS = YES;
@@ -677,6 +769,64 @@
 			};
 			name = Release;
 		};
+		28F22D492F56440300A0FC59 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = OpenClickyUpdater/OpenClickyUpdater.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "OpenClicky Updater";
+				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.8.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.openclicky.OpenClicky.Updater;
+				PRODUCT_NAME = "OpenClicky Updater";
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		28F22D4A2F56440300A0FC59 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = OpenClickyUpdater/OpenClickyUpdater.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "OpenClicky Updater";
+				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.8.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.openclicky.OpenClicky.Updater;
+				PRODUCT_NAME = "OpenClicky Updater";
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -725,6 +875,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		28F22D482F56440300A0FC59 /* Build configuration list for PBXNativeTarget OpenClickyUpdater */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				28F22D492F56440300A0FC59 /* Debug */,
+				28F22D4A2F56440300A0FC59 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -733,6 +892,17 @@
 			relativePath = Packages/OpenClickyCore;
 		};
 /* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		28F22D1F2F56440300A0FC59 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.10.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		28F22D032F56440300A0FC59 /* OpenClickyCore */ = {
@@ -746,6 +916,19 @@
 		28F22D262F56440300A0FC59 /* OpenClickyCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = OpenClickyCore;
+		};
+		28F22D402F56440300A0FC59 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 28F22D1F2F56440300A0FC59 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
+		28F22D512F56440300A0FC59 /* OpenClickyUpdaterMessages */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenClickyUpdaterMessages;
+		};
+		28F22D532F56440300A0FC59 /* OpenClickyUpdaterMessages */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpenClickyUpdaterMessages;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

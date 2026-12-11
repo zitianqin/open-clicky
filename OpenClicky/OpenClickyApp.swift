@@ -49,11 +49,14 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     /// Made with the delegate, not on first use: it opens Settings on a
     /// routine the chat creates, even if Settings was never opened before.
     private let settingsWindowController: SettingsWindowController
+    /// Starts the updater app, which runs Sparkle's daily check, as the app
+    /// launches.
+    private let appUpdater = AppUpdater()
 
     override init() {
         let companionManager = CompanionManager()
         self.companionManager = companionManager
-        settingsWindowController = SettingsWindowController(companionManager: companionManager)
+        settingsWindowController = SettingsWindowController(companionManager: companionManager, appUpdater: appUpdater)
         super.init()
     }
 
@@ -65,6 +68,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
 
         menuBarPanelManager = MenuBarPanelManager(
             companionManager: companionManager,
+            appUpdater: appUpdater,
             openSettingsWindow: { [weak self] in
                 self?.showSettingsWindow()
             }
