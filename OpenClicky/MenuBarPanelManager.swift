@@ -36,20 +36,17 @@ final class MenuBarPanelManager: NSObject {
     /// Opens the settings window (owned by the app delegate, which also
     /// opens it for cmd+,). Opening it also dismisses this panel.
     private let openSettingsWindow: () -> Void
-    private let scheduledUpdateReminder: ScheduledUpdateReminder
-    private let checkForUpdates: () -> Void
+    private let appUpdater: AppUpdater
     private let panelWidth: CGFloat = 320
     private let panelHeight: CGFloat = 380
 
     init(
         companionManager: CompanionManager,
-        scheduledUpdateReminder: ScheduledUpdateReminder,
-        checkForUpdates: @escaping () -> Void,
+        appUpdater: AppUpdater,
         openSettingsWindow: @escaping () -> Void
     ) {
         self.companionManager = companionManager
-        self.scheduledUpdateReminder = scheduledUpdateReminder
-        self.checkForUpdates = checkForUpdates
+        self.appUpdater = appUpdater
         self.openSettingsWindow = openSettingsWindow
         super.init()
         createStatusItem()
@@ -172,13 +169,13 @@ final class MenuBarPanelManager: NSObject {
     }
 
     private func createPanel() {
-        let checkForUpdates = checkForUpdates
+        let appUpdater = appUpdater
         let companionPanelView = CompanionPanelView(
             companionManager: companionManager,
-            scheduledUpdateReminder: scheduledUpdateReminder,
+            appUpdater: appUpdater,
             showWaitingUpdate: { [weak self] in
                 self?.hidePanel()
-                checkForUpdates()
+                appUpdater.checkForUpdates()
             },
             openSettingsWindow: openSettingsWindow
         )

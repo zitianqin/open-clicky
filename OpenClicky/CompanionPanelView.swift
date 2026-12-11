@@ -15,7 +15,7 @@ import SwiftUI
 
 struct CompanionPanelView: View {
     @ObservedObject var companionManager: CompanionManager
-    @ObservedObject var scheduledUpdateReminder: ScheduledUpdateReminder
+    @ObservedObject var appUpdater: AppUpdater
     /// Hides the panel and brings the waiting update's alert to the front.
     let showWaitingUpdate: () -> Void
     /// Hides the panel and opens the settings window.
@@ -62,13 +62,13 @@ struct CompanionPanelView: View {
                     .padding(.horizontal, 16)
             }
 
-            if let waitingUpdateVersion = scheduledUpdateReminder.waitingUpdateVersion {
+            if let waitingUpdateVersion = appUpdater.waitingUpdateVersion {
                 Spacer()
                     .frame(height: 12)
 
-                // Sparkle shows an update found on its daily check behind the
-                // user's windows (OpenClicky is rarely the active app), so the
-                // panel offers it here until the user has seen it.
+                // Sparkle, in the background updater app, shows an update found
+                // on its daily check behind the user's windows, so the panel
+                // offers it here until the user has seen it.
                 PanelLinkButton(title: "OpenClicky \(waitingUpdateVersion) is available", color: DS.Colors.blue400) {
                     showWaitingUpdate()
                 }

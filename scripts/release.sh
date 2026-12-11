@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds, signs, packages and publishes an OpenClicky release from this Mac.
 #
-#   scripts/release.sh <version> [--dry-run]
+#   scripts/release.sh <version> [--dry-run] [--ad-hoc]
 #
 # See usage below and scripts/README.md.
 set -euo pipefail
@@ -19,8 +19,12 @@ MAC_TOOLS_HELPER_ENTITLEMENTS="OpenClickyMacTools/openclicky-mac-tools.entitleme
 BROWSER_BRIDGE_NAME="openclicky-browser-bridge"
 # Sparkle's settings (feed, update-signing public key) are in the app's Info.plist.
 APP_INFO_PLIST="OpenClicky/Info.plist"
-# The app's own entitlement that lets an ad-hoc build load Sparkle.framework
-# (see the archive step).
+# The app that runs Sparkle for OpenClicky, with Sparkle.framework inside it.
+UPDATER_PATH_IN_APP="Contents/Helpers/OpenClicky Updater.app"
+# The updater's entitlements. Without a Developer ID it is also signed with
+# DISABLE_LIBRARY_VALIDATION_ENTITLEMENT, which nothing else may carry (see the
+# signing mode).
+UPDATER_ENTITLEMENTS="OpenClickyUpdater/OpenClickyUpdater.entitlements"
 DISABLE_LIBRARY_VALIDATION_ENTITLEMENT="com.apple.security.cs.disable-library-validation"
 
 # The 1-minute load average must stay below this fraction of the core count
@@ -31,21 +35,27 @@ die() { echo "error: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
 usage() {
   cat <<'USAGE'
-usage: scripts/release.sh <version> [--dry-run]
+usage: scripts/release.sh <version> [--dry-run] [--ad-hoc]
 
   <version>   plain semver, for example 0.2.0
   --dry-run   build the zip, appcast and release notes, but commit, tag and publish
               nothing. Allowed off main (with a warning); a real release must run on main.
+  --ad-hoc    sign ad hoc. Without it, the script stops unless a signing certificate
+              or a Developer ID is set, because everyone who updates to an ad-hoc
+              build loses OpenClicky's permissions.
 
-Needs the update-signing key in the login Keychain (see scripts/README.md).
+Needs the update-signing key in the login Keychain, and OPENCLICKY_SIGNING_IDENTITY
+or the Developer ID variables (see scripts/README.md).
 USAGE
 }
 
 version=""
 dry_run=false
+ad_hoc_requested=false
 for argument in "$@"; do
   case "$argument" in
     --dry-run) dry_run=true ;;
+    --ad-hoc) ad_hoc_requested=true ;;
     -h|--help) usage; exit 0 ;;
     -*) die "unknown option $argument" ;;
     *) [[ -z "$version" ]] || die "only one version allowed"; version="$argument" ;;
@@ -167,24 +177,26 @@ echo "Update-signing key: $keychain_public_key"
 #                 release has the same designated requirement (identifier and
 #                 the certificate's leaf hash), so macOS keeps the permissions
 #                 across updates.
-#   ad-hoc:       neither; every build is a new identity to macOS, so each
-#                 update loses the permissions.
+#   ad-hoc:       only with --ad-hoc; every build is a new identity to macOS, so
+#                 each update loses the permissions.
 developer_id_identity="${OPENCLICKY_DEVELOPER_ID_IDENTITY:-}"
 notary_profile="${OPENCLICKY_NOTARY_PROFILE:-}"
 certificate_signing_identity="${OPENCLICKY_SIGNING_IDENTITY:-}"
-# The archive is signed ad hoc for every mode but Developer ID, then re-signed
+# Without a Developer ID the archive is signed ad hoc, then re-signed
 # inside-out below. Base entitlements (get-task-allow) are left out of a release.
-# Library validation only loads frameworks signed by the app's own team, and an
-# ad-hoc or self-made certificate has no team, so the hardened runtime would
-# refuse Sparkle.framework at launch (measured for both: dyld "mapping process
-# and mapped file (non-platform) have different Team IDs"). Those builds turn
-# library validation off; a Developer ID build keeps it, since its app and
-# framework share a team.
-ad_hoc_archive_signing_settings=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
-  RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION=YES)
+# Library validation only loads frameworks signed by the loading app's own team,
+# and neither an ad-hoc signature nor a self-made certificate has one, so the
+# hardened runtime would refuse Sparkle.framework (measured for both: dyld
+# "mapping process and mapped file (non-platform) have different Team IDs").
+# So the updater, the one process that loads Sparkle, is signed with library
+# validation off in those builds (in sign_app_inside_out). OpenClicky itself never does: it loads no framework, and
+# a process with library validation off can be made to load a swapped-in one,
+# which must not happen in the process holding Screen Recording and
+# Accessibility. A Developer ID build keeps library validation everywhere.
+archive_signing_settings_without_developer_id=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO)
 if [[ -n "$developer_id_identity" && -n "$notary_profile" ]]; then
-  [[ -z "$certificate_signing_identity" ]] \
-    || die "set OPENCLICKY_SIGNING_IDENTITY or the Developer ID variables, not both"
+  [[ -z "$certificate_signing_identity" ]] && ! $ad_hoc_requested \
+    || die "set one of the Developer ID variables, OPENCLICKY_SIGNING_IDENTITY or --ad-hoc"
   signing_mode="developer-id"
   # "Developer ID Application: Name (TEAMID)" carries its team ID in parentheses.
   team_id=$(sed -n 's/.*(\([A-Z0-9]*\))$/\1/p' <<<"$developer_id_identity")
@@ -193,6 +205,7 @@ if [[ -n "$developer_id_identity" && -n "$notary_profile" ]]; then
 elif [[ -n "$developer_id_identity" || -n "$notary_profile" ]]; then
   die "set both OPENCLICKY_DEVELOPER_ID_IDENTITY and OPENCLICKY_NOTARY_PROFILE, or neither"
 elif [[ -n "$certificate_signing_identity" ]]; then
+  ! $ad_hoc_requested || die "set OPENCLICKY_SIGNING_IDENTITY or --ad-hoc, not both"
   signing_mode="certificate"
   # The certificate's SHA-1 is the leaf hash every signature's designated
   # requirement must name. find-identity without -v also lists a self-made
@@ -207,13 +220,16 @@ elif [[ -n "$certificate_signing_identity" ]]; then
     || die "more than one certificate matches '$certificate_signing_identity'; set OPENCLICKY_SIGNING_IDENTITY to its SHA-1"
   certificate_leaf_hash=$(tr '[:upper:]' '[:lower:]' <<<"$matching_certificate_hashes")
   # Sign by hash so a second certificate with the same name can't be picked.
-  certificate_signing_identity="$matching_certificate_hashes"
-  signing_settings=("${ad_hoc_archive_signing_settings[@]}")
+  codesign_identity="$matching_certificate_hashes"
+  signing_settings=("${archive_signing_settings_without_developer_id[@]}")
   echo "Signing certificate: $certificate_leaf_hash"
-else
+elif $ad_hoc_requested; then
   signing_mode="ad-hoc"
-  signing_settings=("${ad_hoc_archive_signing_settings[@]}")
-  echo "warning: no signing certificate set; signing ad hoc, so everyone who updates to this release loses OpenClicky's permissions (see scripts/README.md)"
+  codesign_identity="-"
+  signing_settings=("${archive_signing_settings_without_developer_id[@]}")
+  echo "warning: signing ad hoc; everyone who updates to this release loses OpenClicky's permissions"
+else
+  die "no signing identity. Set OPENCLICKY_SIGNING_IDENTITY to your signing certificate (scripts/README.md, \"Signing certificate\"), or the Developer ID variables. --ad-hoc signs ad hoc, which makes everyone who updates lose OpenClicky's permissions"
 fi
 
 step "Setting version $version (build $build_number)"
@@ -257,8 +273,8 @@ xcodebuild archive -quiet \
 
 # Fails unless the code at the path verifies and is signed with the hardened
 # runtime; with a Developer ID, by the release's team (library validation only
-# loads Sparkle.framework when its team is the app's); with a certificate, with
-# a designated requirement naming that certificate's leaf.
+# loads Sparkle.framework when its team is the updater's); with a certificate,
+# with a designated requirement naming that certificate's leaf.
 verify_nested_signature() {
   local signed_code_path="$1" description="$2"
   codesign --verify --strict --verbose=2 "$signed_code_path"
@@ -283,18 +299,19 @@ verify_nested_signature() {
 
 # Signs the app inside-out, as Sparkle's documentation lays out
 # (sparkle-project.org/documentation/sandboxing, "Code Signing"; never --deep):
-# Sparkle's XPC services, Autoupdate and Updater.app, then Sparkle.framework,
-# then each embedded executable (the Mac apps helper with its own entitlements,
-# the browser bridge with none), then the app over all of it, keeping the app's
-# identifier, entitlements and runtime flags (and, for Developer ID, its
-# requirements; an ad-hoc archive's would pin this build's hash, so a
-# certificate signature writes its own). Everything gets the hardened runtime.
-# Xcode already signed it all while archiving or exporting; this makes the
-# nested signatures explicit (a helper signed without its entitlements would
-# make its Calendars or Contacts writes fail silently, spike R5; the broker
-# accepts a bridge or helper only by the code directory hash of the copy in the
-# app) and reseals the app around them, as notarization
-# requires.
+# in the updater, Sparkle's XPC services, Autoupdate and Updater.app, then
+# Sparkle.framework, then the updater with its entitlements file (plus library
+# validation off without a Developer ID); then each embedded executable (the Mac
+# apps helper with its own entitlements, the browser bridge with none); then the
+# app over all of it, keeping its entitlements. The updater and the app keep
+# their identifier and runtime flags (and, for Developer ID, their requirements; an
+# ad-hoc archive's would pin this build's hash, so a certificate signature
+# writes its own). Everything gets the hardened runtime. Xcode already signed it
+# all while archiving or exporting; this makes the nested signatures explicit (a
+# helper signed without its entitlements would make its Calendars or Contacts
+# writes fail silently, spike R5; the broker accepts a bridge or helper only by
+# the code directory hash of the copy in the app) and reseals the app around
+# them, as notarization requires.
 sign_app_inside_out() {
   local signed_app_path="$1" signing_identity="$2" timestamp_option="$3"
   local app_metadata_to_keep="identifier,entitlements,flags,runtime"
@@ -303,7 +320,9 @@ sign_app_inside_out() {
   fi
   local sign_options=(--force --sign "$signing_identity" "$timestamp_option" --options runtime)
 
-  local sparkle_framework_path="$signed_app_path/Contents/Frameworks/Sparkle.framework"
+  local updater_path="$signed_app_path/$UPDATER_PATH_IN_APP"
+  [[ -d "$updater_path" ]] || die "the app has no updater at $updater_path"
+  local sparkle_framework_path="$updater_path/Contents/Frameworks/Sparkle.framework"
   local sparkle_version_path="$sparkle_framework_path/Versions/B"
   [[ -d "$sparkle_version_path" ]] || die "the app has no Sparkle.framework at $sparkle_framework_path"
   local sparkle_helper_paths=(
@@ -322,6 +341,14 @@ sign_app_inside_out() {
   codesign "${sign_options[@]}" "$sparkle_version_path/Autoupdate"
   codesign "${sign_options[@]}" "$sparkle_version_path/Updater.app"
   codesign "${sign_options[@]}" "$sparkle_framework_path"
+  local updater_signing_entitlements="$build_scratch/updater-signing.entitlements"
+  cp "$UPDATER_ENTITLEMENTS" "$updater_signing_entitlements"
+  if [[ "$signing_mode" != "developer-id" ]]; then
+    # PlistBuddy, since plutil reads the dots in the key as a key path.
+    /usr/libexec/PlistBuddy -c "Add :$DISABLE_LIBRARY_VALIDATION_ENTITLEMENT bool true" "$updater_signing_entitlements"
+  fi
+  codesign "${sign_options[@]}" --entitlements "$updater_signing_entitlements" \
+    --preserve-metadata="${app_metadata_to_keep/,entitlements/}" "$updater_path"
 
   local helper_path="$signed_app_path/Contents/MacOS/$MAC_TOOLS_HELPER_NAME"
   local bridge_path="$signed_app_path/Contents/MacOS/$BROWSER_BRIDGE_NAME"
@@ -338,6 +365,7 @@ sign_app_inside_out() {
     verify_nested_signature "$sparkle_helper_path" "Sparkle's ${sparkle_helper_path#"$sparkle_version_path/"}"
   done
   verify_nested_signature "$sparkle_framework_path" "Sparkle.framework"
+  verify_nested_signature "$updater_path" "the updater"
   verify_nested_signature "$signed_app_path" "the app"
   # The helper's expected keys are read from its entitlements file, so the check follows
   # the file; the bridge has none.
@@ -349,15 +377,27 @@ sign_app_inside_out() {
   [[ ${#helper_entitlement_keys[@]} -gt 0 ]] || die "no entitlements read from $MAC_TOOLS_HELPER_ENTITLEMENTS"
   verify_nested_executable "$helper_path" "${helper_entitlement_keys[@]}"
   verify_nested_executable "$bridge_path"
-  # An ad-hoc or certificate-signed app can only load Sparkle without library
-  # validation; a Developer ID app keeps it (see the signing mode).
-  local app_entitlements
+  # Library validation is off only in the updater, and only without a
+  # Developer ID (see the signing mode).
+  local updater_entitlements app_entitlements
+  updater_entitlements=$(codesign -d --entitlements - --xml "$updater_path" 2>/dev/null)
   app_entitlements=$(codesign -d --entitlements - --xml "$signed_app_path" 2>/dev/null)
+  if grep -q "$DISABLE_LIBRARY_VALIDATION_ENTITLEMENT" <<<"$app_entitlements"; then
+    die "the app is signed with $DISABLE_LIBRARY_VALIDATION_ENTITLEMENT; only the updater may be"
+  fi
   if [[ "$signing_mode" != "developer-id" ]]; then
-    grep -q "$DISABLE_LIBRARY_VALIDATION_ENTITLEMENT" <<<"$app_entitlements" \
-      || die "the $signing_mode app isn't signed with $DISABLE_LIBRARY_VALIDATION_ENTITLEMENT, so it couldn't load Sparkle"
-  elif grep -q "$DISABLE_LIBRARY_VALIDATION_ENTITLEMENT" <<<"$app_entitlements"; then
-    die "the Developer ID app is signed with $DISABLE_LIBRARY_VALIDATION_ENTITLEMENT; it should keep library validation"
+    grep -q "$DISABLE_LIBRARY_VALIDATION_ENTITLEMENT" <<<"$updater_entitlements" \
+      || die "the $signing_mode updater isn't signed with $DISABLE_LIBRARY_VALIDATION_ENTITLEMENT, so it couldn't load Sparkle"
+  elif grep -q "$DISABLE_LIBRARY_VALIDATION_ENTITLEMENT" <<<"$updater_entitlements"; then
+    die "the Developer ID updater is signed with $DISABLE_LIBRARY_VALIDATION_ENTITLEMENT; it should keep library validation"
+  fi
+  # With library validation on, OpenClicky could only load a framework of its
+  # own team, so it must load nothing but the system's.
+  local app_executable_libraries
+  # otool heads each architecture's list with a line ending in ":".
+  app_executable_libraries=$(otool -L "$signed_app_path/Contents/MacOS/$APP_NAME" | awk '!/:$/ {print $1}')
+  if grep -v -e '^/System/Library/' -e '^/usr/lib/' <<<"$app_executable_libraries"; then
+    die "the app loads a library that isn't the system's (listed above)"
   fi
 }
 
@@ -407,7 +447,7 @@ if [[ "$signing_mode" == "developer-id" ]]; then
     -exportOptionsPlist "$export_options" -exportPath "$build_scratch/export"
   app_path="$build_scratch/export/$APP_NAME.app"
 
-  step "Signing Sparkle, the Mac apps helper and the browser bridge, then the app"
+  step "Signing Sparkle, the updater, the Mac apps helper and the browser bridge, then the app"
   sign_app_inside_out "$app_path" "$developer_id_identity" --timestamp
 
   step "Notarizing"
@@ -424,16 +464,12 @@ if [[ "$signing_mode" == "developer-id" ]]; then
     || die "notarization finished with status '$notary_status'; see: xcrun notarytool log $notary_submission_id --keychain-profile $notary_profile"
   xcrun stapler staple "$app_path"
   spctl --assess --type execute --verbose=2 "$app_path"
-elif [[ "$signing_mode" == "certificate" ]]; then
+else
   app_path="$archive_path/Products/Applications/$APP_NAME.app"
   # No secure timestamp: Apple's timestamp service only serves its own
   # certificates. Not notarized either, for the same reason.
-  step "Signing Sparkle, the Mac apps helper and the browser bridge, then the app (certificate $certificate_leaf_hash)"
-  sign_app_inside_out "$app_path" "$certificate_signing_identity" --timestamp=none
-else
-  app_path="$archive_path/Products/Applications/$APP_NAME.app"
-  step "Signing Sparkle, the Mac apps helper and the browser bridge, then the app (ad hoc)"
-  sign_app_inside_out "$app_path" - --timestamp=none
+  step "Signing Sparkle, the updater, the Mac apps helper and the browser bridge, then the app ($signing_mode)"
+  sign_app_inside_out "$app_path" "$codesign_identity" --timestamp=none
 fi
 
 [[ -d "$app_path" ]] || die "no app at $app_path"
@@ -449,6 +485,13 @@ minimum_macos_version=$(plutil -extract LSMinimumSystemVersion raw "$app_path/Co
 built_public_key=$(plutil -extract SUPublicEDKey raw "$app_path/Contents/Info.plist" 2>/dev/null || true)
 [[ "$built_public_key" == "$keychain_public_key" ]] \
   || die "the built app's SUPublicEDKey is '$built_public_key', expected $keychain_public_key"
+# Release builds check daily (Debug builds don't), and Sparkle only accepts a
+# signed feed and verifies the zip before unpacking it.
+for sparkle_setting in SUEnableAutomaticChecks SURequireSignedFeed SUVerifyUpdateBeforeExtraction; do
+  sparkle_setting_value=$(plutil -extract "$sparkle_setting" raw "$app_path/Contents/Info.plist" 2>/dev/null || true)
+  [[ "$sparkle_setting_value" == "true" || "$sparkle_setting_value" == "YES" ]] \
+    || die "the built app's $sparkle_setting is '$sparkle_setting_value', expected on"
+done
 
 # --- Package -------------------------------------------------------------------------
 
@@ -472,15 +515,17 @@ fi
 generated_notes=$(gh api "repos/$release_repository/releases/generate-notes" \
   "${generate_notes_arguments[@]}" --jq .body)
 
+not_notarized_note="This build isn't notarized by Apple, so macOS blocks the first launch. On macOS 14, right-click OpenClicky in Applications and choose **Open**. On macOS 15 or later, open it once, then go to System Settings › Privacy & Security and click **Open Anyway**."
+regrant_permissions_note="remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone if asked)"
 if [[ "$signing_mode" == "certificate" ]]; then
-  first_open_note="This build isn't notarized by Apple, so macOS blocks the first launch. On macOS 14, right-click OpenClicky in Applications and choose **Open**. On macOS 15 or later, open it once, then go to System Settings › Privacy & Security and click **Open Anyway**. You only do this once: later updates keep OpenClicky's permissions."
+  first_open_note="$not_notarized_note You only do this once: later updates keep OpenClicky's permissions."
   update_note="
-**Updating** from a build signed ad hoc (or with a different certificate) loses OpenClicky's permissions once: remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone if asked). Updates after that keep them.
+**Updating** from a build signed ad hoc (or with a different certificate) loses OpenClicky's permissions once: $regrant_permissions_note. Updates after that keep them.
 "
 elif [[ "$signing_mode" == "ad-hoc" ]]; then
-  first_open_note="This build isn't notarized by Apple, so macOS blocks the first launch. On macOS 14, right-click OpenClicky in Applications and choose **Open**. On macOS 15 or later, open it once, then go to System Settings › Privacy & Security and click **Open Anyway**."
+  first_open_note="$not_notarized_note"
   update_note="
-**Updating:** an ad-hoc build's identity to macOS is its code hash, so each update, including one OpenClicky installs itself, loses the Screen Recording, Accessibility and Microphone permissions. After updating, remove OpenClicky from Screen Recording and Accessibility in System Settings › Privacy & Security, then add it again (and re-allow the microphone if asked). A Developer ID build avoids this.
+**Updating:** an ad-hoc build's identity to macOS is its code hash, so each update, including one OpenClicky installs itself, loses the Screen Recording, Accessibility and Microphone permissions. After updating, $regrant_permissions_note.
 "
 else
   first_open_note="The app is signed with a Developer ID and notarized by Apple."
@@ -532,6 +577,11 @@ zip_ed_signature=$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$appcast
 [[ -n "$zip_ed_signature" ]] || die "the appcast has no EdDSA signature for the zip"
 "$sparkle_tools_dir/sign_update" --verify "$zip_path" "$zip_ed_signature" \
   || die "the appcast's EdDSA signature doesn't verify against $zip_name"
+# The app requires a signed feed (SURequireSignedFeed). Given just an appcast,
+# sign_update checks the signature generate_appcast embedded in it, and that it
+# covers everything before it.
+"$sparkle_tools_dir/sign_update" --verify "$appcast_path" \
+  || die "the appcast's own EdDSA signature doesn't verify"
 
 # --- Publish -------------------------------------------------------------------------
 

@@ -223,14 +223,13 @@ struct SettingsView: View {
     }
 
     /// The installed version, with the way to check for a newer one now.
-    /// The button is off while Sparkle is already checking or updating.
     private var checkForUpdatesRow: some View {
         let installedVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
         return SettingsRow(
             systemImageName: "info.circle",
             title: "Version \(installedVersion)"
         ) {
-            SettingsSecondaryButton(title: "Check for Updates…", isEnabled: appUpdater.canCheckForUpdates) {
+            SettingsSecondaryButton(title: "Check for Updates…", isEnabled: true) {
                 appUpdater.checkForUpdates()
             }
         }
