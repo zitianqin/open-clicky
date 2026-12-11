@@ -109,6 +109,14 @@ struct BrowserBrokerTests {
         bridgeChannel.close()
     }
 
+    @Test func aConnectionThatReachesTheBrokerAfterShutDownIsClosed() async throws {
+        let broker = makeBroker()
+        await broker.shutDown()
+        let bridgeChannel = try connectBridge(to: broker)
+        for await _ in bridgeChannel.messages {}
+        #expect(await broker.isBridgeConnected(1) == false)
+    }
+
     @Test func aBridgeWithAnotherSignatureIsRefused() async throws {
         let broker = makeBroker()
         let bridgeChannel = try connectBridge(to: broker, signedAs: Self.otherProgramIdentity)
@@ -362,9 +370,9 @@ struct BrowserBrokerTests {
         relaunchedBrokerChannel.close()
     }
 
-    // After an update the app refuses the old bridge, which has relayed nothing: it ends
-    // and closes the port, so the browser starts the bridge the app now holds.
-    @Test func theBridgeEndsWhenItsAppClosesTheConnectionBeforeAnythingWasRelayed() async throws {
+    // After an update the app closes the old bridge's connection before accepting it: the
+    // bridge ends and closes the port, so the browser starts the bridge the app now holds.
+    @Test func theBridgeEndsWhenItsAppClosesTheConnectionBeforeAcceptingIt() async throws {
         let scratchFolderURL = URL(filePath: "/tmp", directoryHint: .isDirectory).appending(path: "oc-refused-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: scratchFolderURL) }
         try FileManager.default.createDirectory(at: scratchFolderURL, withIntermediateDirectories: true)
