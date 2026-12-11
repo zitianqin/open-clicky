@@ -73,6 +73,16 @@ struct NativeMessagingTests {
         #expect(BrowserExtensionIdentity.origin == "chrome-extension://kfdeclbmfkaeleegmcjnedngclaccfog/")
     }
 
+    // The browser derives the id from `BrowserExtension/manifest.json`'s `key`, so it must be
+    // the key the host manifest's `allowed_origins` is derived from.
+    @Test func theExtensionsManifestCarriesTheCommittedPublicKey() throws {
+        struct ExtensionManifest: Decodable {
+            let key: String
+        }
+        let manifestData = try Data(contentsOf: BrowserExtensionFolder.fileURL("manifest.json"))
+        #expect(try JSONDecoder().decode(ExtensionManifest.self, from: manifestData).key == BrowserExtensionIdentity.publicKeyBase64)
+    }
+
     @Test func theHostManifestIsTheGoldenFile() throws {
         let hostManifest = try #require(NativeMessagingHostManifest.forBridge(atExecutablePath: "/Applications/OpenClicky.app/Contents/MacOS/openclicky-browser-bridge"))
         #expect(String(decoding: try hostManifest.encodedFileContents(), as: UTF8.self) == """

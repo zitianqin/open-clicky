@@ -53,6 +53,9 @@ enum BrowserCommandRefusal: String, CaseIterable, Codable, Hashable, Sendable, C
     case siteBlocked = "site_blocked"
     // The browser refused to run the reading code there.
     case pageUnreadable = "page_unreadable"
+    // The extension read the command's id but not the rest: same version, another shape,
+    // which means the extension and OpenClicky disagree on the protocol without saying so.
+    case commandUnreadable = "command_unreadable"
 
     var description: String {
         switch self {
@@ -62,6 +65,7 @@ enum BrowserCommandRefusal: String, CaseIterable, Codable, Hashable, Sendable, C
         case .grantEnded: return "The browser no longer lets OpenClicky read that tab. Ask the user to open the OpenClicky popup on this tab again."
         case .siteBlocked: return "The user blocked that site in OpenClicky's settings."
         case .pageUnreadable: return "The browser didn't let OpenClicky read that page."
+        case .commandUnreadable: return "OpenClicky's browser extension couldn't read the request. The extension and OpenClicky may be from different releases; ask the user to update both and reload the extension."
         }
     }
 }

@@ -13,6 +13,7 @@ struct BrowserWireProtocolTests {
         let refusals: [String]
         let elementRoles: [String]
         let keys: [String: [String]]
+        let limitCeilings: [String: Int]
     }
 
     // The keys a sample of each type is encoded with, across every case of it.
@@ -49,15 +50,19 @@ struct BrowserWireProtocolTests {
     }
 
     private func wireProtocolFile() throws -> WireProtocolFile {
-        let repositoryRootURL = URL(filePath: #filePath)
-            .deletingLastPathComponent() // Browser
-            .deletingLastPathComponent() // OpenClickyCoreTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // OpenClickyCore
-            .deletingLastPathComponent() // Packages
-            .deletingLastPathComponent()
-        let fileURL = repositoryRootURL.appending(path: "BrowserExtension/wire-protocol.json")
+        let fileURL = BrowserExtensionFolder.fileURL("wire-protocol.json")
         return try JSONDecoder().decode(WireProtocolFile.self, from: Data(contentsOf: fileURL))
+    }
+
+    // The extension clamps every limit to the file's ceiling, so the limits OpenClicky sends
+    // must sit within them, or the extension would quietly read less than asked.
+    @Test func theStandardLimitsSitWithinTheExtensionsCeilings() throws {
+        let limitCeilings = try wireProtocolFile().limitCeilings
+        let standardLimits = try JSONDecoder().decode([String: Int].self, from: JSONEncoder().encode(BrowserReadLimits.standard))
+        #expect(Set(limitCeilings.keys) == Set(standardLimits.keys))
+        for (limitKey, standardLimit) in standardLimits {
+            #expect(standardLimit <= limitCeilings[limitKey] ?? -1, "\(limitKey)")
+        }
     }
 
     @Test func theExtensionsFileNamesWhatTheSwiftTypesDo() throws {
