@@ -63,19 +63,25 @@ final class AnswerSpeechRouter: ObservableObject {
     let microphoneUseMonitor: MicrophoneUseMonitor
     private let localSpeechSynthesizer: LocalSpeechSynthesizer
 
-    /// One sentence of the current answer: the words spoken, and the words
-    /// that may be shown (and given to VoiceOver) while quiet. They differ
-    /// only for a meeting heads-up, whose title is someone else's text the
-    /// user may be sharing on screen during the call.
+    /// One sentence of the current answer: its full words, and the words
+    /// that may be said, shown or given to VoiceOver while another app may
+    /// hear (nil: nothing). They differ only for a meeting heads-up, whose
+    /// title is someone else's text a call's microphone or screen share
+    /// would carry.
     private struct SaidSentence {
-        let spokenText: String
-        let textShownWhileQuiet: String
+        let fullText: String
+        let textWhileAnotherAppMayHear: String?
     }
 
     /// Every sentence said since the last `stopSaying`, spoken or not, so a
     /// call starting mid-answer can show the whole answer so far, each
-    /// sentence as it may be shown.
+    /// sentence as it may be shown during a call.
     private var sentencesOfCurrentAnswer: [SaidSentence] = []
+    /// `MicrophoneUseMonitor.mayAnotherAppHearPublisher`'s latest value:
+    /// another app uses the microphone or the monitor can't tell. Decides
+    /// which words of a sentence are used; `isKeepingQuiet` only decides
+    /// whether they're spoken or shown.
+    private var mayAnotherAppHear = false
     /// True once the current answer went silent; see the class comment.
     private var isCurrentAnswerSilent = false
     /// True while the current "answer" is job announcements
@@ -106,13 +112,21 @@ final class AnswerSpeechRouter: ObservableObject {
         self.microphoneUseMonitor = microphoneUseMonitor
         // The publishers emit before their properties change, so the values
         // they emit are used rather than read back.
+        // One sink for both, so a call starting is handled once, whichever
+        // value changes first.
         keepingQuietCancellable = $isQuietDuringCallsEnabled
-            .combineLatest(microphoneUseMonitor.$microphoneUseState, microphoneUseMonitor.$microphoneUserNames, canOverlayShowSilentAnswer)
-            .sink { [weak self] isQuietDuringCallsEnabled, microphoneUseState, microphoneUserNames, canOverlayShowSilentAnswer in
+            .combineLatest(
+                microphoneUseMonitor.$microphoneUseState,
+                microphoneUseMonitor.$microphoneUserNames,
+                canOverlayShowSilentAnswer.combineLatest(microphoneUseMonitor.mayAnotherAppHearPublisher)
+            )
+            .sink { [weak self] isQuietDuringCallsEnabled, microphoneUseState, microphoneUserNames, overlayAndHearing in
+                let (canOverlayShowSilentAnswer, mayAnotherAppHear) = overlayAndHearing
                 self?.updateKeepingQuiet(
                     isKeepingQuiet: isQuietDuringCallsEnabled
                         && microphoneUseState.isAnotherProcessUsingMicrophone
                         && canOverlayShowSilentAnswer,
+                    mayAnotherAppHear: mayAnotherAppHear,
                     microphoneUserNames: microphoneUserNames
                 )
             }
@@ -134,7 +148,7 @@ final class AnswerSpeechRouter: ObservableObject {
         if isCurrentAnswerJobAnnouncements {
             startNewAnswer()
         }
-        sentencesOfCurrentAnswer.append(SaidSentence(spokenText: trimmedSentence, textShownWhileQuiet: trimmedSentence))
+        sentencesOfCurrentAnswer.append(SaidSentence(fullText: trimmedSentence, textWhileAnotherAppMayHear: trimmedSentence))
 
         if isKeepingQuiet {
             isCurrentAnswerSilent = true
@@ -170,14 +184,15 @@ final class AnswerSpeechRouter: ObservableObject {
     /// speak it: both voices would read the same words over each other,
     /// every time. A caption still shows during a call.
     ///
-    /// `lineWithoutDetails` (a meeting heads-up's line with no title or
-    /// location) replaces the line wherever it would be shown or given to
-    /// VoiceOver while quiet: now, and if a call starts while the line is
-    /// still being spoken.
-    func announceJobUpdate(_ announcementLine: String, lineWithoutDetails: String?, voiceOverPriority: NSAccessibilityPriorityLevel) {
+    /// `lineWhileAnotherAppMayHear` (`JobAnnouncement`'s, a meeting
+    /// heads-up's line with no title or location) replaces the line while
+    /// another app may hear, whether it's spoken (and so captioned) or shown,
+    /// and for VoiceOver; nil or empty says and shows nothing then, never the
+    /// full line.
+    func announceJobUpdate(_ announcementLine: String, lineWhileAnotherAppMayHear: String?, voiceOverPriority: NSAccessibilityPriorityLevel) {
         let trimmedAnnouncementLine = announcementLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedAnnouncementLine.isEmpty else { return }
-        let trimmedLineWithoutDetails = lineWithoutDetails?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLineWhileAnotherAppMayHear = lineWhileAnotherAppMayHear?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Joins the announcements before it only while their caption is up
         // and quiet is still in effect, or while their speech is still
         // queued. Once they're over (spoken, the caption clicked away, or
@@ -195,22 +210,21 @@ final class AnswerSpeechRouter: ObservableObject {
             isCurrentAnswerJobAnnouncements = true
         }
         let saidSentence = SaidSentence(
-            spokenText: trimmedAnnouncementLine,
-            textShownWhileQuiet: trimmedLineWithoutDetails.flatMap { $0.isEmpty ? nil : $0 } ?? trimmedAnnouncementLine
+            fullText: trimmedAnnouncementLine,
+            textWhileAnotherAppMayHear: trimmedLineWhileAnotherAppMayHear?.isEmpty == false ? trimmedLineWhileAnotherAppMayHear : nil
         )
         sentencesOfCurrentAnswer.append(saidSentence)
 
         if isKeepingQuiet {
             isCurrentAnswerSilent = true
         }
+        let usableText = mayAnotherAppHear ? saidSentence.textWhileAnotherAppMayHear : saidSentence.fullText
+        guard let usableText else { return }
+        announceToVoiceOver(usableText, priority: voiceOverPriority)
         if isCurrentAnswerSilent {
-            announceToVoiceOver(saidSentence.textShownWhileQuiet, priority: voiceOverPriority)
             showSilentAnswerSoFar()
-        } else {
-            announceToVoiceOver(saidSentence.spokenText, priority: voiceOverPriority)
-            if !NSWorkspace.shared.isVoiceOverEnabled {
-                localSpeechSynthesizer.speak(saidSentence.spokenText)
-            }
+        } else if !NSWorkspace.shared.isVoiceOverEnabled {
+            localSpeechSynthesizer.speak(usableText)
         }
     }
 
@@ -225,14 +239,25 @@ final class AnswerSpeechRouter: ObservableObject {
 
     // MARK: - Quiet
 
-    private func updateKeepingQuiet(isKeepingQuiet newIsKeepingQuiet: Bool, microphoneUserNames: [String]) {
+    private func updateKeepingQuiet(isKeepingQuiet newIsKeepingQuiet: Bool, mayAnotherAppHear newMayAnotherAppHear: Bool, microphoneUserNames: [String]) {
         let newQuietStatusLine = newIsKeepingQuiet
             ? MicrophoneUserDisplayName.quietStatusLine(forMicrophoneUserNames: microphoneUserNames)
             : nil
         if quietStatusLine != newQuietStatusLine {
             quietStatusLine = newQuietStatusLine
         }
-        guard newIsKeepingQuiet != isKeepingQuiet else { return }
+        let didAnotherAppStartHearing = newMayAnotherAppHear && !mayAnotherAppHear
+        mayAnotherAppHear = newMayAnotherAppHear
+        guard newIsKeepingQuiet != isKeepingQuiet else {
+            // Not going quiet (the setting is off, the overlay can't show
+            // the caption, or only the monitor failed), but a meeting's
+            // title may be playing into a call's microphone: that speech
+            // stops. Its card still shows.
+            if didAnotherAppStartHearing && localSpeechSynthesizer.hasQueuedSpeech && isSayingTextAnotherAppMayNotHear {
+                localSpeechSynthesizer.stopSpeaking()
+            }
+            return
+        }
         isKeepingQuiet = newIsKeepingQuiet
         print(newIsKeepingQuiet ? "🤫 Another app is using the microphone: answers are shown, not spoken" : "🔊 No other app is using the microphone: answers are spoken")
 
@@ -248,8 +273,19 @@ final class AnswerSpeechRouter: ObservableObject {
         }
     }
 
+    /// Whether the current answer holds a sentence whose full words mustn't
+    /// reach another app (a meeting heads-up's title).
+    private var isSayingTextAnotherAppMayNotHear: Bool {
+        sentencesOfCurrentAnswer.contains { saidSentence in
+            saidSentence.textWhileAnotherAppMayHear != saidSentence.fullText
+        }
+    }
+
+    /// The caption only shows while quiet, when another app uses the
+    /// microphone, so it always uses the words another app may hear.
     private func showSilentAnswerSoFar() {
-        let answerTextSoFar = sentencesOfCurrentAnswer.map(\.textShownWhileQuiet).joined(separator: " ")
+        let answerTextSoFar = sentencesOfCurrentAnswer.compactMap(\.textWhileAnotherAppMayHear).joined(separator: " ")
+        guard !answerTextSoFar.isEmpty else { return }
         if silentAnswerText != answerTextSoFar {
             silentAnswerText = answerTextSoFar
         }

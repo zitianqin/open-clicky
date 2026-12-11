@@ -33,12 +33,13 @@ public struct JobAnnouncement: Hashable, Sendable {
         case meetingStartingSoon
     }
 
-    // What an announcement is about: one job, one routine (a pause), or one meeting card
-    // (`MeetingHeadsUpGroup.id`, its start minute, the same in every plan).
+    // What an announcement is about: one job, one routine (a pause), or the meeting
+    // occurrences a heads-up names (never empty). A heads-up stays true only while every
+    // one of them still has a card and hasn't started.
     public enum Subject: Hashable, Sendable {
         case job(JobID)
         case routine(RoutineID)
-        case upcomingMeeting(MeetingHeadsUpGroup.ID)
+        case upcomingMeetings(Set<UpcomingMeetingOccurrence>)
 
         // Short, for the log.
         public var logDescription: String {
@@ -47,7 +48,7 @@ public struct JobAnnouncement: Hashable, Sendable {
                 return "Job \(jobID.shortID.rawValue)"
             case .routine(let routineID):
                 return "Routine \(routineID.shortID.rawValue)"
-            case .upcomingMeeting:
+            case .upcomingMeetings:
                 // No time: the log is public, and a meeting's time is the user's.
                 return "Meeting heads-up"
             }
@@ -58,9 +59,8 @@ public struct JobAnnouncement: Hashable, Sendable {
     public let subject: Subject
     // Nil when the kind has no line (`started`, `stoppedByUser`): the user caused it.
     public let spokenLine: String?
-    // The line to show and give VoiceOver instead while another app uses the microphone,
-    // when `spokenLine` carries someone else's text the user may be sharing on screen (a
-    // meeting's title). Nil when `spokenLine` may be shown as it is.
+    // A meeting heads-up's line with no title or location; nil for every other kind.
+    // Read through `lineWhileAnotherAppMayHear`, which never falls back to `spokenLine`.
     public let lineWithoutDetails: String?
     // News nobody asked for just now (a routine or one of its runs: the schedule made it;
     // a meeting heads-up: the calendar did), which waits while nobody is there
@@ -82,13 +82,38 @@ public struct JobAnnouncement: Hashable, Sendable {
         self.init(kind: kind, subject: .job(jobID), spokenLine: spokenLine, isHeldWhileUserIsAway: isRoutineRun)
     }
 
-    // The heads-up for a group the meeting scheduler just announced: S1's spoken line, and
-    // its line without the title or location for while another app uses the microphone.
-    // Pass `Calendar.autoupdatingCurrent` and `Locale.autoupdatingCurrent`, as for the card.
+    // Said in place of a meeting heads-up's line without details if that is ever missing
+    // or empty: generic, so the titled line is never the fallback.
+    static let meetingLineWhenDetailsAreMissing = "A meeting starts soon."
+
+    // What may be said, shown or given to VoiceOver while another app may hear it (a
+    // call; `MicrophoneUseState.mayAnotherAppHear`). A meeting heads-up's title and
+    // location are someone else's text, so it is the line without details, or the fixed
+    // generic line if that is missing or empty: never `spokenLine`. Anything else is its
+    // `spokenLine`.
+    public var lineWhileAnotherAppMayHear: String? {
+        guard case .upcomingMeetings = subject else { return spokenLine }
+        guard let lineWithoutDetails, !lineWithoutDetails.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return Self.meetingLineWhenDetailsAreMissing
+        }
+        return lineWithoutDetails
+    }
+
+    // When the earliest meeting a heads-up names starts: from then on the heads-up is no
+    // longer news. Nil for anything but a meeting heads-up.
+    public var meetingStartDate: Date? {
+        guard case .upcomingMeetings(let namedOccurrences) = subject else { return nil }
+        return namedOccurrences.map(\.startDate).min()
+    }
+
+    // The heads-up for a group the meeting scheduler just announced (it holds only the
+    // meetings not announced before): S1's spoken line, and its line without the title or
+    // location for while another app may hear. Pass `Calendar.autoupdatingCurrent` and
+    // `Locale.autoupdatingCurrent`, as for the card.
     public static func forMeetingHeadsUp(_ group: MeetingHeadsUpGroup, calendar: Calendar, locale: Locale) -> JobAnnouncement {
         JobAnnouncement(
             kind: .meetingStartingSoon,
-            subject: .upcomingMeeting(group.id),
+            subject: .upcomingMeetings(Set(group.meetings.map(\.occurrence))),
             spokenLine: MeetingHeadsUpText.spokenLine(for: group, calendar: calendar, locale: locale),
             lineWithoutDetails: MeetingHeadsUpText.lineWithoutDetails(for: group, calendar: calendar, locale: locale),
             isHeldWhileUserIsAway: true
@@ -245,13 +270,20 @@ public enum JobAnnouncementFeedEvent: Hashable, Sendable {
     // `newAnnouncement` is `JobAnnouncement.forRoutineTransition` for this change.
     case routineChanged(RoutineRecord, newAnnouncement: JobAnnouncement?)
     case routineRemoved(RoutineID)
-    // The meeting cards the shelf shows now (their ids), after every change: a card that
-    // went (dismissed, its meeting started, cancelled or declined, calendar access lost,
-    // the switch turned off) takes its waiting heads-up with it.
-    case meetingCardsChanged(shownCardIDs: Set<MeetingHeadsUpGroup.ID>)
+    // Every meeting occurrence on a card the shelf shows now, after every change: a
+    // heads-up naming one that went (its card dismissed, it started, was cancelled or
+    // declined, calendar access lost, the switch turned off) is withdrawn, even when the
+    // card stays for the other meetings of its minute.
+    case meetingCardsChanged(shownOccurrences: Set<UpcomingMeetingOccurrence>)
     // `JobAnnouncement.forMeetingHeadsUp` for a group the scheduler just announced. Kept
-    // only while its card is shown, so a card dismissed before this arrives says nothing.
+    // only while every meeting it names is shown, so one dismissed before this arrives
+    // says nothing.
     case meetingHeadsUpGiven(JobAnnouncement)
+
+    // `meetingCardsChanged` for the cards the scheduler shows now.
+    public static func forShownMeetingCards(_ shownCards: [MeetingHeadsUpGroup]) -> JobAnnouncementFeedEvent {
+        .meetingCardsChanged(shownOccurrences: Set(shownCards.flatMap { shownCard in shownCard.meetings.map(\.occurrence) }))
+    }
 }
 
 // The announcements waiting to be played, oldest first. The app plays one at a time and
@@ -269,8 +301,10 @@ public enum JobAnnouncementFeedEvent: Hashable, Sendable {
 // `apply` also withdraws a waiting `awaitingApproval` announcement once the job no longer needs the user,
 // a waiting routine pause once the routine is no longer paused after failures (the
 // user turned it back on), everything waiting for a removed job or routine, and a meeting
-// heads-up once its card is gone. Meeting heads-ups never make each other stale: two for
-// the same minute name different meetings.
+// heads-up once any meeting it names is no longer on a card. `takeNext` and
+// `finishPlaying` also drop a meeting heads-up whose meeting has started, since the
+// cards may only catch up later (after a sleep, at the wake's fetch). Two heads-ups for
+// the same minute name different meetings, so neither makes the other stale.
 //
 // The same rules cover the announcement being played: taken off the queue, its sound
 // playing, its line not said yet. A change that makes it untrue (the user answers the
@@ -281,8 +315,8 @@ public struct JobAnnouncementQueue: Sendable {
     // Taken by `takeNext` until `finishPlaying` or `putBackAnnouncementBeingPlayed`;
     // nil once a change withdrew it.
     public private(set) var announcementBeingPlayed: JobAnnouncement?
-    // The meeting cards shown, as the last `meetingCardsChanged` said.
-    private var shownMeetingCardIDs: Set<MeetingHeadsUpGroup.ID> = []
+    // The meetings on cards shown, as the last `meetingCardsChanged` said.
+    private var shownMeetingOccurrences: Set<UpcomingMeetingOccurrence> = []
 
     public init() {}
 
@@ -326,14 +360,11 @@ public struct JobAnnouncementQueue: Sendable {
             }
         case .routineRemoved(let removedRoutineID):
             withdrawEverything(about: .routine(removedRoutineID))
-        case .meetingCardsChanged(let shownCardIDs):
-            shownMeetingCardIDs = shownCardIDs
-            withdrawAnnouncements { announcement in
-                guard case .upcomingMeeting(let cardID) = announcement.subject else { return false }
-                return !shownCardIDs.contains(cardID)
-            }
+        case .meetingCardsChanged(let shownOccurrences):
+            shownMeetingOccurrences = shownOccurrences
+            withdrawAnnouncements { !Self.isStillShown($0, shownMeetingOccurrences: shownOccurrences) }
         case .meetingHeadsUpGiven(let meetingAnnouncement):
-            guard case .upcomingMeeting(let cardID) = meetingAnnouncement.subject, shownMeetingCardIDs.contains(cardID) else { return }
+            guard case .upcomingMeetings = meetingAnnouncement.subject, Self.isStillShown(meetingAnnouncement, shownMeetingOccurrences: shownMeetingOccurrences) else { return }
             add(meetingAnnouncement)
         }
     }
@@ -346,6 +377,19 @@ public struct JobAnnouncementQueue: Sendable {
         withdrawAnnouncements { $0.subject == subject }
     }
 
+    // False for a meeting heads-up naming a meeting no longer on a shown card; true for
+    // anything else.
+    private static func isStillShown(_ announcement: JobAnnouncement, shownMeetingOccurrences: Set<UpcomingMeetingOccurrence>) -> Bool {
+        guard case .upcomingMeetings(let namedOccurrences) = announcement.subject else { return true }
+        return namedOccurrences.isSubset(of: shownMeetingOccurrences)
+    }
+
+    // A meeting heads-up whose earliest meeting has started by `now`.
+    private static func hasMeetingStarted(_ announcement: JobAnnouncement, at now: Date) -> Bool {
+        guard let meetingStartDate = announcement.meetingStartDate else { return false }
+        return meetingStartDate <= now
+    }
+
     // Every waiting announcement `isWithdrawn` picks, and the one being played if it does.
     private mutating func withdrawAnnouncements(where isWithdrawn: (JobAnnouncement) -> Bool) {
         waitingAnnouncements.removeAll(where: isWithdrawn)
@@ -356,10 +400,12 @@ public struct JobAnnouncementQueue: Sendable {
 
     // The oldest waiting announcement, taken off the queue to be played; it is the
     // announcement being played until `finishPlaying` or `putBackAnnouncementBeingPlayed`.
+    // Meeting heads-ups whose meeting has started by `now` are dropped first.
     // With `isUserAway` (the displays sleep or the session is inactive) announcements
     // `isHeldWhileUserIsAway` (routines, meetings) are passed over, keeping their places,
     // so the user's own jobs still play and the rest wait for someone to be there.
-    public mutating func takeNext(isUserAway: Bool = false) -> JobAnnouncement? {
+    public mutating func takeNext(at now: Date, isUserAway: Bool = false) -> JobAnnouncement? {
+        waitingAnnouncements.removeAll { Self.hasMeetingStarted($0, at: now) }
         guard let nextIndex = waitingAnnouncements.firstIndex(where: { !isUserAway || !$0.isHeldWhileUserIsAway }) else {
             return nil
         }
@@ -369,9 +415,10 @@ public struct JobAnnouncementQueue: Sendable {
     }
 
     // Its sound is over (or there was none): the announcement whose line to say now, or
-    // nil if a change withdrew it meanwhile.
-    public mutating func finishPlaying() -> JobAnnouncement? {
+    // nil if a change withdrew it meanwhile or its meeting has started by `now`.
+    public mutating func finishPlaying(at now: Date) -> JobAnnouncement? {
         defer { announcementBeingPlayed = nil }
+        guard let announcementBeingPlayed, !Self.hasMeetingStarted(announcementBeingPlayed, at: now) else { return nil }
         return announcementBeingPlayed
     }
 
@@ -390,8 +437,6 @@ public struct JobAnnouncementQueue: Sendable {
 
     private static func does(_ newerAnnouncement: JobAnnouncement, makeStale olderAnnouncement: JobAnnouncement) -> Bool {
         guard newerAnnouncement.subject == olderAnnouncement.subject else { return false }
-        // A later heads-up for the same minute names meetings added since: both are news.
-        if olderAnnouncement.kind == .meetingStartingSoon { return false }
         if olderAnnouncement.reportsTurnEnding {
             return newerAnnouncement.reportsTurnEnding
         }

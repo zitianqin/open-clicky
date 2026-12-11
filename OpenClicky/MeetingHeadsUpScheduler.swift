@@ -37,14 +37,14 @@ final class MeetingHeadsUpScheduler: ObservableObject {
     /// The cards the shelf shows, soonest first.
     @Published private(set) var cards: [MeetingHeadsUpGroup] = []
 
-    /// What `JobAnnouncer` hears: the cards shown after every change (so a
-    /// heads-up whose card went is withdrawn), then each heads-up a plan
-    /// gives, soonest first. A plan publishes its cards before its heads-ups
+    /// What `JobAnnouncer` hears: the meetings on the cards shown after every
+    /// change (so a heads-up naming one that went is withdrawn), then each
+    /// heads-up a plan gives, soonest first. A plan publishes its cards before its heads-ups
     /// are handed over (they're an effect, carried out later), so each
     /// heads-up finds its card shown.
     var jobAnnouncementFeed: AnyPublisher<JobAnnouncementFeedEvent, Never> {
         let cardChanges = $cards
-            .map { shownCards in JobAnnouncementFeedEvent.meetingCardsChanged(shownCardIDs: Set(shownCards.map(\.id))) }
+            .map { shownCards in JobAnnouncementFeedEvent.forShownMeetingCards(shownCards) }
         let headsUps = headsUpsGivenSubject
             .flatMap { groups in groups.publisher }
             .map { group in

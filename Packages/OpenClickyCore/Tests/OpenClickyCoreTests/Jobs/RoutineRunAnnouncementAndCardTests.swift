@@ -130,12 +130,12 @@ struct RoutineRunAnnouncementAndCardTests {
         #expect(announcementQueue.waitingAnnouncements == [otherJobDone])
 
         announcementQueue.apply(.routineChanged(pausedRoutine, newAnnouncement: pauseAnnouncement))
-        #expect(announcementQueue.takeNext() == otherJobDone)
-        _ = announcementQueue.finishPlaying()
-        #expect(announcementQueue.takeNext() == pauseAnnouncement)
+        #expect(announcementQueue.takeNext(at: .now) == otherJobDone)
+        _ = announcementQueue.finishPlaying(at: .now)
+        #expect(announcementQueue.takeNext(at: .now) == pauseAnnouncement)
         // Deleted while its sound played: no line.
         announcementQueue.apply(.routineRemoved(routineID))
-        #expect(announcementQueue.finishPlaying() == nil)
+        #expect(announcementQueue.finishPlaying(at: .now) == nil)
     }
 
     // A MacBook's display sleeps after a couple of idle minutes: a routine's news waits
@@ -161,14 +161,14 @@ struct RoutineRunAnnouncementAndCardTests {
         announcementQueue.add(routinePaused)
         announcementQueue.add(usersJobAwaitingApproval)
 
-        #expect(announcementQueue.takeNext(isUserAway: true) == usersJobStarted)
-        _ = announcementQueue.finishPlaying()
-        #expect(announcementQueue.takeNext(isUserAway: true) == usersJobAwaitingApproval)
-        _ = announcementQueue.finishPlaying()
-        #expect(announcementQueue.takeNext(isUserAway: true) == nil)
+        #expect(announcementQueue.takeNext(at: .now, isUserAway: true) == usersJobStarted)
+        _ = announcementQueue.finishPlaying(at: .now)
+        #expect(announcementQueue.takeNext(at: .now, isUserAway: true) == usersJobAwaitingApproval)
+        _ = announcementQueue.finishPlaying(at: .now)
+        #expect(announcementQueue.takeNext(at: .now, isUserAway: true) == nil)
         // Someone is back: the routines' news plays, oldest first.
         #expect(announcementQueue.waitingAnnouncements == [routineRunDone, routinePaused])
-        #expect(announcementQueue.takeNext() == routineRunDone)
+        #expect(announcementQueue.takeNext(at: .now) == routineRunDone)
     }
 
     // MARK: Cards

@@ -217,7 +217,6 @@ final class CompanionManager: ObservableObject {
     private(set) lazy var jobAnnouncer = JobAnnouncer(
         answerSpeechRouter: answerSpeechRouter,
         audioDeviceCatalog: audioDeviceCatalog,
-        meetingHeadsUpSettings: meetingHeadsUpSettings,
         isChatOrPressBusy: { [unowned self] in isChatOrPressBusyForJobAnnouncements },
         chatOrPressBusyStateMayHaveChanged: Publishers.Merge4(
             $voiceState.map { _ in () },

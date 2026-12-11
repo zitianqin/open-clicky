@@ -35,8 +35,10 @@ import os
 /// "waiting for you" for work the user just asked for
 /// (`JobAnnouncementQueue.takeNext`). The card waits either way, and the
 /// held news plays once the displays wake or the session comes back, unless
-/// it stopped being true meanwhile (a heads-up goes with its card, at the
-/// meeting's start at the latest). `NSWorkspace`'s notifications say when; no
+/// it stopped being true meanwhile: a heads-up goes once a meeting it names
+/// leaves its card, and the queue drops it itself once its meeting has
+/// started, since after a sleep the cards only catch up when the wake's
+/// fetch is back. `NSWorkspace`'s notifications say when; no
 /// polling. Both start as "the user is there", since OpenClicky launches
 /// into a session the user is using.
 ///
@@ -87,8 +89,6 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
 
     private let answerSpeechRouter: AnswerSpeechRouter
     private let audioDeviceCatalog: AudioDeviceCatalog
-    /// "Speak meeting heads-up", the only setting a heads-up follows.
-    private let meetingHeadsUpSettings: MeetingHeadsUpSettings
     private let isChatOrPressBusy: () -> Bool
 
     private var announcementQueue = JobAnnouncementQueue()
@@ -112,13 +112,11 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     init(
         answerSpeechRouter: AnswerSpeechRouter,
         audioDeviceCatalog: AudioDeviceCatalog,
-        meetingHeadsUpSettings: MeetingHeadsUpSettings,
         isChatOrPressBusy: @escaping () -> Bool,
         chatOrPressBusyStateMayHaveChanged: AnyPublisher<Void, Never>
     ) {
         self.answerSpeechRouter = answerSpeechRouter
         self.audioDeviceCatalog = audioDeviceCatalog
-        self.meetingHeadsUpSettings = meetingHeadsUpSettings
         self.isChatOrPressBusy = isChatOrPressBusy
         super.init()
         chatOrPressBusyStateCancellable = chatOrPressBusyStateMayHaveChanged
@@ -256,7 +254,7 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
 
     private func playNextAnnouncementIfFree() {
         guard playingAnnouncementSound == nil, !isChatOrPressBusy() else { return }
-        guard let nextAnnouncement = announcementQueue.takeNext(isUserAway: isUserAway) else { return }
+        guard let nextAnnouncement = announcementQueue.takeNext(at: Date(), isUserAway: isUserAway) else { return }
 
         guard isSoundEnabled(for: nextAnnouncement.kind), !answerSpeechRouter.isKeepingQuiet else {
             // No sound (switched off, or quiet during a call: the caption
@@ -291,32 +289,34 @@ final class JobAnnouncer: NSObject, ObservableObject, NSSoundDelegate {
     }
 
     /// Hands the line of the announcement being played to the router
-    /// (spoken, or a caption during a call, without the meeting's details),
-    /// unless a change withdrew it while its sound played, then looks for the
+    /// (spoken, or a caption during a call; a meeting's without its details
+    /// while another app may hear), unless a change withdrew it or its
+    /// meeting started while its sound played, then looks for the
     /// next announcement: a spoken line is queued speech, so that one waits
     /// for it; a caption or a sound-only announcement lets the next one play
     /// now.
     private func sayLineOfAnnouncementBeingPlayed() {
-        if let jobAnnouncement = announcementQueue.finishPlaying(), isLineEnabled(for: jobAnnouncement.kind), let spokenLine = jobAnnouncement.spokenLine {
+        if let jobAnnouncement = announcementQueue.finishPlaying(at: Date()), isLineEnabled(for: jobAnnouncement.kind), let spokenLine = jobAnnouncement.spokenLine {
             answerSpeechRouter.announceJobUpdate(
                 spokenLine,
-                lineWithoutDetails: jobAnnouncement.lineWithoutDetails,
+                lineWhileAnotherAppMayHear: jobAnnouncement.lineWhileAnotherAppMayHear,
                 voiceOverPriority: Self.voiceOverPriority(for: jobAnnouncement.kind)
             )
         }
         playNextAnnouncementIfFree()
     }
 
-    /// A meeting heads-up follows only "Speak meeting heads-up"; everything
-    /// else follows Job sounds.
+    /// A meeting heads-up isn't a job, so Job sounds doesn't apply: only the
+    /// Meeting heads-up switch gates it, and turning that off clears the
+    /// cards, which withdraws the heads-up.
     private func isSoundEnabled(for announcementKind: JobAnnouncement.Kind) -> Bool {
-        announcementKind == .meetingStartingSoon ? meetingHeadsUpSettings.isMeetingHeadsUpSpoken : isJobSoundsEnabled
+        announcementKind == .meetingStartingSoon || isJobSoundsEnabled
     }
 
-    /// A meeting heads-up follows only "Speak meeting heads-up"; everything
-    /// else follows Speak job updates.
+    /// Speak job updates doesn't apply to a meeting heads-up either (see
+    /// `isSoundEnabled`).
     private func isLineEnabled(for announcementKind: JobAnnouncement.Kind) -> Bool {
-        announcementKind == .meetingStartingSoon ? meetingHeadsUpSettings.isMeetingHeadsUpSpoken : isJobSpeechEnabled
+        announcementKind == .meetingStartingSoon || isJobSpeechEnabled
     }
 
     /// VoiceOver interrupts a high-priority announcement with the next one,

@@ -4,7 +4,7 @@
 //
 //  Settings › Context: what OpenClicky reads from the user's Mac besides the
 //  screenshots. The Calendar in chat and Meeting heads-up switches, the lead
-//  time and whether the heads-up is spoken, the calendar access status once under them while either is on, and
+//  time, the calendar access status once under them while either is on, and
 //  the line saying that whatever OpenClicky may read, the processes it
 //  starts may read too.
 //
@@ -40,15 +40,6 @@ struct ContextSettingsTab: View {
 
             if meetingHeadsUpSettings.isMeetingHeadsUpEnabled {
                 leadTimeRow
-
-                SettingsToggleRow(
-                    systemImageName: "speaker.wave.2",
-                    title: "Speak meeting heads-up",
-                    isOn: Binding(
-                        get: { meetingHeadsUpSettings.isMeetingHeadsUpSpoken },
-                        set: { meetingHeadsUpSettings.setMeetingHeadsUpSpoken($0) }
-                    )
-                )
             }
 
             calendarAccessRows

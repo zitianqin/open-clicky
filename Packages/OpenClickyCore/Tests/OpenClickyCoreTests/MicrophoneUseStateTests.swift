@@ -13,6 +13,19 @@ struct MicrophoneUseStateTests {
         #expect(!state.isAnotherProcessUsingMicrophone)
     }
 
+    // Someone else's text is hidden from a call whenever another app may hear it, and
+    // also while the monitor can't tell, though speaking at all fails open then.
+    @Test func anotherAppMayHearWhileItUsesTheMicrophoneOrTheMonitorFails() {
+        let callInProgress = MicrophoneUseState(
+            processReadings: [AudioClientProcessReading(processIdentifier: 10, bundleIdentifier: "com.example.call", isRunningInput: true)],
+            ownProcessIdentifier: Self.ownProcessIdentifier
+        )
+        #expect(callInProgress.mayAnotherAppHear(isMonitoringFailing: false))
+        #expect(MicrophoneUseState.nobodyElseIsUsingTheMicrophone.mayAnotherAppHear(isMonitoringFailing: true))
+        #expect(!MicrophoneUseState.nobodyElseIsUsingTheMicrophone.isAnotherProcessUsingMicrophone)
+        #expect(!MicrophoneUseState.nobodyElseIsUsingTheMicrophone.mayAnotherAppHear(isMonitoringFailing: false))
+    }
+
     @Test func onlyProcessesRunningInputCount() {
         let state = MicrophoneUseState(
             processReadings: [

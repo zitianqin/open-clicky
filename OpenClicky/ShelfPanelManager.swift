@@ -175,14 +175,13 @@ final class ShelfPanelManager {
                 self?.meetingHeadsUpCardsDidChange(meetingHeadsUpCards)
             }
             .store(in: &cancellables)
-        // Fails closed: while the monitor can't tell (it then reports nobody
-        // else using the microphone, so speech isn't wrongly silenced), the
-        // user may still be in a call, so details stay hidden.
-        companionManager.microphoneUseMonitor.$microphoneUseState
-            .map(\.isAnotherProcessUsingMicrophone)
-            .combineLatest(companionManager.microphoneUseMonitor.isMonitoringFailingPublisher, companionManager.$isShownInScreenRecordings)
-            .map { isAnotherAppUsingMicrophone, isMicrophoneMonitoringFailing, isShownInScreenRecordings in
-                (isAnotherAppUsingMicrophone || isMicrophoneMonitoringFailing) && isShownInScreenRecordings
+        // Fails closed: while the monitor can't tell, the user may still be
+        // in a call, so details stay hidden. Only windows that show in
+        // screen recordings can reach the call.
+        companionManager.microphoneUseMonitor.mayAnotherAppHearPublisher
+            .combineLatest(companionManager.$isShownInScreenRecordings)
+            .map { mayAnotherAppHear, isShownInScreenRecordings in
+                mayAnotherAppHear && isShownInScreenRecordings
             }
             .removeDuplicates()
             .sink { [weak self] areMeetingDetailsHidden in
