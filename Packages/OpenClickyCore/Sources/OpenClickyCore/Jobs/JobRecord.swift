@@ -253,9 +253,6 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public private(set) var lifecycleState: JobLifecycleState
     public let createdAt: Date
     public private(set) var updatedAt: Date
-    // What Codex's `thread/resume` needs; nil until `thread/start` returns it. Claude jobs
-    // never set it: they use `establishedClaudeSessionID`.
-    public var codexThreadID: String?
     // The Claude Code session holding the job's conversation, which the next turn
     // resumes (`--resume <this>`). Nil until a turn's model first answers: each turn
     // without one starts a new session under a fresh id (`--session-id`), saved here on
@@ -288,6 +285,12 @@ public struct JobRecord: Codable, Hashable, Sendable {
     public private(set) var turnInProgress: JobTurn?
     public var planSteps: [JobPlanStep]
     public var latestFinalMessage: JobFinalMessage?
+    // The job's latest turns that ended with their final message, oldest first, at most
+    // `maximumKeptAnsweredTurnCount`. Codex jobs run each turn in a new thread, which
+    // knows the job only from what its input says (`CodexJobLaunch.turnText`); Claude
+    // jobs resume their session and don't keep these. Empty when it's missing from an
+    // older record.
+    public private(set) var answeredTurns: [JobAnsweredTurn]
     public var usage: JobUsage?
     // What the latest turn was refused. Cleared when a new turn starts (the slot grant),
     // set from the turn's result; under `denyAndCarryOn` a stray approval request adds to
@@ -329,7 +332,6 @@ public struct JobRecord: Codable, Hashable, Sendable {
         lifecycleState = .queued
         self.createdAt = createdAt
         updatedAt = createdAt
-        codexThreadID = nil
         establishedClaudeSessionID = nil
         sessionProcess = nil
         pendingTurn = .initialBrief
@@ -337,6 +339,7 @@ public struct JobRecord: Codable, Hashable, Sendable {
         turnInProgress = nil
         planSteps = []
         latestFinalMessage = nil
+        answeredTurns = []
         usage = nil
         latestTurnRefusals = .none
         latestTurnConnectorNotices = []
@@ -369,6 +372,22 @@ public struct JobRecord: Codable, Hashable, Sendable {
 
     public mutating func applyLifecycleEvent(_ event: JobLifecycleEvent, at eventDate: Date) throws(JobLifecycleTransitionError) {
         setLifecycleState(try lifecycleState.applying(event), at: eventDate)
+    }
+
+    // Enough for a new conversation to pick up a job of a few follow-ups; memory.md, which
+    // the job keeps itself, carries the rest.
+    static let maximumKeptAnsweredTurnCount = 10
+
+    // Keeps `turn` and the final message it ended with as the job's latest answered turn,
+    // dropping the oldest past `maximumKeptAnsweredTurnCount`.
+    // Adds one turn's usage to the job's total (the first turn's usage starts it).
+    mutating func addTurnUsage(_ turnUsage: JobUsage) {
+        usage = usage?.adding(turnUsage) ?? turnUsage
+    }
+
+    mutating func recordAnsweredTurn(_ turn: JobTurn, finalMessage: JobFinalMessage) {
+        answeredTurns.append(JobAnsweredTurn(turn: turn, finalMessage: finalMessage))
+        answeredTurns.removeFirst(max(0, answeredTurns.count - Self.maximumKeptAnsweredTurnCount))
     }
 
     // See `JobRoutineRun.briefTurnSpannedSleep`; nothing for the user's own jobs.
@@ -494,7 +513,6 @@ extension JobRecord {
         lifecycleState = try JobLifecycleState.decodeAcceptingLegacyKey(from: container, forKey: .lifecycleState)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
-        codexThreadID = try container.decodeIfPresent(String.self, forKey: .codexThreadID)
         establishedClaudeSessionID = try container.decodeIfPresent(String.self, forKey: .establishedClaudeSessionID)
         sessionProcess = try container.decodeIfPresent(JobSessionProcess.self, forKey: .sessionProcess)
         pendingTurn = try container.decodeIfPresent(JobTurn.self, forKey: .pendingTurn)
@@ -502,6 +520,8 @@ extension JobRecord {
         turnInProgress = try container.decodeIfPresent(JobTurn.self, forKey: .turnInProgress)
         planSteps = try container.decode([JobPlanStep].self, forKey: .planSteps)
         latestFinalMessage = try container.decodeIfPresent(JobFinalMessage.self, forKey: .latestFinalMessage)
+        // Added with Codex jobs.
+        answeredTurns = try container.decodeIfPresent([JobAnsweredTurn].self, forKey: .answeredTurns) ?? []
         usage = try container.decodeIfPresent(JobUsage.self, forKey: .usage)
         // Added with the autonomy setting; before it, refusals weren't kept.
         latestTurnRefusals = try container.decodeIfPresent(JobTurnRefusals.self, forKey: .latestTurnRefusals) ?? .none

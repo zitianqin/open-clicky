@@ -843,3 +843,62 @@ the same profile and the DevTools target list read each time. No native-messagin
   `README.md` and `tests/`. Then (review round 1) sandboxing back on, with each file declared through an input file
   list (`scripts/copy-browser-extension.xcfilelist`): the sandboxed script read and copied every listed file, a
   clean and an incremental build alike. A folder as an input path grants listing only; files must be named.
+
+## 41. What a Codex job's commands see, and a skill read by Codex (M1 CJ3a) — measured, Codex 0.167.0
+
+Recorded with a scratch `CODEX_HOME` whose config.toml sets `[shell_environment_policy]` with `inherit = "all"`,
+`experimental_use_profile = true` and two `set` variables, and a scratch `HOME` whose .zshenv, .zprofile, .zshrc and
+.bash_profile each export a canary. `app-server` was started on `JobProcessEnvironment`'s variables (PATH, HOME,
+USER, LANG, TMPDIR = the job's tmp/, CODEX_HOME), with the job lockdown; the job ran `env | sort`.
+
+- **The old override let the user's `set` variables through** (`codex-job-command-environment-without-override` is
+  the control without any override; the run with the shipped `shell_environment_policy={inherit="all",
+  ignore_default_excludes=false}` printed the same two `set` canaries, so it isn't kept as a fixture). A `-c` table
+  value is merged into the user's table rather than replacing it.
+- **Each key on its own drops them** (`codex-job-command-environment`, the argv of
+  `CodexLockdownArguments.jobShellEnvironmentPolicyOverrides`): `inherit="all"`, `ignore_default_excludes=false`,
+  `experimental_use_profile=false` and `include_only=[the job's variables]`. Commands saw the job's variables, what
+  Codex adds (`CODEX_HOME`, `CODEX_SANDBOX=seatbelt`, `CODEX_SANDBOX_NETWORK_DISABLED=1`, `CODEX_THREAD_ID`,
+  `CODEX_SESSION_ID`, `CODEX_TOOL_CALL_ID`, `CODEX_CI`, `CODEX_VERSION`, pager and colour settings, `LANG`/`LC_ALL`
+  set to C.UTF-8, `LOGNAME`, `PWD`, Codex's additions to PATH), and nothing from `set`.
+- **The user's shell start-up files still run**: commands go through `/bin/zsh -lc`, so .zshenv and .zprofile
+  canaries were seen under every setting tried (.zshrc and .bash_profile weren't). No Codex setting reaches those;
+  a job can read the files anyway, and they are the user's own shell.
+- **A user's `filters` with the `include_only` override** (`codex-job-command-environment-with-user-filters`: the
+  same config plus `filters = { "OPENCLICKY_*" = "include", "PATH" = "exclude" }`): app-server started, the command
+  ran, and it saw the same variables as under the override alone, with neither `set` canary (both match the
+  `OPENCLICKY_*` include). The "cannot mix `filters` with legacy `exclude` or `include_only`" refusal applies only
+  within the config file: a config with both `filters` and `exclude` stops every Codex start, the user's own error,
+  with or without OpenClicky's flags.
+- **`initialize` names Codex's home** (`codexHome`), and with a scratch home holding no AGENTS.md, `thread/start`
+  reported `instructionSources: []`.
+- **Skills wording** (`codex-job-skill-read`): with the job instructions' skills section ("Read its SKILL.md
+  first"), Codex read the skill with `cat skills/greeting-style/SKILL.md` and followed it. "Read" isn't a tool name
+  Codex needs.
+
+## 42. A job session against the real app-server: the settings report, and signals mid-command (M1 CJ3a review) — measured, Codex 0.167.0
+
+- **`thread/settings/updated` comes only with the experimental API.** `CodexJobSession` run live (not replayed)
+  initialized with `capabilities.experimentalApi:false`, as the chat does: app-server sent no
+  `thread/settings/updated`, so the session's check stopped the job at its first command ("started work before
+  reporting the job's sandbox settings"). Every job fixture was recorded with `experimentalApi:true`, which is why
+  the replay tests passed. With `experimentalApi:true` the report came once, after `thread/started`, before the turn
+  acted, as in the recordings. A job's `initialize` now asks for it; the chat's doesn't.
+- **SIGTERM to app-server's group mid-command** (`codex-job-sigterm-app-server-mid-command`, a `sleep` running):
+  app-server exited 0 and the command was gone, as with stdin closed (§37).
+- **SIGKILL to app-server's group mid-command** (`codex-job-sigkill-app-server-mid-command`): the command, in its
+  own group, survived, reparented to launchd (ppid 1). This is the end of `AgentProcess.shutDown()`'s escalation,
+  and a crash of app-server looks the same.
+- **Design:** a job's app-server is launched with `endsDescendantProcessGroupsWhenSignalled`: before app-server is
+  signalled (Force stop, a failed write, `shutDown()`'s SIGTERM and SIGKILL steps), every process group its
+  descendants started gets SIGKILL. Live, through `CodexJobSession` with a scratch `CODEX_HOME`: a job running
+  `sleep 519`, then Cancel and Force stop, finished cancelled with no `sleep` left. A job writing `output/a.txt`
+  completed with its final message, usage and the file. Launch recovery can't find commands an earlier OpenClicky's
+  app-server left behind once they are reparented: not fixed.
+- **A command's session** (review round 2; scratch probe, no fixture): with app-server started in a session of its
+  own, a job's `sleep 519` was a direct child of app-server with session id, group id and pid all equal: Codex 0.167.0
+  starts each command as the leader of a new session, so neither it nor its children can `setpgid` into a group of
+  app-server's session (a process can only join a group in its own session). Under `codex sandbox` a command could
+  join another group of the caller's session, so this isn't relied on: only groups whose id is the pid of a process
+  the walk visited (led by a descendant) are signalled, never one a descendant merely joined
+  (`AgentProcessTests.terminateLeavesAGroupADescendantJoinedButDoesNotLead`).

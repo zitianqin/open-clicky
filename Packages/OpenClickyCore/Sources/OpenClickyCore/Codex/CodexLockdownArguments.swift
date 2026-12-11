@@ -140,21 +140,30 @@ enum CodexLockdownArguments {
     // - no network for commands and no writable roots beyond the job folder, even if
     //   the user's `[sandbox_workspace_write]` table grants them (each `turn/start` also
     //   names the job folder as the only root);
-    // - the commands' environment: the user's `[shell_environment_policy]` table is
-    //   replaced whole, so its `set` variables, filters and shell profile never reach a
-    //   job. Commands get the job process's own environment (`JobProcessEnvironment`)
-    //   minus Codex's default `*KEY*`, `*SECRET*` and `*TOKEN*` excludes. Checked on
-    //   0.167.0 with `codex mcp list`, which loads the same configuration: Codex
-    //   accepts this value and stops on a bad one. What commands then see was not
-    //   measured.
+    // - the commands' environment (`jobShellEnvironmentPolicyOverrides`).
     static let jobOnlyOverrides = [
         "tools.update_plan.enabled=true",
         "sandbox_workspace_write.network_access=false",
         "sandbox_workspace_write.writable_roots=[]",
-        jobShellEnvironmentPolicyOverride,
-    ]
+    ] + jobShellEnvironmentPolicyOverrides
 
-    static let jobShellEnvironmentPolicyOverride = "shell_environment_policy={inherit=\"all\",ignore_default_excludes=false}"
+    // What a job's commands see of the job process's environment
+    // (`JobProcessEnvironment`). Each key of the user's `[shell_environment_policy]` that
+    // could add to it is set on its own: measured on 0.167.0, a `-c` table is merged into
+    // the user's rather than replacing it, so replacing the whole table kept the user's
+    // `set` variables (FINDINGS §41). `include_only` is what drops those: Codex applies
+    // it after `set`, so commands see only the job's own variables plus what Codex adds
+    // itself (`CODEX_SANDBOX`, `CODEX_THREAD_ID`…). Variables the user's shell sets as it
+    // starts (.zshenv, and .zprofile in Codex's login shell) still reach them: no setting
+    // here reaches those, and the job can read those files anyway.
+    static let jobShellEnvironmentPolicyOverrides = [
+        "shell_environment_policy.inherit=\"all\"",
+        "shell_environment_policy.ignore_default_excludes=false",
+        "shell_environment_policy.experimental_use_profile=false",
+        "shell_environment_policy.include_only=["
+            + JobProcessEnvironment.variableNames(for: .codex).map { variableName in "\"\(variableName)\"" }.joined(separator: ",")
+            + "]",
+    ]
 
     // Overrides that stop Codex running anything on its own outside a turn. `notify`
     // runs the user's configured program after every turn; measured during

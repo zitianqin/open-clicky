@@ -20,8 +20,26 @@ enum JobProcessEnvironment {
     // USER is needed for Claude Code's keychain lookup, or the CLI reports "Not logged
     // in" (FINDINGS, probe layout).
     static let requiredInheritedEnvironmentVariableNames = ["PATH", "HOME", "USER"]
-    static let optionalInheritedEnvironmentVariableNames = ["LANG"]
     static let temporaryDirectoryEnvironmentVariableName = "TMPDIR"
+    // Where Codex keeps its configuration and sign-in when the user moved it from
+    // ~/.codex; a job must use the same account and settings as the chat (plan O8).
+    static let codexHomeEnvironmentVariableName = "CODEX_HOME"
+
+    // Passed on when set; LANG for every agent, plus what only one agent's CLI reads.
+    static func optionalInheritedEnvironmentVariableNames(for agentKind: AgentKind) -> [String] {
+        switch agentKind {
+        case .claudeCode:
+            return ["LANG"]
+        case .codex:
+            return ["LANG", codexHomeEnvironmentVariableName]
+        }
+    }
+
+    // Every variable a job's agent process can get from here, for an agent that filters
+    // its commands' environment down to them (Codex's `shell_environment_policy`).
+    static func variableNames(for agentKind: AgentKind) -> [String] {
+        requiredInheritedEnvironmentVariableNames + optionalInheritedEnvironmentVariableNames(for: agentKind) + [temporaryDirectoryEnvironmentVariableName]
+    }
 
     static func environment(
         inheritingFrom resolvedEnvironment: [String: String],
@@ -35,7 +53,7 @@ enum JobProcessEnvironment {
             }
             jobEnvironment[variableName] = value
         }
-        for variableName in optionalInheritedEnvironmentVariableNames {
+        for variableName in optionalInheritedEnvironmentVariableNames(for: agentKind) {
             jobEnvironment[variableName] = resolvedEnvironment[variableName]
         }
         jobEnvironment[temporaryDirectoryEnvironmentVariableName] = workspace.temporaryFolderURL.path

@@ -91,6 +91,13 @@ public enum JobWorkspaceLayout {
     static let fallbackSlug = "job"
     static let slugAndShortIDSeparator = "-"
 
+    // A path a job's agent reported, for a card's activity line: inside the job folder it
+    // reads better relative to it ("output/notes.md"); anywhere else it is kept whole.
+    static func displayPath(_ path: String, inJobFolderAt jobFolderPath: String) -> String {
+        let jobFolderPrefix = jobFolderPath.hasSuffix("/") ? jobFolderPath : jobFolderPath + "/"
+        return path.hasPrefix(jobFolderPrefix) ? String(path.dropFirst(jobFolderPrefix.count)) : path
+    }
+
     public static func defaultAgentFolderURL(homeDirectoryURL: URL) -> URL {
         homeDirectoryURL.appending(path: defaultAgentFolderName, directoryHint: .isDirectory)
     }

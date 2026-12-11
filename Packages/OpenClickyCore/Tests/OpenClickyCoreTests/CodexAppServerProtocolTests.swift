@@ -43,8 +43,8 @@ struct CodexAppServerProtocolTests {
         #expect(streamedText.lowercased().contains("red") && streamedText.lowercased().contains("blue"))
 
         let itemTypes = fixtureNotifications.compactMap { notification -> CodexThreadItemType? in
-            guard case .itemLifecycle(_, let itemType) = notification else { return nil }
-            return itemType
+            guard case .itemLifecycle(_, let item, _) = notification else { return nil }
+            return item.type
         }
         #expect(Set(itemTypes) == [.userMessage, .agentMessage])
 
@@ -129,8 +129,13 @@ struct CodexAppServerProtocolTests {
     @Test func encodedRequestsMatchTheRecordedOnes() throws {
         let fixtureFileName = "codex-image-turn.transcript"
         let recordedInitialize = try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .initialize).first)
-        #expect(try CodexFixtures.jsonObject(CodexClientLine.initializeRequest(requestID: .number(1), clientIdentity: CodexClientIdentity(version: "0.1.0")))
+        #expect(try CodexFixtures.jsonObject(CodexClientLine.initializeRequest(requestID: .number(1), clientIdentity: CodexClientIdentity(version: "0.1.0"), lockdownProfile: .chat))
             == CodexFixtures.jsonObject(recordedInitialize))
+        // Regression: a job's initialize without the experimental API got no
+        // `thread/settings/updated`, so every live job failed closed (FINDINGS §42).
+        let recordedJobInitialize = try #require(try CodexFixtures.sentLines(in: "Jobs/codex-job-deny-never-plan-and-output.transcript", method: .initialize).first)
+        #expect(try CodexFixtures.jsonObject(CodexClientLine.initializeRequest(requestID: .number(1), clientIdentity: CodexClientIdentity(version: "0.1.0"), lockdownProfile: .job))
+            == CodexFixtures.jsonObject(recordedJobInitialize))
 
         let recordedInitialized = try #require(try CodexFixtures.sentLines(in: fixtureFileName, method: .initialized).first)
         #expect(try CodexFixtures.jsonObject(CodexClientLine.initializedNotification()) == CodexFixtures.jsonObject(recordedInitialized))
@@ -205,7 +210,7 @@ struct CodexAppServerProtocolTests {
             return line
         }.first)
         let recordedDeclineObject = try CodexFixtures.jsonObject(recordedDecline)
-        let encodedDeclineObject = try CodexFixtures.jsonObject(CodexClientLine.declineServerRequest(requestID: serverRequest.0))
+        let encodedDeclineObject = try CodexFixtures.jsonObject(CodexClientLine.declineServerRequest(requestID: serverRequest.0, message: CodexActivityPolicy.chat.declinedServerRequestMessage))
         #expect(encodedDeclineObject["id"] as? Int == recordedDeclineObject["id"] as? Int)
         #expect((encodedDeclineObject["error"] as? NSDictionary)?["code"] as? Int == (recordedDeclineObject["error"] as? NSDictionary)?["code"] as? Int)
         #expect(encodedDeclineObject["method"] == nil)

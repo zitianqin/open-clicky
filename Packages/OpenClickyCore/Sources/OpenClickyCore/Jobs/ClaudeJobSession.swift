@@ -31,7 +31,7 @@ import os
 // Fail closed: nothing the session does (a tool call, its result, an approval request,
 // a finished turn) is accepted before `system/init` has shown the locked-down session
 // that was asked for: the permission mode, the tools, the session id and the folder.
-public actor ClaudeJobSession {
+public actor ClaudeJobSession: JobSessionRecording {
     public struct Configuration: Sendable {
         public var executableURL: URL
         // The environment the CLI was found with (`AgentExecutableResolution.found`). Only
@@ -76,8 +76,8 @@ public actor ClaudeJobSession {
     private let updatesContinuation: AsyncStream<JobSessionUpdate>.Continuation
 
     private let jobID: JobID
-    private let store: JobStore
     private let configuration: Configuration
+    let recordKeeper: JobSessionRecordKeeper
 
     private var hasRun = false
     // Set from the spawn until the process exits; the turn's message is sent right after
@@ -106,13 +106,13 @@ public actor ClaudeJobSession {
     private var pendingApprovalRequestsByID: [String: JobApprovalRequest] = [:]
     // The turn's outcome once it is known (its `result`, a lockdown violation, a record
     // that couldn't be saved, a quit); applied after the process has exited.
-    private var decidedTurnOutcome: JobOutcome?
+    var decidedTurnOutcome: JobOutcome?
     // Set once the turn's `result` has arrived (stdin is then closed: nothing more can
     // be sent), or the process is being ended for a failure (its output no longer counts).
     private var hasTurnResultArrived = false
     private var isProcessBeingStopped = false
     private var hasSentInterrupt = false
-    private var isQuitRequested = false
+    private(set) var isQuitRequested = false
     // Why the last unreadable output line couldn't be decoded, for the failure detail if
     // the turn then ends without a result.
     private var lastOutputDecodingFailure: String?
@@ -123,9 +123,9 @@ public actor ClaudeJobSession {
     // `updates` has a single consumer.
     public init(jobID: JobID, store: JobStore, configuration: Configuration) {
         self.jobID = jobID
-        self.store = store
         self.configuration = configuration
         (updates, updatesContinuation) = AsyncStream.makeStream(of: JobSessionUpdate.self)
+        recordKeeper = JobSessionRecordKeeper(jobID: jobID, store: store, updatesContinuation: updatesContinuation)
     }
 
     // Runs the record's pending turn to its end: returns once the process has exited and
@@ -137,70 +137,22 @@ public actor ClaudeJobSession {
         hasRun = true
         defer { updatesContinuation.finish() }
 
-        guard let queuedJobRecord = await store.record(for: jobID) else {
-            throw .store(.unknownJob(jobID))
-        }
-        guard queuedJobRecord.agentKind == .claudeCode else {
-            throw .wrongAgentKind(jobID, expectedAgentKind: .claudeCode)
-        }
         // A cancel that landed before `run()` read the record finished the queued job;
-        // there is nothing to run, and the caller did nothing wrong.
-        guard queuedJobRecord.lifecycleState != .finished(outcome: .cancelled) else { return }
-        guard queuedJobRecord.pendingTurn != nil else {
-            throw .noPendingTurn(jobID)
-        }
+        // there is nothing to run.
+        guard try await recordKeeper.queuedRecordToRun(expectedAgentKind: .claudeCode) != nil else { return }
         // A quit that landed before the slot grant (before `run()`, or while the record
         // was read) leaves the job queued with its turn, untouched, for the next launch.
         guard !isQuitRequested else { return }
-        let startingJobRecord: JobRecord
-        do {
-            // Also moves the pending turn to `unansweredTurn`: it is this session's now.
-            startingJobRecord = try await store.applyLifecycleEvent(.slotGranted, to: jobID, at: .now)
-            publish(startingJobRecord)
-        } catch {
-            // A cancel landed while the record was read, finishing the queued job.
-            if case .illegalTransition(.illegalTransition(from: .finished(outcome: .cancelled), event: .slotGranted)) = error {
-                return
-            }
-            guard case .saveFailed(_, let detail) = error else { throw .store(error) }
-            await finishTurn(with: .failed(reason: .recordSaveFailed(detail: detail)))
-            return
-        }
-        // The turn the slot grant took off the queue, not the one read above: a follow-up
-        // queued while the record was read was added to it, and must be what's sent. The
-        // grant always moves a pending turn here (`JobRecord.setLifecycleState`), and the
-        // job was queued with one, so this can only fail if that rule is broken.
-        guard let turn = startingJobRecord.unansweredTurn else {
-            await finishTurn(with: .failed(reason: .couldNotStart(detail: "No turn was waiting when the job started")))
-            return
-        }
+        // Also moves the pending turn to `unansweredTurn`: it is this session's now.
+        guard case .granted(let startingJobRecord, let turn) = try await recordKeeper.grantSlot() else { return }
         progressTracker = ClaudeJobProgressTracker(planSteps: startingJobRecord.planSteps)
         autonomyLevel = startingJobRecord.autonomyLevel
 
         guard let launch = await prepareLaunch(of: startingJobRecord, turn: turn) else { return }
         turnConnectors = launch.turnConnectors
-        do {
-            try await store.claimSession(for: jobID)
-        } catch {
-            await finishTurn(with: .failed(reason: Self.failureReason(forStoreError: error)))
-            return
-        }
-        // A quit or a cancel may have landed while the claim was being saved. Nothing
-        // suspends from this check to the spawn, so a later one finds the process.
-        let isCancelling: Bool
-        if case .cancelling? = await store.record(for: jobID)?.lifecycleState {
-            isCancelling = true
-        } else {
-            isCancelling = false
-        }
-        guard !isQuitRequested else {
-            await releaseSessionAndFinishTurn(defaultOutcome: .interrupted(reason: .appStoppedWhileAgentWasWorking))
-            return
-        }
-        guard !isCancelling else {
-            await releaseSessionAndFinishTurn(defaultOutcome: .cancelled)
-            return
-        }
+        // Nothing suspends from here to the spawn, so a later quit or cancel finds the
+        // process.
+        guard await claimSessionForSpawn() else { return }
 
         let launchedProcess: AgentProcess
         do {
@@ -259,7 +211,7 @@ public actor ClaudeJobSession {
             try await cancel()
             return
         }
-        guard try await applyLifecycleEventFailingJobIfUnsaved(.approvalAnswered(requestID: requestID)) else { return }
+        guard try await applyLifecycleEventFailingJobIfUnsaved(.approvalAnswered(requestID: requestID)) != nil else { return }
         pendingApprovalRequestsByID[requestID] = nil
         send(answerLine)
     }
@@ -268,16 +220,8 @@ public actor ClaudeJobSession {
     // finishes as cancelled when the turn's `result` (or the process's exit) arrives. A
     // job that hasn't started yet is cancelled at once.
     public func cancel() async throws(JobSessionError) {
-        let cancellingJobRecord: JobRecord
-        do {
-            cancellingJobRecord = try await store.applyLifecycleEvent(.cancelRequested, to: jobID, at: .now)
-        } catch {
-            guard case .saveFailed(_, let detail) = error else { throw .store(error) }
-            await failBecauseRecordCouldNotBeSaved(detail: detail)
-            return
-        }
-        publish(cancellingJobRecord)
-        guard case .cancelling(let pendingApprovalRequestIDs, _) = cancellingJobRecord.lifecycleState else { return }
+        guard let cancellingJobRecord = try await applyLifecycleEventFailingJobIfUnsaved(.cancelRequested),
+              case .cancelling(let pendingApprovalRequestIDs, _) = cancellingJobRecord.lifecycleState else { return }
         denyPendingApprovals(withIDs: pendingApprovalRequestIDs, message: Self.cancelledApprovalDenialMessage)
         // Before the spawn there is nothing to interrupt: `run()` sees the cancel and
         // spawns nothing, or `markSessionStarted` sees it and interrupts. Once spawned,
@@ -290,12 +234,7 @@ public actor ClaudeJobSession {
     // The user's Force stop while cancelling: ends the CLI's process group. Pressing it
     // again signals the group again.
     public func forceStop() async throws(JobSessionError) {
-        if case .cancelling(_, forceStopRequested: true)? = await store.record(for: jobID)?.lifecycleState {
-            // Already requested: the group is signalled again below.
-        } else {
-            // The lifecycle refuses Force stop outside cancelling, and says why.
-            guard try await applyLifecycleEventFailingJobIfUnsaved(.forceStopRequested) else { return }
-        }
+        guard try await requestForceStopFailingJobIfUnsaved() else { return }
         agentProcess?.terminate()
     }
 
@@ -339,17 +278,7 @@ public actor ClaudeJobSession {
     // folder is gone or unsafe (`JobStore.workspace(for:)` also refuses one holding the
     // store), or the environment lacks what the CLI needs.
     private func prepareLaunch(of startingJobRecord: JobRecord, turn: JobTurn) async -> Launch? {
-        let workspace: JobWorkspace
-        do {
-            workspace = try await store.workspace(for: jobID)
-        } catch {
-            await finishTurn(with: .failed(reason: .couldNotStart(detail: error.description)))
-            return nil
-        }
-        guard workspace.isFolderPresent else {
-            await finishTurn(with: .failed(reason: .workspaceFolderMissing(path: workspace.folderURL.path)))
-            return nil
-        }
+        guard let workspace = await workspaceForTurn() else { return nil }
         // Each connector is looked up again: one removed or switched off in Settings is left
         // out of this turn and the card says so; with none left the turn runs as a plain
         // job (`--safe-mode`, no MCP configuration).
@@ -439,36 +368,9 @@ public actor ClaudeJobSession {
         fileURL.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    private static func failureReason(forStoreError storeError: JobStoreError) -> JobFailureReason {
-        if case .saveFailed(_, let detail) = storeError {
-            return .recordSaveFailed(detail: detail)
-        }
-        return .couldNotStart(detail: storeError.description)
-    }
-
-    // Saves the process so a crash from here on leaves it findable. A process that has
-    // already exited needs no record; its exit event follows.
-    private func recordSessionProcess(_ launchedProcess: AgentProcess) async {
-        guard let processIdentity = SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: launchedProcess.processIdentifier) else { return }
-        do {
-            try await store.recordSessionProcess(processIdentity, for: jobID)
-        } catch {
-            await handleStoreFailure(error)
-        }
-    }
-
-    private func markSessionStarted() async {
-        do {
-            publish(try await store.applyLifecycleEvent(.sessionStarted, to: jobID, at: .now))
-        } catch {
-            // Cancel landed after `run()` last looked: the job is already cancelling, and
-            // `cancel()` may have run before there was a process to interrupt.
-            if case .illegalTransition(.illegalTransition(from: .cancelling, event: .sessionStarted)) = error {
-                interruptTurn()
-                return
-            }
-            await handleStoreFailure(error)
-        }
+    // The interrupt works at every stage after the spawn (FINDINGS §12).
+    func stopTurnCancelledBeforeSessionStarted() {
+        interruptTurn()
     }
 
     // MARK: - Events
@@ -665,7 +567,7 @@ public actor ClaudeJobSession {
             return
         }
         do {
-            publish(try await store.applyLifecycleEvent(.approvalRequested(approvalRequest), to: jobID, at: .now))
+            try await recordKeeper.applyLifecycleEvent(.approvalRequested(approvalRequest))
             pendingApprovalRequestsByID[approvalRequest.requestID] = approvalRequest
         } catch {
             // Being cancelled (or finished): nobody will answer, so deny now rather than
@@ -721,7 +623,7 @@ public actor ClaudeJobSession {
         }
         let turnUsage = turnResult.usageSinceLastResult
         await updateRecord { jobRecord in
-            jobRecord.usage = jobRecord.usage?.adding(turnUsage) ?? turnUsage
+            jobRecord.addTurnUsage(turnUsage)
             jobRecord.latestTurnRefusals = turnRefusals
             if let finalMessage {
                 jobRecord.latestFinalMessage = finalMessage
@@ -749,20 +651,12 @@ public actor ClaudeJobSession {
     // After the process has exited, or when the spawn never happened: frees the session
     // for the next turn, then records the outcome. The outcome decided during the turn
     // wins over `defaultOutcome`; a record that couldn't be saved wins over both.
-    private func releaseSessionAndFinishTurn(defaultOutcome: JobOutcome) async {
+    func releaseSessionAndFinishTurn(defaultOutcome: JobOutcome) async {
         // Read before the release suspends: the turn is over, so a quit landing during
         // the release must not turn its outcome (a crash, say) into an interruption.
-        var turnOutcome = decidedTurnOutcome ?? defaultOutcome
-        do {
-            try await store.releaseSession(for: jobID)
-        } catch {
-            if case .saveFailed(_, let detail) = error {
-                turnOutcome = .failed(reason: .recordSaveFailed(detail: detail))
-            } else {
-                Self.logger.error("Releasing the session of job \(self.jobID.shortID.rawValue, privacy: .public) failed: \(error.description, privacy: .private)")
-            }
-        }
-        await finishTurn(with: turnOutcome)
+        let turnOutcome = decidedTurnOutcome ?? defaultOutcome
+        await dropBrowserTurnToken()
+        await recordKeeper.releaseSessionAndFinishTurn(with: turnOutcome)
     }
 
     // The definition a turn starts: a user's connector as saved, the built-in Mac apps
@@ -773,81 +667,26 @@ public actor ClaudeJobSession {
         return MacAppsConnector.narrowed(currentDefinition, toRequestedGroups: requestedMacAppGroups)
     }
 
-    private func finishTurn(with turnOutcome: JobOutcome) async {
+    func finishTurn(with turnOutcome: JobOutcome) async {
+        await dropBrowserTurnToken()
+        await recordKeeper.finishTurn(with: turnOutcome)
+    }
+
+    private func dropBrowserTurnToken() async {
         if let browserTurnToken, let browserTurnTokenIssuer = configuration.browserTurnTokenIssuer {
             self.browserTurnToken = nil
             await browserTurnTokenIssuer.dropTurnToken(browserTurnToken)
         }
-        do {
-            publish(try await store.applyLifecycleEvent(.turnFinished(turnOutcome), to: jobID, at: .now))
-        } catch {
-            // The outcome is kept in memory either way (that is what the card shows); a
-            // record that couldn't be saved can only be reported.
-            Self.logger.error("Recording the outcome of job \(self.jobID.shortID.rawValue, privacy: .public) failed: \(error.description, privacy: .private)")
-            await publishRecordInMemory()
-        }
     }
 
-    // MARK: - Store
-
-    // Applies a lifecycle event; returns false if the job is failing because the record
-    // couldn't be saved. Other refusals are the caller's misuse and are thrown.
-    private func applyLifecycleEventFailingJobIfUnsaved(_ event: JobLifecycleEvent) async throws(JobSessionError) -> Bool {
-        do {
-            publish(try await store.applyLifecycleEvent(event, to: jobID, at: .now))
-            return true
-        } catch {
-            guard case .saveFailed(_, let detail) = error else { throw .store(error) }
-            await failBecauseRecordCouldNotBeSaved(detail: detail)
-            return false
-        }
-    }
-
-    private func updateRecord(_ change: @Sendable (inout JobRecord) -> Void) async {
-        do {
-            publish(try await store.update(jobID) { jobRecord in change(&jobRecord) })
-        } catch {
-            await handleStoreFailure(error)
-        }
-    }
-
-    private func handleStoreFailure(_ storeError: JobStoreError) async {
-        guard case .saveFailed(_, let detail) = storeError else {
-            Self.logger.error("Job \(self.jobID.shortID.rawValue, privacy: .public) store change refused: \(storeError.description, privacy: .private)")
-            return
-        }
-        await failBecauseRecordCouldNotBeSaved(detail: detail)
-    }
-
-    // A record that can't be saved can't be trusted to hold the session's real state, so
-    // the job fails visibly and its process is stopped (plan revision 2, S11).
-    private func failBecauseRecordCouldNotBeSaved(detail: String) async {
-        stopProcess(decidingOutcome: .failed(reason: .recordSaveFailed(detail: detail)))
-        await publishRecordInMemory()
-    }
+    // MARK: - Stopping
 
     // Decides the turn's outcome and ends the process group; the exit then finishes the
     // turn, and nothing the process prints until then counts.
-    private func stopProcess(decidingOutcome turnOutcome: JobOutcome) {
+    func stopProcess(decidingOutcome turnOutcome: JobOutcome) {
         decideTurnOutcome(turnOutcome)
         isProcessBeingStopped = true
         agentProcess?.terminate()
-    }
-
-    // The first decided outcome wins: a result that arrived before a quit still counts.
-    private func decideTurnOutcome(_ turnOutcome: JobOutcome) {
-        if decidedTurnOutcome == nil {
-            decidedTurnOutcome = turnOutcome
-        }
-    }
-
-    private func publishRecordInMemory() async {
-        guard let jobRecord = await store.record(for: jobID) else { return }
-        publish(jobRecord)
-    }
-
-    private func publish(_ jobRecord: JobRecord) {
-        updatesContinuation.yield(.recordChanged(jobRecord))
     }
 
     // MARK: - Writing to the CLI

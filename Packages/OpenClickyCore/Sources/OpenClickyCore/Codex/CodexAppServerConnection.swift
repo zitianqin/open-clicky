@@ -31,7 +31,7 @@ struct CodexAppServerConnection<RequestPurpose: Sendable>: Sendable {
     enum ResponseRouting: Sendable {
         // `initialize` succeeded (`initialized` has been sent), or failed with a
         // failure ready to report.
-        case initializeAnswered(Result<Void, AgentHarnessFailure>)
+        case initializeAnswered(Result<CodexInitializeResult, AgentHarnessFailure>)
         case answer(to: RequestPurpose, CodexResponse.Outcome)
         // An id this connection never sent.
         case unknownRequest
@@ -100,7 +100,10 @@ struct CodexAppServerConnection<RequestPurpose: Sendable>: Sendable {
                 arguments: ["app-server"] + lockdownArguments,
                 environment: launch.environment,
                 workingDirectoryURL: launch.workingDirectoryURL,
-                generation: generation
+                generation: generation,
+                // A job's commands run in process groups of their own, which a signal to
+                // app-server's group misses (FINDINGS §37, §42).
+                endsDescendantProcessGroupsWhenSignalled: launch.lockdownProfile == .job
             )
         } catch {
             // The error names the executable's path, which contains the user's account
@@ -109,7 +112,7 @@ struct CodexAppServerConnection<RequestPurpose: Sendable>: Sendable {
         }
         var connection = Self(process: process, onWriteFailure: onWriteFailure)
         connection.issueRequest(.initialize) { requestID in
-            CodexClientLine.initializeRequest(requestID: requestID, clientIdentity: CodexClientIdentity(version: clientVersion))
+            CodexClientLine.initializeRequest(requestID: requestID, clientIdentity: CodexClientIdentity(version: clientVersion), lockdownProfile: launch.lockdownProfile)
         }
         return .success(connection)
     }
@@ -159,10 +162,13 @@ struct CodexAppServerConnection<RequestPurpose: Sendable>: Sendable {
             return .answer(to: requestPurpose, response.outcome)
         case .initialize:
             switch response.outcome {
-            case .success:
+            case .success(let resultLine):
                 hasAnsweredInitialize = true
                 send(CodexClientLine.initializedNotification())
-                return .initializeAnswered(.success(()))
+                // Every field is optional, so only a result that isn't an object fails;
+                // it then reads as one without them (a job refuses what it can't check).
+                let initializeResult = (try? CodexResponse.decodeResult(CodexInitializeResult.self, fromResultLine: resultLine)) ?? CodexInitializeResult(codexHome: nil)
+                return .initializeAnswered(.success(initializeResult))
             case .failure(let error):
                 return .initializeAnswered(.failure(AgentHarnessFailure(
                     summary: "Codex rejected initialize",

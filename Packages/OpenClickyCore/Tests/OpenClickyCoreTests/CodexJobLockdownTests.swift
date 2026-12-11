@@ -18,7 +18,17 @@ struct CodexJobLockdownTests {
         "codex-job-sandbox-tcc-surfaces",
     ]
 
-    static let allJobTranscriptFileNames = (jobFixtureNamesWithTheJobArgv + ["codex-job-no-web-no-mcp"]).map { "Jobs/\($0).transcript" }
+    // Recorded later, with other shell environment flags (FINDINGS §41).
+    static let jobFixtureNamesWithOtherShellEnvironmentFlags = [
+        "codex-job-command-environment",
+        "codex-job-command-environment-without-override",
+        "codex-job-skill-read",
+        "codex-job-command-environment-with-user-filters",
+        "codex-job-sigterm-app-server-mid-command",
+        "codex-job-sigkill-app-server-mid-command",
+    ]
+
+    static let allJobTranscriptFileNames = (jobFixtureNamesWithTheJobArgv + ["codex-job-no-web-no-mcp"] + jobFixtureNamesWithOtherShellEnvironmentFlags).map { "Jobs/\($0).transcript" }
 
     // The scrubbed job folder of every job recording.
     private let recordedJobFolderPath = "/private/tmp/openclicky-fixture/job"
@@ -44,9 +54,9 @@ struct CodexJobLockdownTests {
     // MARK: - Lockdown flags
 
     // The job flags must be exactly what the stage-0 spikes ran (and measured as
-    // confining), plus the shell environment override added after them.
+    // confining), plus the shell environment overrides added after them (FINDINGS §41).
     @Test(arguments: jobFixtureNamesWithTheJobArgv)
-    func jobArgumentsAreTheRecordedOnesPlusTheShellEnvironmentOverride(fixtureName: String) throws {
+    func jobArgumentsAreTheRecordedOnesPlusTheShellEnvironmentOverrides(fixtureName: String) throws {
         let recordedArgv = try JSONDecoder().decode([String].self, from: Data(contentsOf: FixtureTranscript.fixtureURL("Jobs/\(fixtureName).argv.json")))
         #expect(recordedArgv[1] == "app-server")
         let recordedLockdownArguments = Array(recordedArgv.dropFirst(2))
@@ -58,10 +68,44 @@ struct CodexJobLockdownTests {
 
         let jobLockdownArguments = try CodexLockdownArguments.arguments(for: .job, disablingMCPServersNamed: recordedMCPServerNames)
         var jobLockdownArgumentsAsRecorded = jobLockdownArguments
-        let shellEnvironmentOverrideIndex = try #require(jobLockdownArguments.firstIndex(of: CodexLockdownArguments.jobShellEnvironmentPolicyOverride))
-        #expect(jobLockdownArguments[shellEnvironmentOverrideIndex - 1] == "-c")
-        jobLockdownArgumentsAsRecorded.removeSubrange((shellEnvironmentOverrideIndex - 1)...shellEnvironmentOverrideIndex)
+        for shellEnvironmentOverride in CodexLockdownArguments.jobShellEnvironmentPolicyOverrides {
+            let overrideIndex = try #require(jobLockdownArgumentsAsRecorded.firstIndex(of: shellEnvironmentOverride))
+            #expect(jobLockdownArgumentsAsRecorded[overrideIndex - 1] == "-c")
+            jobLockdownArgumentsAsRecorded.removeSubrange((overrideIndex - 1)...overrideIndex)
+        }
         #expect(jobLockdownArgumentsAsRecorded == recordedLockdownArguments)
+    }
+
+    // The environment recording ran with exactly today's job flags; its commands saw the
+    // job's own variables, never the user config's `set` ones, which the control run
+    // without the overrides did see (FINDINGS §41).
+    @Test func commandsSeeOnlyTheJobsVariablesUnderTheShellEnvironmentOverrides() throws {
+        let recordedArgv = try JSONDecoder().decode([String].self, from: Data(contentsOf: FixtureTranscript.fixtureURL("Jobs/codex-job-command-environment.argv.json")))
+        // The same `-c` values; the recorder put the overrides in another order, which
+        // doesn't matter as no two set the same key.
+        let recordedLockdownArguments = Array(recordedArgv.dropFirst(2))
+        let jobLockdownArguments = try CodexLockdownArguments.arguments(for: .job, disablingMCPServersNamed: [])
+        #expect(recordedLockdownArguments.sorted() == jobLockdownArguments.sorted())
+
+        let withOverrides = try commandOutputs(in: "Jobs/codex-job-command-environment.transcript")
+        let withoutOverrides = try commandOutputs(in: "Jobs/codex-job-command-environment-without-override.transcript")
+        #expect(withoutOverrides.contains("OPENCLICKY_FIXTURE_SET_TOKEN="))
+        #expect(!withOverrides.contains("OPENCLICKY_FIXTURE_SET_TOKEN=") && !withOverrides.contains("OPENCLICKY_FIXTURE_SET_PLAIN="))
+        #expect(withOverrides.contains("TMPDIR=/private/tmp/openclicky-fixture/job/tmp"))
+
+        // The user's config also has `filters` (including OPENCLICKY_*): app-server still
+        // starts, and the `set` variables still don't reach a command (FINDINGS §41).
+        let withUserFilters = try commandOutputs(in: "Jobs/codex-job-command-environment-with-user-filters.transcript")
+        #expect(withUserFilters.contains("TMPDIR=/private/tmp/openclicky-fixture/job/tmp"))
+        #expect(!withUserFilters.contains("OPENCLICKY_FIXTURE_SET_TOKEN=") && !withUserFilters.contains("OPENCLICKY_FIXTURE_SET_PLAIN="))
+    }
+
+    private func commandOutputs(in fixtureFileName: String) throws -> String {
+        try FixtureTranscript.load(fixtureFileName).compactMap { entry -> String? in
+            guard case .received(let line) = entry, line.contains("\"method\":\"item/completed\""), line.contains("\"type\":\"commandExecution\"") else { return nil }
+            let item = try #require((try CodexFixtures.jsonObject(line)["params"] as? NSDictionary)?["item"] as? NSDictionary)
+            return item["aggregatedOutput"] as? String
+        }.joined(separator: "\n")
     }
 
     @Test func jobFlagsKeepTheShellButNotTheChatsInstructionTrims() throws {

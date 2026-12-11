@@ -160,11 +160,9 @@ struct ClaudeJobProgressTracker {
         }
     }
 
-    // Paths inside the job folder read better relative to it ("output/notes.md").
     private func displayPath(_ path: String) -> String {
         guard let workingDirectoryPath else { return path }
-        let workingDirectoryPrefix = workingDirectoryPath.hasSuffix("/") ? workingDirectoryPath : workingDirectoryPath + "/"
-        return path.hasPrefix(workingDirectoryPrefix) ? String(path.dropFirst(workingDirectoryPrefix.count)) : path
+        return JobWorkspaceLayout.displayPath(path, inJobFolderAt: workingDirectoryPath)
     }
 }
 

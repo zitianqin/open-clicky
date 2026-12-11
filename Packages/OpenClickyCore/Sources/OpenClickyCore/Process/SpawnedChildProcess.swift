@@ -241,6 +241,40 @@ final class SpawnedChildProcess: Sendable {
         }
     }
 
+    // Sends `signalNumber` to the process group of every live descendant of the child
+    // that is in a group of its own: a command an agent starts in a new group (Codex
+    // does, FINDINGS §37) is out of reach of `signalProcessGroup`. Call it before the
+    // child itself is signalled: once the child has exited its descendants belong to
+    // launchd and can't be found from it. Only a group led by a descendant is signalled
+    // (its id is the pid of a process the walk visited): a sandboxed command can join any
+    // group in OpenClicky's session with `setpgid` (FINDINGS §42), such as the chat's
+    // app-server's or another job's, and must not get OpenClicky to signal it. Never
+    // signals the child's group, OpenClicky's own group, or a group id of 1 or less. The
+    // tree is read once, so a process started after the walk isn't reached.
+    func signalDescendantProcessGroups(_ signalNumber: Int32) {
+        reapState.withLock { state in
+            guard state.exitStatus == nil else { return }
+            let ownProcessGroupID = getpgrp()
+            var descendantProcessGroupIDs = Set<pid_t>()
+            var processIdentifiersToVisit = [processIdentifier]
+            var visitedProcessIdentifiers = Set<pid_t>()
+            while let parentProcessIdentifier = processIdentifiersToVisit.popLast() {
+                guard visitedProcessIdentifiers.insert(parentProcessIdentifier).inserted else { continue }
+                for childProcessIdentifier in Self.listedProcessIdentifiers(type: PROC_PPID_ONLY, typeInformation: parentProcessIdentifier) {
+                    guard let childIdentity = SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: childProcessIdentifier) else { continue }
+                    processIdentifiersToVisit.append(childProcessIdentifier)
+                    let childProcessGroupID = childIdentity.processGroupID
+                    if childProcessGroupID > 1, childProcessGroupID != processIdentifier, childProcessGroupID != ownProcessGroupID {
+                        descendantProcessGroupIDs.insert(childProcessGroupID)
+                    }
+                }
+            }
+            for descendantProcessGroupID in descendantProcessGroupIDs where visitedProcessIdentifiers.contains(descendantProcessGroupID) {
+                kill(-descendantProcessGroupID, signalNumber)
+            }
+        }
+    }
+
     private func startMonitoringForExit() {
         let exitEventSource = DispatchSource.makeProcessSource(
             identifier: processIdentifier,
@@ -392,21 +426,25 @@ final class SpawnedChildProcess: Sendable {
 
     // The processes other than the (zombie) child still in its group, zombies left out.
     private func otherLiveProcessGroupMembers() -> [pid_t] {
-        let processGroupID = processIdentifier
-        let listedByteCount = proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(processGroupID), nil, 0)
+        Self.listedProcessIdentifiers(type: PROC_PGRP_ONLY, typeInformation: processIdentifier).filter { memberProcessIdentifier in
+            memberProcessIdentifier != processIdentifier
+                && SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: memberProcessIdentifier) != nil
+        }
+    }
+
+    // The processes `proc_listpids` lists for `type` (`PROC_PGRP_ONLY`: a group's members;
+    // `PROC_PPID_ONLY`: a parent's children), zombies included.
+    private static func listedProcessIdentifiers(type: Int32, typeInformation: pid_t) -> [pid_t] {
+        let listedByteCount = proc_listpids(UInt32(type), UInt32(typeInformation), nil, 0)
         guard listedByteCount > 0 else { return [] }
         // Room for a few processes joining between the two calls.
         let roomForLateJoiners = 16
-        var memberProcessIdentifiers = [pid_t](repeating: 0, count: Int(listedByteCount) / MemoryLayout<pid_t>.stride + roomForLateJoiners)
-        let filledByteCount = memberProcessIdentifiers.withUnsafeMutableBytes { buffer in
-            proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(processGroupID), buffer.baseAddress, Int32(buffer.count))
+        var listedProcessIdentifiers = [pid_t](repeating: 0, count: Int(listedByteCount) / MemoryLayout<pid_t>.stride + roomForLateJoiners)
+        let filledByteCount = listedProcessIdentifiers.withUnsafeMutableBytes { buffer in
+            proc_listpids(UInt32(type), UInt32(typeInformation), buffer.baseAddress, Int32(buffer.count))
         }
         guard filledByteCount > 0 else { return [] }
-        return memberProcessIdentifiers.prefix(Int(filledByteCount) / MemoryLayout<pid_t>.stride).filter { memberProcessIdentifier in
-            memberProcessIdentifier > 0
-                && memberProcessIdentifier != processIdentifier
-                && SystemJobProcessLivenessChecker.identityOfRunningProcess(processIdentifier: memberProcessIdentifier) != nil
-        }
+        return listedProcessIdentifiers.prefix(Int(filledByteCount) / MemoryLayout<pid_t>.stride).filter { $0 > 0 }
     }
 
     private func reapIfExited() {

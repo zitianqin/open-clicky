@@ -427,8 +427,8 @@ actor CodexHarness: AgentHarness {
         case .error(let errorNotification):
             // The message can quote the request, so it is private.
             Self.logger.error("Codex reported an error (will retry: \(errorNotification.willRetry, privacy: .public)): \(errorNotification.error.message, privacy: .private)")
-        case .itemLifecycle(_, let itemType) where !CodexActivityPolicy.chat.allowsItemType(itemType):
-            Self.logger.error("Codex started a forbidden \(itemType, privacy: .public) item; stopping the turn")
+        case .itemLifecycle(_, let item, _) where !CodexActivityPolicy.chat.allowsItemType(item.type):
+            Self.logger.error("Codex started a forbidden \(item.type, privacy: .public) item; stopping the turn")
         case .itemActivity(_, let itemType) where !CodexActivityPolicy.chat.allowsItemType(itemType):
             Self.logger.error("Codex reported forbidden \(itemType, privacy: .public) activity; stopping the turn")
         case .hookActivity(let method):
@@ -616,7 +616,7 @@ actor CodexHarness: AgentHarness {
                     replaceProcess()
                 }
             case .declineServerRequest(let requestID):
-                currentConnection?.send(CodexClientLine.declineServerRequest(requestID: requestID))
+                currentConnection?.send(CodexClientLine.declineServerRequest(requestID: requestID, message: CodexActivityPolicy.chat.declinedServerRequestMessage))
             case .deliverTextDelta(let agentTurnID, let textDelta):
                 waitingTurns[agentTurnID]?.onTextDelta(textDelta)
             case .completeTurn(let agentTurnID, let answerText):
