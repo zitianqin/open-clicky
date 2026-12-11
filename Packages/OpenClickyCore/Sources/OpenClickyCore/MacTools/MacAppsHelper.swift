@@ -93,6 +93,11 @@ public enum MacAppsHelper {
                 jobsAgentFolderURL: jobsAgentFolderURL,
                 consentGrantedFolderURLs: helperArguments.grantedConsentFolderPaths.map { URL(filePath: $0, directoryHint: .isDirectory) })
         }
+        if enabledGroups.contains(.browserRead) {
+            // Without a token (a turn the app gave none) every call is refused as not
+            // connected; the other groups still work.
+            backends.browser = BrowserBrokerConnection(turnToken: BrowserHelperTurnToken.fromEnvironment())
+        }
         do throws(MacToolboxConfigurationError) {
             return try MacToolbox(enabledGroups: enabledGroups, backends: backends, jobFolderURL: jobFolderURL, timeZone: timeZone)
         } catch {

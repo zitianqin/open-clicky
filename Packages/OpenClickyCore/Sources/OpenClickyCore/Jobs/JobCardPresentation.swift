@@ -255,9 +255,44 @@ public struct JobApprovalCardText: Hashable, Sendable {
             return [hostLine(for: address), address]
         case .connectorTool(let connectorName, let toolName):
             return ["Connector: \(connectorName)", "Tool: \(toolName)"]
+        case .browserTabList:
+            return ["List the browser tabs you shared with OpenClicky"]
+        case .browserPageRead(let pageTitle, let address):
+            return [browserReadLine(pageTitle: pageTitle, address: address), address]
         case .unspecified:
             return []
         }
+    }
+
+    // "Read “<title>” on <host>": the title is the page's own words, quoted, so every
+    // double quotation mark in it is written out as `\u{…}` and a title can't close the
+    // quote early and add text that reads as the card's ("Inbox” on mail.example.com").
+    // The host comes from the one host reader; without one the card says to check the
+    // full address, which the next line shows.
+    private static func browserReadLine(pageTitle: String?, address: String) -> String {
+        let pageNamed = pageTitle.map { "“\(showingDoubleQuotationMarks(in: $0))”" } ?? "a shared tab"
+        guard let host = WebAddressHost.unambiguousHost(of: address) else {
+            return "Read \(pageNamed), on a site that can't be read: check the full address"
+        }
+        return "Read \(pageNamed) on \(host)"
+    }
+
+    // The marks that open or close a double quotation in common scripts and fonts.
+    static let doubleQuotationMarkScalars: Set<Unicode.Scalar> = [
+        "\u{0022}", "\u{00AB}", "\u{00BB}", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}",
+        "\u{2033}", "\u{301D}", "\u{301E}", "\u{301F}", "\u{FF02}",
+    ]
+
+    static func showingDoubleQuotationMarks(in text: String) -> String {
+        var shownText = ""
+        for unicodeScalar in text.unicodeScalars {
+            guard doubleQuotationMarkScalars.contains(unicodeScalar) else {
+                shownText.unicodeScalars.append(unicodeScalar)
+                continue
+            }
+            shownText += "\\u{\(String(format: "%04X", unicodeScalar.value))}"
+        }
+        return shownText
     }
 
     private static func hostLine(for address: String) -> String {

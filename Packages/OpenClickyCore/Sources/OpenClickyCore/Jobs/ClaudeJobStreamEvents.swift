@@ -248,7 +248,20 @@ extension JobApprovalTarget {
         // The tool is matched by the server name the record fixes, and named on the card by
         // the connector's name in Settings now, which is what the user knows it by.
         if let turnConnector = turnConnectors.first(where: { toolName.hasPrefix($0.attachment.toolNamePrefix) }) {
-            return .connectorTool(connectorName: turnConnector.definition.displayName, toolName: String(toolName.dropFirst(turnConnector.attachment.toolNamePrefix.count)))
+            let serverToolName = String(toolName.dropFirst(turnConnector.attachment.toolNamePrefix.count))
+            // The built-in connector's browser tools say what they read (plan Revision 1
+            // item 10) rather than naming the connector.
+            if MacAppsConnector.isReserved(turnConnector.definition.id), let browserToolName = BrowserToolName(rawValue: serverToolName) {
+                switch browserToolName {
+                case .listSharedTabs:
+                    return .browserTabList
+                case .readPage:
+                    if let address = toolInput[field: "url"]?.asString {
+                        return .browserPageRead(pageTitle: toolInput[field: "title"]?.asString, address: address)
+                    }
+                }
+            }
+            return .connectorTool(connectorName: turnConnector.definition.displayName, toolName: serverToolName)
         }
         if ClaudeJobToolName(rawValue: toolName) == .webFetch, let url = toolInput[field: "url"]?.asString {
             return .url(url)

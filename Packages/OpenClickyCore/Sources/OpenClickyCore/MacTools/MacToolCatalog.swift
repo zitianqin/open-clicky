@@ -1,13 +1,17 @@
 import Foundation
 
-// The Mac apps connector's groups, each with its own switch in Settings and its own
-// permission (plan D11). The helper is told the enabled ones by raw value on its command
-// line, so a switch turned off removes its tools from the next turn.
+// The Mac apps connector's groups, each with its own switch in Settings and, for the
+// four Mac apps, its own permission (plan D11). The helper is told the enabled ones by
+// raw value on its command line, so a switch turned off removes its tools from the next
+// turn. The browser group (M7 plan B9) rides in the same helper and the same `apps=`
+// field, so the askEachTime-only and no-routines rules hold for it unchanged; its switch
+// is on Settings' Browser tab rather than with the Mac apps.
 public enum MacToolGroup: String, CaseIterable, Codable, Hashable, Sendable {
     case calendar
     case reminders
     case contacts
     case files
+    case browserRead = "browser-read"
 
     public var displayName: String {
         switch self {
@@ -15,7 +19,14 @@ public enum MacToolGroup: String, CaseIterable, Codable, Hashable, Sendable {
         case .reminders: return "Reminders"
         case .contacts: return "Contacts"
         case .files: return "Files"
+        case .browserRead: return "Browser"
         }
+    }
+
+    // Whether the group's switch is on Settings' Browser tab rather than in the Mac apps
+    // section of Connectors.
+    public var isBrowserGroup: Bool {
+        self == .browserRead
     }
 
     // What a job can do with the group, in a few lowercase words, for the chat prompt's
@@ -27,17 +38,25 @@ public enum MacToolGroup: String, CaseIterable, Codable, Hashable, Sendable {
         case .reminders: return "list, add and complete reminders"
         case .contacts: return "look someone up"
         case .files: return "spotlight search, copy a found file into the job's folder"
+        case .browserRead: return "list the browser tabs the user shared with OpenClicky and read one's text"
         }
     }
 
     public var toolNames: [MacToolName] {
         MacToolName.allCases.filter { $0.group == self }
     }
+
+    // Every tool name the helper lists for the group: the Mac apps' own, or the browser's
+    // (`BrowserToolName`, a list of its own, since its tools are described and checked
+    // by `Browser/`).
+    var listedToolNames: [String] {
+        isBrowserGroup ? BrowserToolName.allCases.map(\.rawValue) : toolNames.map(\.rawValue)
+    }
 }
 
-// Every tool the connector can offer. The one list of names: the server's `tools/list`,
-// its dispatch and the init check that a turn lists only its groups' tools
-// (`MacAppsHelperArguments.allowedToolNames`).
+// Every Mac apps tool the connector can offer (the browser group's are `BrowserToolName`).
+// The one list of names: the server's `tools/list`, its dispatch and the init check that a
+// turn lists only its groups' tools (`MacAppsHelperArguments.allowedToolNames`).
 public enum MacToolName: String, CaseIterable, Hashable, Sendable {
     case calendarListEvents = "calendar_list_events"
     case calendarCreateEvent = "calendar_create_event"
@@ -56,6 +75,7 @@ public enum MacToolName: String, CaseIterable, Hashable, Sendable {
         case .spotlightSearch, .copyFileIntoJob: return .files
         }
     }
+
 }
 
 // What each tool takes, as the JSON Schema the model sees. The same names and limits are
@@ -64,6 +84,7 @@ public enum MacToolName: String, CaseIterable, Hashable, Sendable {
 enum MacToolCatalog {
     static func definition(of toolName: MacToolName) -> MCPToolDefinition {
         switch toolName {
+
         case .calendarListEvents:
             return MCPToolDefinition(
                 name: toolName.rawValue,

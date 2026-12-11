@@ -235,6 +235,25 @@ struct RoutineRunsJobCenterTests {
         await harness.jobCenter.shutDown()
     }
 
+    // Nor the browser (M7 plan Revision 1 item 9): with only the browser group switched on,
+    // a run at askEachTime still gets no Mac apps helper, so it can never read a tab.
+    @Test(.timeLimit(.minutes(1)))
+    func routineRunsNeverGetTheBrowser() async throws {
+        let harness = Harness.make()
+        defer { harness.remove() }
+        await harness.jobCenter.start()
+        let (routineRecord, _) = try await makeHourlyRoutine(on: harness.jobCenter, autonomyLevel: .askEachTime)
+        let browserOnly = try #require(MacAppsConnector.definition(helperExecutablePath: "/Applications/OpenClicky.app/Contents/MacOS/openclicky-mac-tools", enabledGroups: [.browserRead], grantedConsentFolderPaths: []))
+        guard case .started(let jobID) = await harness.jobCenter.runRoutineNow(routineRecord.id, modelIdentifier: "", skillsForNewRun: [], connectorsForNewRun: [browserOnly]) else {
+            Issue.record("Run now should start a run")
+            return
+        }
+        let runRecord = await harness.jobCenter.store.record(for: jobID)
+        #expect(runRecord?.attachedConnectors == [])
+        #expect(runRecord?.requestedMacAppGroups == [])
+        await harness.jobCenter.shutDown()
+    }
+
     // Run now waits for Turn on and for the last run to finish; it spends no occurrence.
     @Test(.timeLimit(.minutes(1)))
     func runNowIsRefusedBeforeTurnOnAndWhileARunIsUnfinished() async throws {

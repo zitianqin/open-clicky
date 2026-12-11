@@ -16,6 +16,12 @@ struct MacAppsJobDirectiveTests {
             == .success(.start(title: "Plan my week", brief: "Plan it.", requestedMacAppGroups: [.calendar, .reminders])))
     }
 
+    // The browser group rides in the same field (M7 plan B9).
+    @Test func theAppsFieldAsksForTheBrowser() {
+        #expect(jobDirective(ofReply: "on it. [JOB:start:Sum up my tab|apps=browser-read,files]\nSum it up.")
+            == .success(.start(title: "Sum up my tab", brief: "Sum it up.", requestedMacAppGroups: [.files, .browserRead])))
+    }
+
     // Every tag written before the field still reads as it did, an unescaped "|" included.
     @Test func tagsWithoutTheFieldReadAsBefore() {
         #expect(jobDirective(ofReply: "ok. [JOB:start:Notes] Write them.") == .success(.start(title: "Notes", brief: "Write them.")))

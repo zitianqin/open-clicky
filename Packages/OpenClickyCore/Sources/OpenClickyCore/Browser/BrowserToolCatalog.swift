@@ -26,12 +26,13 @@ enum BrowserToolCatalog {
             return MCPToolDefinition(
                 name: toolName.rawValue,
                 title: "Read shared browser tab",
-                description: "Reads one shared tab: its title, its url now, its visible text (at most \(limits.maximumPageTextUnicodeScalarCount) characters) and up to \(limits.maximumListedElementCount) headings, links, buttons and fields with their labels. It is refused if the tab has moved to another address since \(BrowserToolName.listSharedTabs.rawValue) gave its url. \(pageNotice)",
+                description: "Reads one shared tab: its title, its url now, its visible text (at most \(limits.maximumPageTextUnicodeScalarCount) characters) and up to \(limits.maximumListedElementCount) headings, links, buttons and fields with their labels. It is refused if the tab has moved to another address since \(BrowserToolName.listSharedTabs.rawValue) gave its url, or wasn't listed by it in this job turn. \(pageNotice)",
                 inputSchema: MacToolCatalog.objectSchema(properties: [
                     "browser": integerSchema("The tab's browser, as \(BrowserToolName.listSharedTabs.rawValue) gave it.", allowedRange: BrowserToolInput.allowedBrowserNumbers),
                     "tab": integerSchema("The tab, as \(BrowserToolName.listSharedTabs.rawValue) gave it.", allowedRange: BrowserToolInput.allowedTabIDs),
                     "url": MacToolCatalog.stringSchema("The tab's url exactly as \(BrowserToolName.listSharedTabs.rawValue) gave it.", maximumLength: limits.maximumAddressUTF8ByteCount),
-                ], required: ["browser", "tab", "url"]),
+                    "title": MacToolCatalog.stringSchema("The tab's title exactly as \(BrowserToolName.listSharedTabs.rawValue) gave it; the user sees it when asked to allow the read.", maximumLength: BrowserToolInput.maximumListedTitleCharacterCount),
+                ], required: ["browser", "tab", "url", "title"]),
                 isReadOnly: true)
         }
     }

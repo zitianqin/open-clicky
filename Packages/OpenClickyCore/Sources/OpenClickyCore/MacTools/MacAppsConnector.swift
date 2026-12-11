@@ -240,6 +240,6 @@ public struct MacAppsHelperArguments: Hashable, Sendable {
     // The `mcp__…` tool names a turn may list for this server: only the enabled groups'
     // (plan: the init check fails a job whose Mac apps server lists any other).
     public var allowedToolNames: Set<String> {
-        Set(MacToolName.allCases.filter { enabledGroups.contains($0.group) }.map(\.rawValue))
+        Set(enabledGroups.flatMap(\.listedToolNames))
     }
 }

@@ -153,13 +153,13 @@ struct ConnectorJobSessionTests {
         }
     }
 
-    // A turn that starts the Mac apps helper gives it a fresh browser token in its own
-    // server's env on fd 3 (never argv, the CLI's environment or the record), and drops
-    // the token when the turn ends.
+    // A turn that starts the Mac apps helper with the browser group gives it a fresh
+    // browser token in its own server's env on fd 3 (never argv, the CLI's environment or
+    // the record), and drops the token when the turn ends.
     @Test(.timeLimit(.minutes(1)))
     func macAppsTurnGetsABrowserTokenOnlyOnFileDescriptor3AndDropsItAfter() async throws {
-        let macApps = try #require(MacAppsConnector.definition(helperExecutablePath: "/usr/bin/true", enabledGroups: [.contacts], grantedConsentFolderPaths: []))
-        let harness = try await Harness.make(connector: macApps, requestedMacAppGroups: [.contacts])
+        let macApps = try #require(MacAppsConnector.definition(helperExecutablePath: "/usr/bin/true", enabledGroups: [.contacts, .browserRead], grantedConsentFolderPaths: []))
+        let harness = try await Harness.make(connector: macApps, requestedMacAppGroups: [.contacts, .browserRead])
         defer { harness.remove() }
         let tokenIssuer = FakeBrowserTurnTokenIssuer()
         let (fakeCLI, finalRecord) = try await harness.runTurn(scriptBody: [
@@ -182,6 +182,27 @@ struct ConnectorJobSessionTests {
         }
         let recordFileURL = harness.scratchFolderURL.appending(path: "store/\(harness.jobRecord.id.uuid.uuidString)/job.json")
         #expect(try !String(contentsOf: recordFileURL, encoding: .utf8).contains(turnToken))
+    }
+
+    // A helper without the browser group gets no token, so it can't reach the broker.
+    @Test(.timeLimit(.minutes(1)))
+    func macAppsTurnWithoutTheBrowserGroupGetsNoToken() async throws {
+        let macApps = try #require(MacAppsConnector.definition(helperExecutablePath: "/usr/bin/true", enabledGroups: [.contacts, .browserRead], grantedConsentFolderPaths: []))
+        let harness = try await Harness.make(connector: macApps, requestedMacAppGroups: [.contacts])
+        defer { harness.remove() }
+        let tokenIssuer = FakeBrowserTurnTokenIssuer()
+        let (_, finalRecord) = try await harness.runTurn(scriptBody: [
+            "cat <&3 > '\(harness.configurationLogURL.path)'",
+            FakeClaudeJobCLI.emit(harness.initialization(serverStatus: "connected", listedToolNames: [])),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.assistantText),
+            FakeClaudeJobCLI.emit(FakeClaudeJobCLI.successfulResult(spokenSummary: "Done.")),
+            FakeClaudeJobCLI.logStandardInputUntilClosed,
+        ].joined(separator: "\n"), secretReader: FakeConnectorSecretReader(), browserTurnTokenIssuer: tokenIssuer)
+
+        #expect(finalRecord.lifecycleState == .finished(outcome: .completed))
+        #expect(await tokenIssuer.issuedTokens.isEmpty)
+        let configuration = try JSONDecoder().decode(JobJSONValue.self, from: Data(contentsOf: harness.configurationLogURL))
+        #expect(configuration[field: "mcpServers"]?[field: macApps.attachment.serverName]?[field: "env"] == .object([:]))
     }
 
     // A connector that didn't connect only has no tools: the turn goes on and completes,

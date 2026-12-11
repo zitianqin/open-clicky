@@ -190,7 +190,8 @@ private struct MacAppsConnectorSection: View {
                     .padding(.bottom, 4)
             }
 
-            ForEach(MacToolGroup.allCases, id: \.self) { toolGroup in
+            // The browser group's switch is on the Browser tab.
+            ForEach(MacToolGroup.allCases.filter { !$0.isBrowserGroup }, id: \.self) { toolGroup in
                 groupRow(toolGroup)
                 if toolGroup == .files && macAppsConnectorSettings.enabledGroups.contains(.files) {
                     consentFoldersRow
@@ -238,6 +239,7 @@ private struct MacAppsConnectorSection: View {
         case .reminders: return "Jobs can list, add and complete reminders."
         case .contacts: return "Jobs can look up names, emails and phone numbers."
         case .files: return "Jobs can search with Spotlight and copy a file they found."
+        case .browserRead: return "Jobs can read the browser tabs you share."
         }
     }
 
@@ -247,6 +249,7 @@ private struct MacAppsConnectorSection: View {
         case .reminders: return "checklist"
         case .contacts: return "person.crop.circle"
         case .files: return "doc.text.magnifyingglass"
+        case .browserRead: return "globe"
         }
     }
 

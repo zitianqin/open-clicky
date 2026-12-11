@@ -56,6 +56,11 @@ public enum JobApprovalTarget: Codable, Hashable, Sendable {
     // A tool of one of the job's connectors (`mcp__<server>__<tool>`), named by the
     // connector's display name from the job's record, never by text the server sent.
     case connectorTool(connectorName: String, toolName: String)
+    // The browser tools of the built-in Mac apps connector (M7). Listing shared tabs names
+    // nothing; a read names the tab's title as the listing gave it (the helper refuses a
+    // read whose title, address, browser and tab it didn't list in the turn) and the address.
+    case browserTabList
+    case browserPageRead(pageTitle: String?, address: String)
     // The CLI names no command, path or address for this tool (WebSearch…).
     case unspecified
 }
