@@ -154,7 +154,7 @@ final class AppUpdater: ObservableObject {
         updaterLaunchTracker.updaterGone()
     }
 
-        private func observeUpdater() {
+    private func observeUpdater() {
         let distributedNotificationCenter = DistributedNotificationCenter.default()
         distributedNotificationObservers.append(distributedNotificationCenter.addObserver(
             forName: UpdaterMessage.updaterReadyNotification,
