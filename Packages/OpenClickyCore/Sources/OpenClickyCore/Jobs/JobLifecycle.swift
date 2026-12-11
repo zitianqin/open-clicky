@@ -88,6 +88,11 @@ public enum JobFailureReason: Codable, Hashable, Sendable, CustomStringConvertib
     // Counts toward a routine's failure streak like any failure, so a routine whose
     // limit is too low for its work pauses instead of failing every run.
     case reachedSpendLimit
+    // The agent did something its job's lockdown doesn't allow (a Codex job started a
+    // sub-agent, an MCP server or a tool it doesn't have, or its sandbox settings
+    // changed), so the turn was stopped and its thread thrown away. Resumable: the next
+    // turn starts a new thread from the record (`CodexJobLaunch.turnText`).
+    case forbiddenAgentActivity(description: String)
     // The job's record couldn't be written, so its state on disk can't be trusted.
     case recordSaveFailed(detail: String)
     // The job folder was moved or deleted, so the session can't carry on there.
@@ -97,7 +102,7 @@ public enum JobFailureReason: Codable, Hashable, Sendable, CustomStringConvertib
     // can't be trusted to hold the session's real state.
     var allowsResume: Bool {
         switch self {
-        case .couldNotStart, .agentReportedError, .processExitedUnexpectedly, .agentConversationNotFound, .reachedSpendLimit:
+        case .couldNotStart, .agentReportedError, .processExitedUnexpectedly, .agentConversationNotFound, .reachedSpendLimit, .forbiddenAgentActivity:
             return true
         case .recordSaveFailed, .workspaceFolderMissing:
             return false
@@ -117,6 +122,8 @@ public enum JobFailureReason: Codable, Hashable, Sendable, CustomStringConvertib
         case .reachedSpendLimit:
             // Claude Code checks the limit after each request (FINDINGS §29).
             return "It reached its spending limit for one turn. The limit is checked after each request, so it can go slightly over. Each Resume gets a fresh limit."
+        case .forbiddenAgentActivity(let description):
+            return description
         case .recordSaveFailed(let detail):
             return "OpenClicky couldn't save this job: \(detail)"
         case .workspaceFolderMissing(let path):

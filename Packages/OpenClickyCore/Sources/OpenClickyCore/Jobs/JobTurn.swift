@@ -20,15 +20,26 @@ public enum JobTurn: Codable, Sendable, Hashable {
     // earlier turn's model answered, or the agent lost the conversation) carries the
     // brief too, since this conversation has never seen it.
     func text(of jobRecord: JobRecord, isNewConversation: Bool) -> String {
-        let laterTurnText: String
-        switch self {
-        case .initialBrief:
-            return jobRecord.brief
-        case .followUp(let message):
-            laterTurnText = message
-        case .continueWhereItStopped:
-            laterTurnText = Self.continueWhereItStoppedText
-        }
+        guard let laterTurnText else { return jobRecord.brief }
         return isNewConversation ? jobRecord.brief + "\n\n" + laterTurnText : laterTurnText
     }
+
+    // What a turn after the first says: the user's message or the carry-on line. Nil for
+    // the brief.
+    var laterTurnText: String? {
+        switch self {
+        case .initialBrief:
+            return nil
+        case .followUp(let message):
+            return message
+        case .continueWhereItStopped:
+            return Self.continueWhereItStoppedText
+        }
+    }
+}
+
+// A turn the agent finished with its final message (`JobRecord.answeredTurns`).
+public struct JobAnsweredTurn: Codable, Hashable, Sendable {
+    public let turn: JobTurn
+    public let finalMessage: JobFinalMessage
 }

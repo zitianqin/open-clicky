@@ -876,3 +876,22 @@ USER, LANG, TMPDIR = the job's tmp/, CODEX_HOME), with the job lockdown; the job
   first"), Codex read the skill with `cat skills/greeting-style/SKILL.md` and followed it. "Read" isn't a tool name
   Codex needs.
 
+## 41. A job session against the real app-server: the settings report, and signals mid-command (M1 CJ3a review) — measured, Codex 0.167.0
+
+- **`thread/settings/updated` comes only with the experimental API.** `CodexJobSession` run live (not replayed)
+  initialized with `capabilities.experimentalApi:false`, as the chat does: app-server sent no
+  `thread/settings/updated`, so the session's check stopped the job at its first command ("started work before
+  reporting the job's sandbox settings"). Every job fixture was recorded with `experimentalApi:true`, which is why
+  the replay tests passed. With `experimentalApi:true` the report came once, after `thread/started`, before the turn
+  acted, as in the recordings. A job's `initialize` now asks for it; the chat's doesn't.
+- **SIGTERM to app-server's group mid-command** (`codex-job-sigterm-app-server-mid-command`, a `sleep` running):
+  app-server exited 0 and the command was gone, as with stdin closed (§37).
+- **SIGKILL to app-server's group mid-command** (`codex-job-sigkill-app-server-mid-command`): the command, in its
+  own group, survived, reparented to launchd (ppid 1). This is the end of `AgentProcess.shutDown()`'s escalation,
+  and a crash of app-server looks the same.
+- **Design:** a job's app-server is launched with `endsDescendantProcessGroupsWhenSignalled`: before app-server is
+  signalled (Force stop, a failed write, `shutDown()`'s SIGTERM and SIGKILL steps), every process group its
+  descendants started gets SIGKILL. Live, through `CodexJobSession` with a scratch `CODEX_HOME`: a job running
+  `sleep 519`, then Cancel and Force stop, finished cancelled with no `sleep` left. A job writing `output/a.txt`
+  completed with its final message, usage and the file. Launch recovery can't find commands an earlier OpenClicky's
+  app-server left behind once they are reparented: not fixed.

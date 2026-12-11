@@ -58,6 +58,7 @@ final class AgentProcess: Sendable {
     let events: AsyncStream<AgentProcessEvent>
 
     private let spawnedChildProcess: SpawnedChildProcess
+    private let endsDescendantProcessGroupsWhenSignalled: Bool
     private let standardErrorRingBuffer: StandardErrorRingBuffer
     // Writes and the final close are serialised here: a line is never interleaved with
     // another, and `FileHandle.write(contentsOf:)` may block while the pipe is full,
@@ -75,9 +76,10 @@ final class AgentProcess: Sendable {
         standardErrorRingBuffer.contents
     }
 
-    private init(generation: Int, spawnedChildProcess: SpawnedChildProcess) {
+    private init(generation: Int, spawnedChildProcess: SpawnedChildProcess, endsDescendantProcessGroupsWhenSignalled: Bool) {
         self.generation = generation
         self.spawnedChildProcess = spawnedChildProcess
+        self.endsDescendantProcessGroupsWhenSignalled = endsDescendantProcessGroupsWhenSignalled
         self.standardErrorRingBuffer = StandardErrorRingBuffer(capacityInBytes: Self.standardErrorRetentionByteCount)
         self.standardInputQueue = DispatchQueue(label: "com.openclicky.core.agent-process-stdin.\(generation)")
 
@@ -122,6 +124,10 @@ final class AgentProcess: Sendable {
     // `endsProcessGroupOnExit`: whatever the child leaves in its process group is ended
     // before it is reaped (`ChildProcessGroupEnding`), with `gracefulExitPeriod` between
     // SIGTERM and SIGKILL.
+    // `endsDescendantProcessGroupsWhenSignalled`: before the child is signalled
+    // (`terminate()`, `shutDown()`'s escalation), every process group its descendants
+    // started is killed (`SpawnedChildProcess.signalDescendantProcessGroups`), for a CLI
+    // that runs commands in groups of their own.
     static func launch(
         executableURL: URL,
         arguments: [String],
@@ -129,7 +135,8 @@ final class AgentProcess: Sendable {
         workingDirectoryURL: URL,
         generation: Int,
         extraInput: ExtraInput? = nil,
-        endsProcessGroupOnExit: Bool = false
+        endsProcessGroupOnExit: Bool = false,
+        endsDescendantProcessGroupsWhenSignalled: Bool = false
     ) throws -> AgentProcess {
         _ = ignoreBrokenPipeSignals
         let extraInputSockets = try extraInput.map { _ in try makeSocketPair() }
@@ -164,7 +171,7 @@ final class AgentProcess: Sendable {
         if let extraInput, let extraInputSockets {
             writeExtraInput(extraInput.contents, to: extraInputSockets.parentEnd)
         }
-        return AgentProcess(generation: generation, spawnedChildProcess: spawnedChildProcess)
+        return AgentProcess(generation: generation, spawnedChildProcess: spawnedChildProcess, endsDescendantProcessGroupsWhenSignalled: endsDescendantProcessGroupsWhenSignalled)
     }
 
     static let extraInputWritingQueueLabel = "com.openclicky.core.agent-process-extra-input"
@@ -255,7 +262,7 @@ final class AgentProcess: Sendable {
     // Returns immediately; await `waitForExit()` to know when it is gone.
     func shutDown() {
         closeStandardInput()
-        Task.detached { [spawnedChildProcess] in
+        Task.detached { [spawnedChildProcess, endsDescendantProcessGroupsWhenSignalled] in
             for escalationSignal in [SIGTERM, SIGKILL] {
                 do {
                     try await Task.sleep(for: Self.gracefulExitPeriod)
@@ -264,6 +271,9 @@ final class AgentProcess: Sendable {
                     // rather than leave a child behind.
                 }
                 guard !spawnedChildProcess.hasExited else { return }
+                if endsDescendantProcessGroupsWhenSignalled {
+                    spawnedChildProcess.signalDescendantProcessGroups(SIGKILL)
+                }
                 spawnedChildProcess.signalProcessGroup(escalationSignal)
             }
         }
@@ -276,9 +286,14 @@ final class AgentProcess: Sendable {
         spawnedChildProcess.signalProcessGroup(SIGINT)
     }
 
-    // Stops the child immediately (SIGTERM to its process group), for when there is no
-    // time to wait for a graceful exit.
+    // Stops the child immediately (SIGTERM to its process group, after SIGKILL to its
+    // descendants' groups when asked at launch), for when there is no time to wait for a
+    // graceful exit. Descendants get SIGKILL because nothing follows up on them: once the
+    // child has gone they can no longer be found.
     func terminate() {
+        if endsDescendantProcessGroupsWhenSignalled {
+            spawnedChildProcess.signalDescendantProcessGroups(SIGKILL)
+        }
         spawnedChildProcess.signalProcessGroup(SIGTERM)
     }
 

@@ -24,6 +24,8 @@ struct CodexJobLockdownTests {
         "codex-job-command-environment-without-override",
         "codex-job-skill-read",
         "codex-job-command-environment-with-user-filters",
+        "codex-job-sigterm-app-server-mid-command",
+        "codex-job-sigkill-app-server-mid-command",
     ]
 
     static let allJobTranscriptFileNames = (jobFixtureNamesWithTheJobArgv + ["codex-job-no-web-no-mcp"] + jobFixtureNamesWithOtherShellEnvironmentFlags).map { "Jobs/\($0).transcript" }

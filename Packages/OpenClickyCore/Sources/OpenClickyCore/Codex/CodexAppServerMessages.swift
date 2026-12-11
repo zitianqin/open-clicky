@@ -159,8 +159,8 @@ struct CodexResponseError: Sendable, Equatable, Decodable {
 enum CodexServerNotification: Sendable, Equatable {
     // `item/agentMessage/delta`: a piece of the answer text.
     case agentMessageDelta(codexTurnID: String, delta: String)
-    // `item/started` and `item/completed`.
-    case itemLifecycle(codexTurnID: String, itemType: CodexThreadItemType)
+    // `item/started` (`isStarting`) and `item/completed`.
+    case itemLifecycle(codexTurnID: String, item: CodexThreadItem, isStarting: Bool)
     // Any other item-scoped notification, `item/<itemType>/<event>`, for example
     // `item/reasoning/textDelta` or `item/commandExecution/outputDelta`.
     case itemActivity(codexTurnID: String?, itemType: CodexThreadItemType)
@@ -224,7 +224,7 @@ enum CodexServerNotification: Sendable, Equatable {
                 return .agentMessageDelta(codexTurnID: parameters.turnId, delta: parameters.delta)
             case .itemStarted, .itemCompleted:
                 let parameters = try decodeParameters(ItemLifecycleParameters.self, from: lineData)
-                return .itemLifecycle(codexTurnID: parameters.turnId, itemType: parameters.item.type)
+                return .itemLifecycle(codexTurnID: parameters.turnId, item: parameters.item, isStarting: method == KnownMethod.itemStarted.rawValue)
             case .turnCompleted:
                 return .turnCompleted(try decodeParameters(TurnCompletedParameters.self, from: lineData).turn)
             case .error:
@@ -353,17 +353,51 @@ enum CodexThreadItemType: Sendable, Hashable, CustomStringConvertible {
     }
 }
 
-// Only the item's type is read: the answer text comes from the streamed deltas.
+// A thread item: its type, and the few fields a job reads (the chat's answer comes from
+// the streamed deltas). Only the type must decode: the other fields are read leniently,
+// so an item whose details change shape is still checked by its type, never dropped as
+// unreadable over a field nobody needed.
 struct CodexThreadItem: Sendable, Equatable, Decodable {
+    // The phase Codex gives a turn's last answer: with `outputSchema` its text is the
+    // final message JSON (FINDINGS §35).
+    static let finalAnswerPhase = "final_answer"
+
     let type: CodexThreadItemType
+    // An `agentMessage`'s text and phase ("commentary" or `finalAnswerPhase`).
+    let text: String?
+    let phase: String?
+    // A `commandExecution`'s command line.
+    let command: String?
+    // The paths a `fileChange` writes.
+    let changedFilePaths: [String]
 
     private enum CodingKeys: String, CodingKey {
         case type
+        case text
+        case phase
+        case command
+        case changes
+    }
+
+    private struct FileChange: Decodable {
+        let path: String
+    }
+
+    init(type: CodexThreadItemType, text: String? = nil, phase: String? = nil, command: String? = nil, changedFilePaths: [String] = []) {
+        self.type = type
+        self.text = text
+        self.phase = phase
+        self.command = command
+        self.changedFilePaths = changedFilePaths
     }
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         type = CodexThreadItemType(rawValue: try container.decode(String.self, forKey: .type))
+        text = (try? container.decodeIfPresent(String.self, forKey: .text)) ?? nil
+        phase = (try? container.decodeIfPresent(String.self, forKey: .phase)) ?? nil
+        command = (try? container.decodeIfPresent(String.self, forKey: .command)) ?? nil
+        changedFilePaths = ((try? container.decodeIfPresent([FileChange].self, forKey: .changes)) ?? nil)?.map(\.path) ?? []
     }
 }
 
@@ -612,21 +646,46 @@ struct CodexJobThreadSettings: Sendable, Equatable {
         sandboxPolicy = .jobSandbox(jobFolderPath: jobFolderPath)
     }
 
-    // Whether `reportedSettings` keeps the thread to what was sent. The cwd matters as
-    // much as the roots: Codex reports the job folder as no roots at all, because it is
-    // the cwd, so a cwd elsewhere would make that folder writable instead. Both sides
-    // are compared with links resolved (Codex reports /tmp paths as /private/tmp…).
+    // Whether `reportedSettings` keeps the thread to what was sent: the folder and
+    // approvals as below, and a sandbox giving nothing the sent one didn't.
     func isKept(by reportedSettings: CodexThreadSettings) -> Bool {
-        reportedSettings.approvalPolicy == Self.approvalPolicy
-            && reportedSettings.approvalsReviewer == Self.approvalsReviewer
-            && reportedSettings.activePermissionProfile == nil
-            && Self.pathWithLinksResolved(reportedSettings.cwd) == Self.pathWithLinksResolved(jobFolderPath)
-            && reportedSettings.sandboxPolicy.isConfined(within: sandboxPolicy)
+        folderAndApprovalsProblem(
+            cwd: reportedSettings.cwd,
+            approvalPolicy: reportedSettings.approvalPolicy,
+            approvalsReviewer: reportedSettings.approvalsReviewer,
+            activePermissionProfile: reportedSettings.activePermissionProfile
+        ) == nil && reportedSettings.sandboxPolicy.isConfined(within: sandboxPolicy)
+    }
+
+    // Why a thread's folder or approvals aren't the job's, or nil: the one rule for the
+    // `thread/start` answer and every settings report. The cwd matters as much as the
+    // roots: Codex reports the job folder as no roots at all, because it is the cwd, so
+    // a cwd elsewhere would make that folder writable instead. A permission profile
+    // would replace the sandbox.
+    func folderAndApprovalsProblem(cwd: String, approvalPolicy: String, approvalsReviewer: String?, activePermissionProfile: JobJSONValue?) -> String? {
+        guard isJobFolder(cwd) else {
+            return "Codex put the job in another folder"
+        }
+        guard approvalPolicy == Self.approvalPolicy else {
+            return "Codex set the job's approval policy to \(approvalPolicy)"
+        }
+        guard approvalsReviewer == Self.approvalsReviewer else {
+            return "Codex sent the job's approvals to \(approvalsReviewer ?? "nobody")"
+        }
+        guard activePermissionProfile == nil else {
+            return "Codex gave the job a permission profile in place of its sandbox"
+        }
+        return nil
+    }
+
+    // Compared with links resolved (Codex reports /tmp paths as /private/tmp…).
+    func isJobFolder(_ path: String) -> Bool {
+        Self.pathWithLinksResolved(path) == Self.pathWithLinksResolved(jobFolderPath)
     }
 
     // `realpath`, or the path as given when it can't be resolved (it doesn't exist),
     // so two paths that can't be resolved match only when they are spelled the same.
-    private static func pathWithLinksResolved(_ path: String) -> String {
+    static func pathWithLinksResolved(_ path: String) -> String {
         LinkResolvedPath.of(path) ?? path
     }
 }
@@ -684,6 +743,13 @@ struct CodexThreadTokenUsageUpdate: Sendable, Equatable, Decodable {
 
     let turnId: String
     let tokenUsage: TokenUsage
+}
+
+// `initialize`'s answer, as far as OpenClicky reads it.
+struct CodexInitializeResult: Sendable, Equatable, Decodable {
+    // The folder Codex reads its configuration, sign-in and global AGENTS.md from (the
+    // user's CODEX_HOME, or ~/.codex), as Codex resolved it.
+    let codexHome: String?
 }
 
 // `thread/start`'s answer.

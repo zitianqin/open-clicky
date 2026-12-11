@@ -27,6 +27,16 @@ enum CodexActivityPolicy: Sendable, Equatable {
         }
     }
 
+    // What a request Codex makes of OpenClicky is declined with.
+    var declinedServerRequestMessage: String {
+        switch self {
+        case .chat:
+            return "OpenClicky doesn't let Codex run commands, use tools or ask for approvals."
+        case .job:
+            return "OpenClicky approves nothing in a background job: its commands run only in the job's sandbox, and anything that needs more is refused."
+        }
+    }
+
     // What the descriptions call the work that was stopped.
     fileprivate var stoppedWorkName: String {
         switch self {
@@ -60,7 +70,7 @@ struct CodexForbiddenActivity: Sendable, Equatable {
 //   ChatGPT sign-in (`authTokenRefreshRequestMethod`), which acts on nothing and is
 //   only declined.
 // - For a job, a `thread/settings/updated` that doesn't keep to what the thread was
-//   sent, or can't be read, is forbidden.
+//   sent, or can't be read, is forbidden, and so is any MCP server event.
 struct CodexActivityCheck: Sendable {
     enum ServerRequestVerdict: Sendable, Equatable {
         case declineOnly
@@ -73,6 +83,10 @@ struct CodexActivityCheck: Sendable {
     static let authTokenRefreshRequestMethod = "account/chatgptAuthTokens/refresh"
 
     private static let threadSettingsUpdatedMethod = "thread/settings/updated"
+    // Every MCP server notification starts with this, `mcpServer/startupStatus/updated`
+    // included. A job's lockdown turns every server off, so one starting means the
+    // lockdown didn't hold (admin-managed config can outrank `-c`).
+    private static let mcpServerMethodPrefix = "mcpServer/"
     private static let logger = Logger(subsystem: "com.openclicky.core", category: "CodexActivityCheck")
 
     let policy: CodexActivityPolicy
@@ -118,8 +132,8 @@ struct CodexActivityCheck: Sendable {
             )
         }
         switch notification {
-        case .itemLifecycle(let codexTurnID, let itemType):
-            return forbiddenActivity(ofItemType: itemType, scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: codexTurnID))
+        case .itemLifecycle(let codexTurnID, let item, _):
+            return forbiddenActivity(ofItemType: item.type, scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: codexTurnID))
         case .itemActivity(let codexTurnID, let itemType):
             return forbiddenActivity(ofItemType: itemType, scope: CodexMessageScope(codexThreadID: scope.codexThreadID, codexTurnID: codexTurnID))
         case .unreadableItemNotification(let method):
@@ -148,6 +162,11 @@ struct CodexActivityCheck: Sendable {
             guard case .job = policy, method == Self.threadSettingsUpdatedMethod else { return nil }
             return CodexForbiddenActivity(
                 description: "Codex sent settings OpenClicky couldn't read (\(method)), so \(policy.stoppedWorkName) was stopped to be safe",
+                scope: scope
+            )
+        case .unknown(let method) where method.hasPrefix(Self.mcpServerMethodPrefix) && policy != .chat:
+            return CodexForbiddenActivity(
+                description: "Codex started an MCP server (\(method)), which OpenClicky doesn't allow, so \(policy.stoppedWorkName) was stopped",
                 scope: scope
             )
         case .unknown(let method):

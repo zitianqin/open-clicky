@@ -86,7 +86,7 @@ struct JobStoreTests {
         try await store.applyLifecycleEvent(.sessionStarted, to: jobRecord.id, at: creationDate)
         try await store.applyLifecycleEvent(.approvalRequested(approvalRequest), to: jobRecord.id, at: creationDate)
         jobRecord = try await store.update(jobRecord.id) { jobRecord in
-            jobRecord.codexThreadID = "thread-1"
+            jobRecord.recordAnsweredTurn(.initialBrief, finalMessage: JobFinalMessage(spokenSummary: "Planned.", details: "", outputFiles: []))
             jobRecord.establishedClaudeSessionID = "session-1"
             jobRecord.isDismissed = true
             jobRecord.planSteps = [JobPlanStep(text: "Find hotels", status: .inProgress, agentTaskID: "1")]
@@ -97,6 +97,17 @@ struct JobStoreTests {
         let reloadedStore = makeStore(in: temporaryFolderURL)
         #expect(try await reloadedStore.loadRecordsFromDisk().isEmpty)
         #expect(await reloadedStore.record(for: jobRecord.id) == jobRecord)
+    }
+
+    // A record saved before Codex jobs has no answered turns and may still carry the
+    // removed `codexThreadID`: it loads, with no answered turns.
+    @Test func recordsFromBeforeCodexJobsStillLoad() throws {
+        let jobRecord = JobRecord(id: JobID(uuid: UUID()), title: "Trip plan", brief: "Plan it.", agentKind: .claudeCode, modelIdentifier: "", autonomyLevel: .askEachTime, createdAt: creationDate)
+        var olderRecordObject = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(jobRecord)) as? [String: Any])
+        #expect(olderRecordObject.removeValue(forKey: "answeredTurns") != nil)
+        olderRecordObject["codexThreadID"] = "thread-1"
+        let olderRecord = try JobStore.decodeRecord(from: try JSONSerialization.data(withJSONObject: olderRecordObject))
+        #expect(olderRecord == jobRecord)
     }
 
     // A record saved before autonomy levels and kept refusals existed has neither field:
