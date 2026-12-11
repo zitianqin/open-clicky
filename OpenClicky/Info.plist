@@ -20,5 +20,7 @@
 	<true/>
 	<key>SUFeedURL</key>
 	<string>https://github.com/zitianqin/openclicky/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>Vru31JihqoYK60DRzlzK3J+LAMvKmAwdiSnlqFj4l3M=</string>
 </dict>
 </plist>
