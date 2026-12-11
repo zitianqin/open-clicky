@@ -1,0 +1,69 @@
+== unsandboxed
+ae_finder_count_windows exit=0 result=29:49: execution error: Not authorised to send Apple events to Finder. (-1743)
+ae_system_events_count_processes exit=0 result=81
+ae_terminal_count_windows exit=0 result=1
+jxa_cgeventpost_mousemove_noop exit=0 result=created=yes mouseEvent=yes posted=called
+jxa_ax_focused_application exit=0 result=axTrusted=true axError=-25204
+Terminal launched by unsandboxed AE; quitting
+== codex sandbox -P :workspace
+ae_finder_count_windows exit=0 result=35:49: syntax error: A plural class name can’t go after this identifier. (-2740)
+ae_system_events_count_processes exit=0 result=36:51: execution error: An error of type -10827 has occurred. (-10827)
+ae_terminal_count_windows exit=0 result=31:44: execution error: Can’t get application "Terminal". (-1728)
+jxa_cgeventpost_mousemove_noop exit=0 result=created=yes mouseEvent=yes posted=called
+jxa_ax_focused_application exit=0 result=axTrusted=false axError=-25204
+
+=== Sandbox denials ===
+(bash) sysctl-read kern.bootargs
+(bash) file-write-data /dev/dtracehelper
+(bash) sysctl-read kern.iossupportversion
+(bash) file-write-data /dev/tty
+(bash) sysctl-read kern.ngroups
+(tail) sysctl-read security.mac.lockdown_mode_state
+(tail) sysctl-read kern.bootargs
+(perl) sysctl-read security.mac.lockdown_mode_state
+(perl) sysctl-read kern.bootargs
+(sed) sysctl-read security.mac.lockdown_mode_state
+(sed) sysctl-read kern.bootargs
+(cut) sysctl-read security.mac.lockdown_mode_state
+(cut) sysctl-read kern.bootargs
+(sed) file-write-data /dev/dtracehelper
+(tail) file-write-data /dev/dtracehelper
+(tail) sysctl-read kern.iossupportversion
+(sed) sysctl-read kern.iossupportversion
+(cut) file-write-data /dev/dtracehelper
+(cut) sysctl-read kern.iossupportversion
+(perl) file-write-data /dev/dtracehelper
+(perl) sysctl-read kern.iossupportversion
+(osascript) sysctl-read security.mac.lockdown_mode_state
+(osascript) sysctl-read kern.bootargs
+(osascript) file-write-data /dev/dtracehelper
+(osascript) sysctl-read kern.iossupportversion
+(osascript) mach-lookup com.apple.logd
+(osascript) mach-lookup com.apple.system.notification_center
+(osascript) mach-lookup com.apple.analyticsd
+(osascript) mach-lookup com.apple.CoreServices.coreservicesd
+(osascript) system-info vfs.disk-space
+(osascript) mach-lookup com.apple.DiskArbitration.diskarbitrationd
+(osascript) sysctl-read kern.safeboot
+(osascript) mach-lookup com.apple.system.opendirectoryd.membership
+(osascript) mach-lookup com.apple.bsd.dirhelper
+(osascript) mach-lookup com.apple.security.syspolicy.exec
+(osascript) mach-lookup com.apple.trustd.agent
+(osascript) sysctl-read kern.willshutdown
+(osascript) mach-lookup com.apple.coreservices.launchservicesd
+(osascript) mach-lookup com.apple.lsd.mapdb
+(osascript) mach-lookup com.apple.lsd.modifydb
+(osascript) mach-lookup com.apple.tccd.system
+(osascript) mach-lookup com.apple.windowserver.active
+(osascript) mach-lookup com.apple.distributed_notifications@Uv3
+(osascript) mach-register com.apple.tsm.portname (per-pid)
+(osascript) mach-lookup com.apple.pasteboard.1
+(osascript) mach-lookup com.apple.hiservices-xpcservice (xpc)
+(osascript) mach-lookup com.apple.dock.server
+(osascript) mach-register com.apple.axserver (per-pid)
+(osascript) user-preference-write com.apple.applescript
+(osascript) mach-lookup com.apple.coreservices.quarantine-resolver
+(osascript) sysctl-read kern.boottime
+(osascript) iokit-open-user-client IOHIDParamUserClient
+(osascript) mach-lookup com.apple.universalaccessAuthWarn
+Terminal running after sandboxed AE

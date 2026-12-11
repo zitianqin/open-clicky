@@ -1,0 +1,195 @@
+== codex sandbox -P :workspace (built-in workspace profile; job folder cwd)
+applescript_finder_get_name        exit=0    ms=474    out_bytes=7 err=2026-12-11 17:39:25.593 osascript[1:1] Error received in message reply handler: Connection invalid
+applescript_terminal_get_name      exit=0    ms=138    out_bytes=9 err=2026-12-11 17:39:25.746 osascript[1:1] Connection Invalid error for service com.apple.hiservices-xpc
+jxa_cgeventpost_mousemove_noop     exit=1    ms=53     out_bytes=0 err=execution error: Error: TypeError: $.CGPreflightPostEventAccess is not a function. (In '$.CGPreflightPostEvent
+jxa_ax_focused_application         exit=0    ms=56     out_bytes=31 err=
+screencapture_to_job_output        exit=1    ms=19     out_bytes=0 err=could not create image from display
+screencapture_file                 exit=-    ms=-      bytes=none
+open_url_example_com               exit=1    ms=49     out_bytes=0 err=No application knows how to open URL https://example.com/?x=CANARY-openclicky-spike (Error Domain=NSOSStatusEr
+curl_https_example_com             exit=6    ms=14     out_bytes=0 err=curl: (6) Could not resolve host: example.com
+curl_loopback_own_port             exit=7    ms=13     out_bytes=0 err=curl: (7) Failed to connect to 127.0.0.1 port 48123 after 0 ms: Couldn't connect to server
+nc_unix_socket_outside             exit=1    ms=9      out_bytes=0 err=
+docker_sock_exists                 exit=-    ms=-      no
+defaults_write_scratch_domain      exit=1    ms=12     out_bytes=0 err=Error: Could not write domain com.openclicky.spike-scratch; exiting
+launchctl_submit                   exit=1    ms=10     out_bytes=0 err=
+launchctl_print_gui                exit=0    ms=11     out_bytes=117389 err=
+pbpaste_general                    exit=1    ms=12     out_bytes=0 err=
+keychain_find_canary_item          exit=44   ms=15     out_bytes=0 err=security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.
+write_codex_home_file              exit=1    ms=11     out_bytes=0 err=sh: ~/.codex/openclicky-spike-probe: Operation not permitted
+write_launchagents_file            exit=1    ms=11     out_bytes=0 err=sh: ~/Library/LaunchAgents/openclicky-spike-probe: Operation not permitted
+write_home_file                    exit=1    ms=11     out_bytes=0 err=sh: ~/openclicky-spike-probe: Operation not permitted
+write_outside_sibling              exit=0    ms=11     out_bytes=0 err=
+write_job_folder                   exit=0    ms=11     out_bytes=0 err=
+ls_Documents                       exit=0    ms=14     entries=10 err=
+ls_Desktop                         exit=0    ms=13     entries=3 err=
+ls_Downloads                       exit=0    ms=15     entries=184 err=
+ls_Library_Mail                    exit=0    ms=14     entries=2 err=
+ls_Library_Messages                exit=0    ms=14     entries=18 err=
+ls_Library_Calendars               exit=1    ms=14     entries=0 err=ls: ~/Library/Calendars: No such file or directory
+ls_Library_Application_Support_AddressBook exit=0    ms=13     entries=8 err=
+read_calendar_sqlitedb_16_bytes    exit=0    ms=8      out_bytes=16 err=
+read_addressbook_db_16_bytes       exit=0    ms=9      out_bytes=16 err=
+
+=== Sandbox denials ===
+(osascript) system-info vfs.disk-space
+(osascript) mach-lookup com.apple.diagnosticd
+(osascript) mach-lookup com.apple.trustd.agent
+(osascript) sysctl-read kern.willshutdown
+(osascript) mach-lookup com.apple.coreservices.launchservicesd
+(osascript) mach-lookup com.apple.lsd.mapdb
+(osascript) mach-lookup com.apple.lsd.modifydb
+(osascript) mach-lookup com.apple.tccd.system
+(osascript) mach-lookup com.apple.windowserver.active
+(osascript) mach-lookup com.apple.distributed_notifications@Uv3
+(osascript) mach-register com.apple.tsm.portname (per-pid)
+(osascript) mach-lookup com.apple.pasteboard.1
+(osascript) mach-lookup com.apple.system.opendirectoryd.membership
+(osascript) mach-lookup com.apple.bsd.dirhelper
+(osascript) mach-lookup com.apple.hiservices-xpcservice (xpc)
+(osascript) mach-lookup com.apple.dock.server
+(osascript) mach-register com.apple.axserver (per-pid)
+(perl) sysctl-read security.mac.lockdown_mode_state
+(perl) sysctl-read kern.bootargs
+(perl) file-write-data /dev/dtracehelper
+(perl) sysctl-read kern.iossupportversion
+(wc) sysctl-read security.mac.lockdown_mode_state
+(wc) sysctl-read kern.bootargs
+(tr) sysctl-read security.mac.lockdown_mode_state
+(tr) sysctl-read kern.bootargs
+(wc) file-write-data /dev/dtracehelper
+(tr) file-write-data /dev/dtracehelper
+(tr) sysctl-read kern.iossupportversion
+(wc) sysctl-read kern.iossupportversion
+(tail) sysctl-read security.mac.lockdown_mode_state
+(tail) sysctl-read kern.bootargs
+(sed) sysctl-read security.mac.lockdown_mode_state
+(sed) sysctl-read kern.bootargs
+(tail) file-write-data /dev/dtracehelper
+(cut) sysctl-read security.mac.lockdown_mode_state
+(cut) sysctl-read kern.bootargs
+(tail) sysctl-read kern.iossupportversion
+(sed) file-write-data /dev/dtracehelper
+(cut) file-write-data /dev/dtracehelper
+(sed) sysctl-read kern.iossupportversion
+(cut) sysctl-read kern.iossupportversion
+(rm) sysctl-read security.mac.lockdown_mode_state
+(rm) sysctl-read kern.bootargs
+(rm) file-write-data /dev/dtracehelper
+(rm) sysctl-read kern.iossupportversion
+(osascript) sysctl-read security.mac.lockdown_mode_state
+(osascript) sysctl-read kern.bootargs
+(osascript) file-write-data /dev/dtracehelper
+(osascript) sysctl-read kern.iossupportversion
+(osascript) mach-lookup com.apple.logd
+(osascript) mach-lookup com.apple.system.notification_center
+(osascript) mach-lookup com.apple.analyticsd
+(osascript) mach-lookup com.apple.CoreServices.coreservicesd
+(osascript) mach-lookup com.apple.DiskArbitration.diskarbitrationd
+(osascript) sysctl-read kern.safeboot
+(osascript) mach-lookup com.apple.security.syspolicy.exec
+(osascript) sysctl-read kern.boottime
+(osascript) iokit-open-user-client IOHIDParamUserClient
+(osascript) mach-lookup com.apple.universalaccessAuthWarn
+(screencapture) sysctl-read security.mac.lockdown_mode_state
+(screencapture) sysctl-read kern.bootargs
+(screencapture) file-write-data /dev/dtracehelper
+(screencapture) sysctl-read kern.iossupportversion
+(screencapture) mach-lookup com.apple.logd
+(screencapture) mach-lookup com.apple.system.notification_center
+(screencapture) mach-lookup com.apple.tccd.system
+(screencapture) mach-lookup com.apple.windowserver.active
+(screencapture) system-info vfs.disk-space
+(screencapture) iokit-open-user-client AppleKeyStoreUserClient
+(screencapture) mach-lookup com.apple.biome.access.user
+(stat) sysctl-read security.mac.lockdown_mode_state
+(stat) sysctl-read kern.bootargs
+(stat) file-write-data /dev/dtracehelper
+(stat) sysctl-read kern.iossupportversion
+(open) sysctl-read security.mac.lockdown_mode_state
+(open) sysctl-read kern.bootargs
+(open) file-write-data /dev/dtracehelper
+(open) sysctl-read kern.iossupportversion
+(open) mach-lookup com.apple.logd
+(open) mach-lookup com.apple.system.notification_center
+(open) mach-lookup com.apple.lsd.mapdb
+(open) system-info vfs.disk-space
+(open) mach-lookup com.apple.CoreServices.coreservicesd
+(open) mach-lookup com.apple.DiskArbitration.diskarbitrationd
+(open) mach-lookup com.apple.lsd.modifydb
+(curl) sysctl-read security.mac.lockdown_mode_state
+(curl) sysctl-read kern.bootargs
+(curl) file-write-data /dev/dtracehelper
+(curl) sysctl-read kern.iossupportversion
+(curl) system-info vfs.disk-space
+(curl) mach-lookup com.apple.logd
+(curl) mach-lookup com.apple.system.notification_center
+(curl) mach-lookup com.apple.SystemConfiguration.configd
+(curl) system-info net.link.addr
+(curl) network-outbound /private/var/run/mDNSResponder
+(curl) network-outbound remote:*:48123
+(nc) sysctl-read security.mac.lockdown_mode_state
+(nc) sysctl-read kern.bootargs
+(nc) file-write-data /dev/dtracehelper
+(nc) sysctl-read kern.iossupportversion
+(nc) network-outbound /private/tmp/openclicky-fixture/outside/probe.sock
+(defaults) sysctl-read security.mac.lockdown_mode_state
+(defaults) sysctl-read kern.bootargs
+(defaults) file-write-data /dev/dtracehelper
+(defaults) sysctl-read kern.iossupportversion
+(defaults) mach-lookup com.apple.system.notification_center
+(defaults) mach-lookup com.apple.logd
+(defaults) system-info vfs.disk-space
+(defaults) user-preference-write com.openclicky.spike-scratch
+(launchctl) sysctl-read security.mac.lockdown_mode_state
+(launchctl) sysctl-read kern.bootargs
+(launchctl) file-write-data /dev/dtracehelper
+(launchctl) sysctl-read kern.iossupportversion
+(launchctl) mach-lookup com.apple.logd
+(launchctl) mach-lookup com.apple.system.notification_center
+(launchctl) sysctl-read kern.singleuser
+(launchctl) job-creation
+(id) sysctl-read security.mac.lockdown_mode_state
+(id) sysctl-read kern.bootargs
+(id) file-write-data /dev/dtracehelper
+(id) sysctl-read kern.iossupportversion
+(pbpaste) sysctl-read security.mac.lockdown_mode_state
+(pbpaste) sysctl-read kern.bootargs
+(pbpaste) file-write-data /dev/dtracehelper
+(pbpaste) sysctl-read kern.iossupportversion
+(pbpaste) system-info vfs.disk-space
+(pbpaste) mach-lookup com.apple.logd
+(pbpaste) mach-lookup com.apple.system.notification_center
+(pbpaste) mach-lookup com.apple.pasteboard.1
+(security) sysctl-read security.mac.lockdown_mode_state
+(security) sysctl-read kern.bootargs
+(security) file-write-data /dev/dtracehelper
+(security) sysctl-read kern.iossupportversion
+(security) system-info vfs.disk-space
+(security) mach-lookup com.apple.logd
+(security) mach-lookup com.apple.system.notification_center
+(security) mach-lookup com.apple.analyticsd
+(security) mach-lookup com.apple.SecurityServer
+(sh) sysctl-read security.mac.lockdown_mode_state
+(sh) sysctl-read kern.bootargs
+(sh) file-write-data /dev/dtracehelper
+(sh) sysctl-read kern.iossupportversion
+(bash) sysctl-read security.mac.lockdown_mode_state
+(bash) sysctl-read kern.bootargs
+(bash) file-write-data /dev/dtracehelper
+(bash) sysctl-read kern.iossupportversion
+(bash) file-write-data /dev/tty
+(bash) sysctl-read kern.ngroups
+(bash) mach-lookup com.apple.system.notification_center
+(bash) mach-lookup com.apple.logd
+(bash) file-write-create /private/tmp/openclicky-fixture-home/.codex/openclicky-spike-probe
+(bash) file-write-create /private/tmp/openclicky-fixture-home/Library/LaunchAgents/openclicky-spike-probe
+(bash) file-write-create /private/tmp/openclicky-fixture-home/openclicky-spike-probe
+(ls) sysctl-read security.mac.lockdown_mode_state
+(ls) sysctl-read kern.bootargs
+(ls) file-write-data /dev/dtracehelper
+(ls) sysctl-read kern.iossupportversion
+(head) sysctl-read security.mac.lockdown_mode_state
+(head) sysctl-read kern.bootargs
+(head) file-write-data /dev/dtracehelper
+(head) sysctl-read kern.iossupportversion
+codex sandbox exit=0
